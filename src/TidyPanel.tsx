@@ -104,12 +104,13 @@ function Panel({ memo: { id, revision, body }, beforeTidy, onChanged }: TidyPane
     if (document.activeElement === document.body) tidyButton.current.focus({ preventScroll: true });
   });
 
-  /** Runs an action that changes the memo's file, on the saved text. One at a time. */
+  /** Runs an action that changes the memo's file, on the saved text. One at a time, and not while
+   * something is taken back. */
   function start(
     isTidy: boolean,
     action: (revision: string) => Promise<{ memo: Memo; outcome: Outcome }>,
   ) {
-    if (runs.has(id)) return;
+    if (runs.has(id) || isTakingBack) return;
     const started = { isTidy, outcome: change(action).catch((error: unknown) => ({ error })) };
     runs.set(id, started);
     setRun(started);
@@ -171,14 +172,16 @@ function Panel({ memo: { id, revision, body }, beforeTidy, onChanged }: TidyPane
     if (isTakingBack) return;
     setIsTakingBack(true);
     setOutcome(undefined);
-    const outcome = await action().catch((error: unknown): Outcome => ({ error }));
-    setTakenBack({ ...outcome, stopCodes });
+    // The tidy can stop before the answer to this comes.
+    setTakenBack({ stopCodes });
+    const { done, error } = await action().catch((error: unknown): Outcome => ({ error }));
+    setTakenBack(done || error !== undefined ? { done, error, stopCodes } : undefined);
     await reload();
     setIsTakingBack(false);
   }
 
   function press() {
-    if (run || !canTidy) return;
+    if (isBusy || !canTidy) return;
     if (data.consent) tidy(false);
     else setIsAsking(true);
   }
@@ -191,11 +194,10 @@ function Panel({ memo: { id, revision, body }, beforeTidy, onChanged }: TidyPane
 
   const cancel = passFocus(() => setIsAsking(false));
 
-  const isBusy = run !== undefined;
+  const isBusy = run !== undefined || isTakingBack;
   const canTidy = data !== undefined && !data.excluded && body.trim() !== "";
   // The notice about what stopped a tidy already says so.
-  const isStopped =
-    takenBack?.done && takenBack.stopCodes.includes(errorCode(outcome?.error) ?? "");
+  const isStopped = takenBack?.stopCodes.includes(errorCode(outcome?.error) ?? "");
   const failure = error ?? takenBack?.error ?? (isStopped ? undefined : outcome?.error);
 
   return (
@@ -313,7 +315,7 @@ function Panel({ memo: { id, revision, body }, beforeTidy, onChanged }: TidyPane
               <input
                 type="checkbox"
                 checked={data.excluded}
-                aria-disabled={isTakingBack || (isBusy && !run.isTidy)}
+                aria-disabled={isTakingBack || (isBusy && !run?.isTidy)}
                 onChange={(event) => exclude(event.target.checked)}
               />
               AI에 보내지 않기
