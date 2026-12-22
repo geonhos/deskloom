@@ -5,6 +5,10 @@ const MESSAGES: Record<string, string> = {
   notAuthorized: "접근 권한이 없습니다. 연결 상태를 확인하십시오.",
   noReminderList: "미리 알림 앱에 기본 목록이 없습니다. 미리 알림 앱에서 목록을 만든 뒤 다시 시도하십시오.",
   timedOut: "Apple 앱이 응답하지 않습니다. 잠시 뒤 다시 시도하십시오.",
+  duplicateId: "같은 ID를 가진 메모 파일이 여러 개라 저장하지 않았습니다.",
+  notUtf8: "UTF-8이 아닌 파일이라 읽을 수 없습니다.",
+  outsideRoot: "메모 폴더나 파일이 심볼릭 링크라 사용할 수 없습니다.",
+  io: "파일을 읽거나 쓰지 못했습니다. 저장 공간과 폴더 권한을 확인한 뒤 다시 시도하십시오.",
 };
 
 export function ErrorNotice({ error, onRetry }: { error: unknown; onRetry?: () => void }) {

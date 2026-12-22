@@ -54,6 +54,12 @@ export function formatEventTime(time: EventTime): string {
 
 const formatMoment = (date: Date) => `${shortDayFormat.format(date)} ${timeFormat.format(date)}`;
 
+/** For a time from a file, which may not be readable. */
+export function formatUpdated(at: string): string {
+  const date = new Date(at);
+  return Number.isNaN(date.getTime()) ? "시각 알 수 없음" : formatMoment(date);
+}
+
 export const formatDue = (due: Due) =>
   due.kind === "date" ? shortDayFormat.format(parseDay(due.date)) : formatMoment(new Date(due.at));
 

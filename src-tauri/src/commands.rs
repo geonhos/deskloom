@@ -1,11 +1,16 @@
+use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
 use deskloom_core::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, Due, ErrorCode, Event,
     EventRange, NewReminder, Reminder,
 };
-use serde::Deserialize;
+use deskloom_core::memo::{Memo, MemoStore};
+use deskloom_core::storage::{StorageError, StorageErrorCode};
+use serde::{Deserialize, Serialize};
 use tauri::{
     async_runtime::spawn_blocking,
     ipc::{CommandArg, CommandItem, InvokeError},
@@ -14,6 +19,8 @@ use tauri::{
 
 type Provider = Arc<dyn CalendarProvider>;
 
+/// The memo commands also need a managed [`MemoStore`], which the caller adds once it knows the
+/// folder.
 pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<R> {
     builder
         .manage(provider)
@@ -22,7 +29,10 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             request_calendar_access,
             list_events,
             list_reminders,
-            add_reminder
+            add_reminder,
+            list_memos,
+            create_memo,
+            save_memo
         ])
 }
 
@@ -65,15 +75,184 @@ async fn add_reminder(
     blocking(&provider, move |provider| provider.add_reminder(&reminder)).await
 }
 
+#[tauri::command]
+async fn list_memos(store: State<'_, MemoStore>) -> Result<MemoList, MemoError> {
+    with_store(&store, |store| {
+        let loaded = store.load()?;
+        let mut ids = HashMap::new();
+        for memo in &loaded.items {
+            *ids.entry(memo.id()).or_insert(0) += 1;
+        }
+        let mut memos: Vec<_> = loaded
+            .items
+            .iter()
+            .map(|memo| MemoView::new(memo, ids[memo.id()] > 1))
+            .collect();
+        memos.sort_by_key(|memo| Reverse(memo.updated_at));
+        Ok(MemoList {
+            memos,
+            unreadable: loaded.failures.len(),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn create_memo(
+    store: State<'_, MemoStore>,
+    body: Arg<String>,
+) -> Result<MemoView, MemoError> {
+    let body = non_empty(body.0?)?;
+    with_store(&store, move |store| {
+        Ok(MemoView::new(
+            &store.create(&body, SystemTime::now().into())?,
+            false,
+        ))
+    })
+    .await
+}
+
+/// `revision` is the one the user started editing from. The memo is saved only to a file that still
+/// has it.
+#[tauri::command]
+async fn save_memo(
+    store: State<'_, MemoStore>,
+    id: Arg<String>,
+    revision: Arg<String>,
+    body: Arg<String>,
+) -> Result<MemoView, MemoError> {
+    let (id, revision, body) = (id.0?, revision.0?, non_empty(body.0?)?);
+    with_store(&store, move |store| {
+        let mut found = store.load()?.items;
+        found.retain(|memo| memo.id() == id);
+        if found.len() > 1 {
+            let message = "several files have this id";
+            return Err(MemoError::new(MemoErrorCode::DuplicateId, message));
+        }
+        let Some(mut memo) = found.pop().filter(|memo| memo.revision() == revision) else {
+            let message = "the memo changed or disappeared since it was read";
+            return Err(MemoError::new(MemoErrorCode::Conflict, message));
+        };
+        // The UI edits with `\n` only.
+        // A mixed file follows the majority, which changes the fewest lines the user did not touch.
+        let breaks = memo.body.matches('\n').count();
+        memo.body = if memo.body.matches("\r\n").count() * 2 > breaks {
+            body.replace("\r\n", "\n").replace('\n', "\r\n")
+        } else {
+            body
+        };
+        Ok(MemoView::new(
+            &store.save(&memo, SystemTime::now().into())?,
+            false,
+        ))
+    })
+    .await
+}
+
+#[derive(Debug, Serialize)]
+struct MemoList {
+    memos: Vec<MemoView>,
+    /// How many memo files could not be read.
+    unreadable: usize,
+}
+
+/// What the UI knows about a memo. It has no path: the UI addresses memos by id.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoView {
+    id: String,
+    revision: String,
+    title: Option<String>,
+    body: String,
+    updated_at: DateTime<Utc>,
+    duplicate_id: bool,
+}
+
+impl MemoView {
+    fn new(memo: &Memo, duplicate_id: bool) -> Self {
+        Self {
+            id: memo.id().to_owned(),
+            revision: memo.revision(),
+            title: memo.title.clone(),
+            body: memo.body.replace("\r\n", "\n"),
+            updated_at: memo.updated_at(),
+            duplicate_id,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum MemoErrorCode {
+    InvalidInput,
+    Conflict,
+    DuplicateId,
+    NotUtf8,
+    OutsideRoot,
+    Io,
+    Internal,
+}
+
+#[derive(Debug, Serialize)]
+struct MemoError {
+    code: MemoErrorCode,
+    message: String,
+}
+
+impl MemoError {
+    fn new(code: MemoErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl From<StorageError> for MemoError {
+    fn from(error: StorageError) -> Self {
+        let code = match error.code {
+            StorageErrorCode::Conflict => MemoErrorCode::Conflict,
+            StorageErrorCode::NotUtf8 => MemoErrorCode::NotUtf8,
+            StorageErrorCode::OutsideRoot => MemoErrorCode::OutsideRoot,
+            StorageErrorCode::Io => MemoErrorCode::Io,
+        };
+        Self::new(code, error.message)
+    }
+}
+
+fn non_empty(body: String) -> Result<String, MemoError> {
+    if body.trim().is_empty() {
+        return Err(MemoError::new(
+            MemoErrorCode::InvalidInput,
+            "the memo is empty",
+        ));
+    }
+    Ok(body)
+}
+
 /// A command argument that the command itself unwraps. Tauri would answer an unreadable one with a
-/// plain string, and the UI expects a [`CalendarError`].
-struct Arg<T>(Result<T, CalendarError>);
+/// plain string, and the UI expects a typed error.
+struct Arg<T>(Result<T, BadArgument>);
+
+struct BadArgument(String);
+
+impl From<BadArgument> for CalendarError {
+    fn from(error: BadArgument) -> Self {
+        Self::new(ErrorCode::InvalidInput, error.0)
+    }
+}
+
+impl From<BadArgument> for MemoError {
+    fn from(error: BadArgument) -> Self {
+        Self::new(MemoErrorCode::InvalidInput, error.0)
+    }
+}
 
 impl<'de, T: Deserialize<'de>, R: Runtime> CommandArg<'de, R> for Arg<T> {
     fn from_command(command: CommandItem<'de, R>) -> Result<Self, InvokeError> {
-        Ok(Self(T::deserialize(command).map_err(|error| {
-            CalendarError::new(ErrorCode::InvalidInput, error.to_string())
-        })))
+        Ok(Self(
+            T::deserialize(command).map_err(|error| BadArgument(error.to_string())),
+        ))
     }
 }
 
@@ -88,15 +267,29 @@ async fn blocking<T: Send + 'static>(
         .unwrap_or_else(|error| Err(CalendarError::new(ErrorCode::Internal, error.to_string())))
 }
 
+/// File access blocks too.
+async fn with_store<T: Send + 'static>(
+    store: &MemoStore,
+    call: impl FnOnce(&MemoStore) -> Result<T, MemoError> + Send + 'static,
+) -> Result<T, MemoError> {
+    let store = store.clone();
+    spawn_blocking(move || call(&store))
+        .await
+        .unwrap_or_else(|error| Err(MemoError::new(MemoErrorCode::Internal, error.to_string())))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
+
     use deskloom_core::fake::FakeCalendar;
     use serde_json::{json, Value};
     use tauri::{
         ipc::{CallbackFn, InvokeBody},
         test::{get_ipc_response, mock_builder, mock_context, noop_assets, MockRuntime},
         webview::InvokeRequest,
-        WebviewWindow, WebviewWindowBuilder,
+        Manager, WebviewWindow, WebviewWindowBuilder,
     };
 
     use super::*;
@@ -211,5 +404,193 @@ mod tests {
             list("2026-03-20T00:00:00.000Z", "2026-03-13T00:00:00.000Z").unwrap_err()["code"],
             "invalidRange"
         );
+    }
+
+    fn memo_window(root: &Path) -> WebviewWindow<MockRuntime> {
+        let window = window(vec![]);
+        window.manage(MemoStore::new(root));
+        window
+    }
+
+    fn write_memo(root: &Path, name: &str, content: &[u8]) {
+        fs::create_dir_all(root.join("memos")).unwrap();
+        fs::write(root.join("memos").join(name), content).unwrap();
+    }
+
+    fn read_memo(root: &Path, name: &str) -> String {
+        fs::read_to_string(root.join("memos").join(name)).unwrap()
+    }
+
+    fn list(window: &WebviewWindow<MockRuntime>) -> Value {
+        invoke(window, "list_memos", json!({})).unwrap()
+    }
+
+    fn save(window: &WebviewWindow<MockRuntime>, memo: &Value, body: &str) -> Result<Value, Value> {
+        let args = json!({ "id": memo["id"], "revision": memo["revision"], "body": body });
+        invoke(window, "save_memo", args)
+    }
+
+    #[test]
+    fn memos_are_created_saved_and_listed_newest_first() {
+        let root = tempfile::tempdir().unwrap();
+        let window = memo_window(root.path());
+        assert_eq!(list(&window), json!({ "memos": [], "unreadable": 0 }));
+        write_memo(
+            root.path(),
+            "old.md",
+            b"---\nid: old\nupdated: 2020-01-01T00:00:00Z\n---\nold",
+        );
+
+        let created = invoke(&window, "create_memo", json!({ "body": "new" })).unwrap();
+        let listed = list(&window);
+        assert_eq!(listed["memos"][0], created);
+        assert_eq!(listed["memos"][1]["id"], "old");
+
+        let saved = save(&window, &listed["memos"][1], "edited").unwrap();
+        assert_eq!(saved["body"], "edited");
+        assert_eq!(list(&window)["memos"][0], saved);
+        assert!(read_memo(root.path(), "old.md").ends_with("---\nedited"));
+    }
+
+    #[test]
+    fn saving_from_an_old_version_is_a_conflict() {
+        let root = tempfile::tempdir().unwrap();
+        let window = memo_window(root.path());
+        write_memo(root.path(), "a.md", b"---\nid: a\n---\nmine");
+        let started = list(&window)["memos"][0].clone();
+        // Changed elsewhere, then listed again before the user saves.
+        write_memo(root.path(), "a.md", b"---\nid: a\n---\ntheirs");
+        list(&window);
+
+        let error = save(&window, &started, "mine, edited").unwrap_err();
+
+        assert_eq!(error["code"], "conflict");
+        assert_eq!(read_memo(root.path(), "a.md"), "---\nid: a\n---\ntheirs");
+        fs::remove_file(root.path().join("memos/a.md")).unwrap();
+        let error = save(&window, &started, "mine, edited").unwrap_err();
+        assert_eq!(error["code"], "conflict");
+        assert_eq!(list(&window)["memos"], json!([]));
+    }
+
+    #[test]
+    fn files_that_share_an_id_are_marked_and_never_saved_to() {
+        let root = tempfile::tempdir().unwrap();
+        let window = memo_window(root.path());
+        let content = b"---\nid: same\n---\nbody";
+        write_memo(root.path(), "a.md", content);
+        let only = list(&window)["memos"][0].clone();
+        write_memo(root.path(), "b.md", content);
+
+        let listed = list(&window);
+        assert_eq!(listed["memos"][0]["duplicateId"], true);
+        assert_eq!(listed["memos"][1]["duplicateId"], true);
+        assert_ne!(
+            listed["memos"][0]["revision"],
+            listed["memos"][1]["revision"]
+        );
+        let error = save(&window, &only, "edited").unwrap_err();
+        assert_eq!(error["code"], "duplicateId");
+        for name in ["a.md", "b.md"] {
+            assert_eq!(read_memo(root.path(), name).as_bytes(), content);
+        }
+    }
+
+    #[test]
+    fn windows_line_endings_are_hidden_from_the_ui_and_kept_in_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let window = memo_window(root.path());
+        write_memo(root.path(), "w.md", b"---\r\nid: w\r\n---\r\none\r\ntwo");
+        let memo = list(&window)["memos"][0].clone();
+        assert_eq!(memo["body"], "one\ntwo");
+
+        save(&window, &memo, "one\nthree").unwrap();
+
+        assert!(read_memo(root.path(), "w.md").ends_with("---\r\none\r\nthree"));
+    }
+
+    #[test]
+    fn a_mixed_file_is_saved_with_the_line_ending_most_of_it_has() {
+        let cases: [(&[u8], &str); 3] = [
+            (b"---\nid: m\n---\na\r\nb\nc\nd", "a\nb\nc\nd"),
+            (b"---\nid: m\n---\na\r\nb\nc", "a\nb\nc"),
+            (b"---\nid: m\n---\na\r\nb\r\nc\nd", "a\r\nb\r\nc\r\nd"),
+        ];
+        for (content, expected) in cases {
+            let root = tempfile::tempdir().unwrap();
+            let window = memo_window(root.path());
+            write_memo(root.path(), "m.md", content);
+            let memo = list(&window)["memos"][0].clone();
+
+            save(&window, &memo, memo["body"].as_str().unwrap()).unwrap();
+
+            let saved = read_memo(root.path(), "m.md");
+            let body = saved.split_once("\n---\n").unwrap().1;
+            assert_eq!(body, expected);
+        }
+    }
+
+    #[test]
+    fn timestamps_that_the_ui_cannot_read_are_not_sent() {
+        let cases = [
+            ("2016-12-31T23:59:60Z", Some("2016-12-31T23:59:59Z")),
+            ("+12345-01-01T00:00:00Z", None),
+        ];
+        for (written, sent) in cases {
+            let root = tempfile::tempdir().unwrap();
+            let window = memo_window(root.path());
+            let content = format!("---\nid: t\ncreated: {written}\nupdated: {written}\n---\nbody");
+            write_memo(root.path(), "t.md", content.as_bytes());
+
+            let memo = list(&window)["memos"][0].clone();
+
+            let updated = memo["updatedAt"].as_str().unwrap();
+            match sent {
+                Some(sent) => assert_eq!(updated, sent),
+                // The time of the file instead.
+                None => assert!(updated.starts_with("20"), "{updated}"),
+            }
+            save(&window, &memo, "edited").unwrap();
+            let saved = read_memo(root.path(), "t.md");
+            assert!(saved.contains(&format!("created: {written}\n")), "{saved}");
+            assert!(!saved.contains(&format!("updated: {written}")), "{saved}");
+        }
+    }
+
+    #[test]
+    fn unreadable_memo_files_are_counted() {
+        let root = tempfile::tempdir().unwrap();
+        write_memo(root.path(), "bad.md", &[0xff, 0xfe]);
+        write_memo(root.path(), "good.md", b"good");
+
+        let listed = list(&memo_window(root.path()));
+
+        assert_eq!(listed["unreadable"], 1);
+        assert_eq!(listed["memos"][0]["body"], "good");
+    }
+
+    #[test]
+    fn empty_and_unreadable_memo_arguments_are_invalid_input() {
+        let root = tempfile::tempdir().unwrap();
+        let window = memo_window(root.path());
+        let cases = [
+            ("create_memo", json!({ "body": " \n " })),
+            ("create_memo", json!({})),
+            ("create_memo", json!({ "body": 1 })),
+            (
+                "save_memo",
+                json!({ "id": "a", "revision": "r", "body": "" }),
+            ),
+            ("save_memo", json!({ "id": "a", "body": "text" })),
+            (
+                "save_memo",
+                json!({ "id": null, "revision": "r", "body": "text" }),
+            ),
+        ];
+        for (command, args) in cases {
+            let error = invoke(&window, command, args.clone()).unwrap_err();
+            assert_eq!(error["code"], "invalidInput", "{command} {args}: {error}");
+            assert!(error["message"].is_string(), "{command} {args}: {error}");
+        }
+        assert!(!root.path().join("memos").exists());
     }
 }

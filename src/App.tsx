@@ -8,16 +8,32 @@ import {
 } from "./calendar.ts";
 import { Events } from "./Events.tsx";
 import { ErrorNotice } from "./ErrorNotice.tsx";
+import { Memos } from "./Memos.tsx";
 import { Reminders } from "./Reminders.tsx";
 import { useLoad } from "./useLoad.ts";
 
 const CHANGE_DELAY_MS = 300;
+
+const VIEWS = { memos: "메모", calendar: "일정" };
 
 export function App() {
   /** Goes up when access and the lists must be read again. */
   const [version, setVersion] = useState(0);
   const refresh = useCallback(() => setVersion((current) => current + 1), []);
   const access = useLoad(getAccess, version);
+  const [view, setView] = useState<keyof typeof VIEWS>("memos");
+
+  // Without the system's keyboard navigation setting, Tab skips buttons on macOS.
+  useEffect(() => {
+    function switchView(event: KeyboardEvent) {
+      const name = (Object.keys(VIEWS) as (keyof typeof VIEWS)[])[Number(event.key) - 1];
+      if (!event.metaKey || !name) return;
+      event.preventDefault();
+      setView(name);
+    }
+    window.addEventListener("keydown", switchView);
+    return () => window.removeEventListener("keydown", switchView);
+  }, []);
 
   useEffect(() => {
     // One sync sends many change events, so wait until they stop.
@@ -37,18 +53,37 @@ export function App() {
 
   return (
     <main>
-      <h1>일정과 미리 알림</h1>
-      {access.error !== undefined && <ErrorNotice error={access.error} onRetry={access.reload} />}
-      {access.data && (
-        <div className="columns">
-          <Section kind="events" title="앞으로 7일 일정" status={access.data.events} onAnswer={refresh}>
-            <Events version={version} />
-          </Section>
-          <Section kind="reminders" title="미리 알림" status={access.data.reminders} onAnswer={refresh}>
-            <Reminders version={version} />
-          </Section>
-        </div>
-      )}
+      <nav aria-label="화면">
+        {(Object.keys(VIEWS) as (keyof typeof VIEWS)[]).map((name, index) => (
+          <button
+            key={name}
+            type="button"
+            aria-current={view === name ? "page" : undefined}
+            title={`⌘${index + 1}`}
+            onClick={() => setView(name)}
+          >
+            {VIEWS[name]}
+          </button>
+        ))}
+      </nav>
+      {/* Both views stay mounted, so that unsaved text survives a switch. */}
+      <div hidden={view !== "memos"}>
+        <Memos version={version} />
+      </div>
+      <div hidden={view !== "calendar"}>
+        <h1>일정과 미리 알림</h1>
+        {access.error !== undefined && <ErrorNotice error={access.error} onRetry={access.reload} />}
+        {access.data && (
+          <div className="columns">
+            <Section kind="events" title="앞으로 7일 일정" status={access.data.events} onAnswer={refresh}>
+              <Events version={version} />
+            </Section>
+            <Section kind="reminders" title="미리 알림" status={access.data.reminders} onAnswer={refresh}>
+              <Reminders version={version} />
+            </Section>
+          </div>
+        )}
+      </div>
     </main>
   );
 }
