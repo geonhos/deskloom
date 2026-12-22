@@ -103,13 +103,26 @@ extension ReminderList {
     }
 }
 
+extension ReminderItem {
+    /// Whether this still is what the user saw. The external identifier does not count, because a
+    /// sync can set a new one.
+    func isUnchanged(since seen: ReminderItem) -> Bool {
+        id == seen.id && title == seen.title && listName == seen.listName && due == seen.due
+            && isRecurring == seen.isRecurring
+    }
+}
+
 extension CompletionChange {
-    /// Whether the reminder still is as the user saw it and is not `completed` yet. The external
-    /// identifier does not count, because a sync can set a new one.
+    /// Whether the reminder still is as the user saw it and is not `completed` yet.
     func fits(_ current: ReminderItem, isCompleted: Bool) -> Bool {
-        isCompleted != completed && current.id == seen.id && current.title == seen.title
-            && current.listName == seen.listName && current.due == seen.due
-            && current.isRecurring == seen.isRecurring
+        isCompleted != completed && current.isUnchanged(since: seen)
+    }
+}
+
+extension ReminderDeletion {
+    /// Whether the reminder still is as the user saw it.
+    func fits(_ current: ReminderItem, isCompleted: Bool) -> Bool {
+        isCompleted == completed && current.isUnchanged(since: seen)
     }
 }
 

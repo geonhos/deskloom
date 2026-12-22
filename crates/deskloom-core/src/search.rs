@@ -559,6 +559,9 @@ mod tests {
         fn add_reminder(&self, _: &NewReminder) -> Result<Reminder, CalendarError> {
             unreachable!()
         }
+        fn delete_reminder(&self, _: &Reminder, _: bool) -> Result<(), CalendarError> {
+            unreachable!()
+        }
         fn set_reminder_completed(&self, _: &Reminder, _: bool) -> Result<(), CalendarError> {
             unreachable!()
         }

@@ -3,11 +3,14 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { ReminderList } from "./calendar.ts";
+import type { Reminder, ReminderList } from "./calendar.ts";
 import { Reminders } from "./Reminders.tsx";
 
 let root: Root;
 let lists: ReminderList[] | undefined;
+let reminders: Reminder[];
+/** The arguments of every `delete_reminder`. */
+let deleted: unknown[];
 /** The arguments of every `add_reminder`. */
 let added: unknown[];
 /** When set, adding a reminder fails with this code. */
@@ -25,6 +28,8 @@ beforeEach(async () => {
   vi.useFakeTimers({ now: new Date("2026-03-10T12:00:00+09:00") });
   lists = [list("a", "가족"), list("b", "할 일", "iCloud", true)];
   added = [];
+  reminders = [];
+  deleted = [];
   failure = undefined;
   mockIPC((command, args) => {
     if (command === "list_reminder_lists") return lists ?? Promise.reject({ code: "eventKit", message: "" });
@@ -33,7 +38,13 @@ beforeEach(async () => {
       if (failure) return Promise.reject({ code: failure, message: "" });
       return null;
     }
-    return [];
+    if (command === "delete_reminder") {
+      deleted.push(args);
+      const { id } = (args as { reminder: Reminder }).reminder;
+      reminders = reminders.filter((reminder) => reminder.id !== id);
+      return null;
+    }
+    return command === "list_reminders" ? [...reminders] : [];
   });
   root = createRoot(document.body.appendChild(document.createElement("div")));
 });
@@ -208,4 +219,73 @@ test("a reminder that could not be added stays in the form with the reason", asy
   expect(names).toEqual(["없어진 목록", "가족"]);
   expect(document.querySelector("[role=alert]")!.textContent).toContain("목록을 찾지 못했습니다");
   expect(field("새 미리 알림").value).toBe("우유");
+});
+
+const milk: Reminder = {
+  id: "1",
+  externalId: null,
+  title: "우유",
+  listName: "집",
+  due: null,
+  isRecurring: false,
+};
+const titles = () => [...document.querySelectorAll(".reminder .title")].map((e) => e.textContent);
+const deleteButton = (text: string) =>
+  [...document.querySelectorAll<HTMLElement>(".reminder button")].find((b) => b.textContent === text)!;
+
+test("a listed reminder can be deleted after the question", async () => {
+  reminders = [milk, { ...milk, id: "2", title: "전화" }];
+  await open();
+  await act(async () => deleteButton("삭제").click());
+  expect(deleted).toEqual([]);
+  await act(async () => [...document.querySelectorAll<HTMLElement>(".confirm button")][1].click());
+
+  expect(deleted).toEqual([{ reminder: milk, done: false }]);
+  expect(titles()).toEqual(["전화"]);
+  expect(document.body.textContent).toContain("‘우유’ 미리 알림을 삭제했습니다.");
+});
+
+test("a question about deleting goes away with its reminder, not to the next one", async () => {
+  reminders = [milk, { ...milk, id: "2", title: "전화" }];
+  await open();
+  await act(async () => deleteButton("삭제").click());
+  expect(document.querySelector(".confirm")).not.toBeNull();
+
+  reminders = [reminders[1]];
+  await open(1);
+
+  expect(titles()).toEqual(["전화"]);
+  expect(document.querySelector(".confirm")).toBeNull();
+});
+
+test.each<[string, Partial<Reminder>]>([
+  ["title", { title: "여권 갱신" }],
+  ["list", { listName: "회사" }],
+  ["due date", { due: { kind: "date", date: "2026-03-20" } }],
+  ["repeat", { isRecurring: true }],
+])("a question about deleting closes when the %s changes", async (_, change) => {
+  reminders = [milk];
+  await open();
+  await act(async () => deleteButton("삭제").click());
+
+  reminders = [{ ...milk, ...change }];
+  await open(1);
+  expect(document.querySelector(".confirm")).toBeNull();
+
+  // It does not open by itself when the reminder is as before.
+  reminders = [milk];
+  await open(2);
+  expect(document.querySelector(".confirm")).toBeNull();
+  expect(deleted).toEqual([]);
+});
+
+test("the second click of a double click does not reach the row that takes the place", async () => {
+  reminders = [milk];
+  await open();
+  for (const type of ["mousedown", "click"]) {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, detail: 2 });
+    await act(async () => void deleteButton("삭제").dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+  }
+  expect(document.querySelector(".confirm")).toBeNull();
 });

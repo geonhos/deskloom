@@ -50,6 +50,22 @@ pub async fn uncomplete_reminder(
     .await
 }
 
+/// Deletes a reminder because the user confirmed it. The AI must never get this command. `reminder`
+/// and `done` are as on screen.
+#[tauri::command]
+pub async fn delete_reminder(
+    provider: State<'_, Provider>,
+    today: State<'_, Arc<TodayReminders>>,
+    reminder: Arg<Reminder>,
+    done: Arg<bool>,
+) -> Result<(), CalendarError> {
+    let (reminder, done, today) = (reminder.0?, done.0?, today.inner().clone());
+    blocking(&provider, move |provider| {
+        today.delete(provider, &reminder, done)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use deskloom_core::calendar::{Access, AccessStatus};
@@ -94,7 +110,7 @@ mod tests {
     }
 
     #[test]
-    fn a_listed_reminder_is_checked_and_unchecked_by_sending_it_back() {
+    fn a_listed_reminder_is_checked_unchecked_and_deleted_by_sending_it_back() {
         let window = window(AccessStatus::FullAccess);
         let due = json!({ "kind": "dateTime", "at": "2026-03-10T00:00:00Z", "timeZone": null });
         invoke(
@@ -121,6 +137,14 @@ mod tests {
         assert_eq!(again["code"], "conflict");
         assert_eq!(set("uncomplete_reminder", true), Ok(Value::Null));
         assert_eq!(list(), listed(false));
+
+        let delete = |done| {
+            let args = json!({ "reminder": item(false), "done": done });
+            invoke(&window, "delete_reminder", args)
+        };
+        assert_eq!(delete(true).unwrap_err()["code"], "conflict");
+        assert_eq!(delete(false), Ok(Value::Null));
+        assert_eq!(list()["reminders"], json!([]));
     }
 
     #[test]
@@ -137,7 +161,11 @@ mod tests {
     #[test]
     fn an_unreadable_reminder_is_answered_with_a_typed_error() {
         let window = window(AccessStatus::FullAccess);
-        for command in ["complete_reminder", "uncomplete_reminder"] {
+        for command in [
+            "complete_reminder",
+            "uncomplete_reminder",
+            "delete_reminder",
+        ] {
             let error = invoke(&window, command, json!({ "reminder": { "id": 1 } })).unwrap_err();
             assert_eq!(error["code"], "invalidInput", "{command}");
         }

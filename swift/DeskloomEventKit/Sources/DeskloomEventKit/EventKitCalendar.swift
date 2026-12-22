@@ -110,16 +110,37 @@ public final class EventKitCalendar: @unchecked Sendable {
 
     public func apply(_ change: CompletionChange) throws {
         try withStore(for: .reminders) { store in
-            // `refresh` reads the latest values, and is false if the reminder was deleted.
-            guard let reminder = store.calendarItem(withIdentifier: change.seen.id) as? EKReminder,
-                reminder.refresh(),
-                change.fits(ReminderItem(reminder, local: .current), isCompleted: reminder.isCompleted)
-            else {
-                throw CalendarError(.conflict, "the reminder changed or disappeared since it was read")
-            }
+            let reminder = try reminder(change.seen.id, in: store, if: change.fits)
             reminder.isCompleted = change.completed
             try save(reminder, in: store)
         }
+    }
+
+    /// Deletes a recurring reminder with all its later occurrences.
+    public func delete(_ deletion: ReminderDeletion) throws {
+        try withStore(for: .reminders) { store in
+            let reminder = try reminder(deletion.seen.id, in: store, if: deletion.fits)
+            do {
+                try store.remove(reminder, commit: true)
+            } catch {
+                // Otherwise the next save could commit this deletion too.
+                store.reset()
+                throw error
+            }
+        }
+    }
+
+    /// The reminder with its latest values, if it `fits` what the user saw.
+    private func reminder(
+        _ id: String, in store: EKEventStore, if fits: (ReminderItem, Bool) -> Bool
+    ) throws -> EKReminder {
+        // `refresh` is false if the reminder was deleted.
+        guard let reminder = store.calendarItem(withIdentifier: id) as? EKReminder, reminder.refresh(),
+            fits(ReminderItem(reminder, local: .current), reminder.isCompleted)
+        else {
+            throw CalendarError(.conflict, "the reminder changed or disappeared since it was read")
+        }
+        return reminder
     }
 
     private func save(_ reminder: EKReminder, in store: EKEventStore) throws {

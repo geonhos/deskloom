@@ -22,6 +22,9 @@ pub trait CalendarProvider: Send + Sync {
     /// Completing a recurring reminder makes its next occurrence appear.
     fn set_reminder_completed(&self, seen: &Reminder, completed: bool)
         -> Result<(), CalendarError>;
+    /// Fails like [`Self::set_reminder_completed`] if the reminder is not as `seen` and `completed`
+    /// say. A recurring reminder goes with all its later occurrences.
+    fn delete_reminder(&self, seen: &Reminder, completed: bool) -> Result<(), CalendarError>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

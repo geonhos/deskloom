@@ -140,11 +140,31 @@ impl TodayReminders {
             ));
         }
         let result = provider.set_reminder_completed(seen, false);
-        // After a conflict, it is not known to be done any more either.
-        if !matches!(&result, Err(error) if error.code != ErrorCode::Conflict) {
-            self.done().retain(|done| !done.is_undone_by(seen));
+        self.forget_after(&result, seen);
+        result
+    }
+
+    /// Deletes the reminder from Apple's store if it still is as `seen`, and as `done` says.
+    pub fn delete(
+        &self,
+        provider: &dyn CalendarProvider,
+        seen: &Reminder,
+        done: bool,
+    ) -> Result<(), CalendarError> {
+        let result = provider.delete_reminder(seen, done);
+        // One that was completed here can be open again, and then it is deleted as such.
+        if done || result.is_ok() {
+            self.forget_after(&result, seen);
         }
         result
+    }
+
+    /// Takes a done reminder out of the list, unless the change failed and it still is done. After a
+    /// conflict, that is not known any more.
+    fn forget_after(&self, result: &Result<(), CalendarError>, seen: &Reminder) {
+        if !matches!(result, Err(error) if error.code != ErrorCode::Conflict) {
+            self.done().retain(|done| !done.is_undone_by(seen));
+        }
     }
 
     fn done(&self) -> MutexGuard<'_, Vec<Done>> {
@@ -370,6 +390,51 @@ mod tests {
 
         assert_eq!(error.code, ErrorCode::NotAuthorized);
         assert_eq!(listed(&today, &calendar, NOW), [row("milk", true)]);
+    }
+
+    #[test]
+    fn a_reminder_is_deleted_only_as_it_was_seen() {
+        let milk = reminder("milk", "");
+        let calendar = calendar(&[milk.clone(), reminder("call", "")]);
+        let today = TodayReminders::default();
+
+        for (seen, done) in [
+            (reminder("milk", "2026-03-10"), false),
+            (milk.clone(), true),
+        ] {
+            let error = today.delete(&calendar, &seen, done).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Conflict);
+        }
+        let both = [row("call", false), row("milk", false)];
+        assert_eq!(listed(&today, &calendar, NOW), both);
+
+        today.delete(&calendar, &milk, false).unwrap();
+        assert_eq!(listed(&today, &calendar, NOW), [row("call", false)]);
+    }
+
+    #[test]
+    fn a_deleted_done_reminder_leaves_the_list() {
+        let milk = reminder("milk", "");
+        let calendar = calendar(from_ref(&milk));
+        let today = TodayReminders::default();
+        today.complete(&calendar, milk.clone(), at(NOW)).unwrap();
+
+        today.delete(&calendar, &milk, true).unwrap();
+
+        assert_eq!(listed(&today, &calendar, NOW), []);
+    }
+
+    #[test]
+    fn a_reminder_deleted_after_it_was_reopened_elsewhere_does_not_come_back_as_done() {
+        let milk = reminder("milk", "");
+        let calendar = calendar(from_ref(&milk));
+        let today = TodayReminders::default();
+        today.complete(&calendar, milk.clone(), at(NOW)).unwrap();
+        calendar.set_reminders(vec![(milk.clone(), false)]);
+
+        today.delete(&calendar, &milk, false).unwrap();
+
+        assert_eq!(listed(&today, &calendar, NOW), []);
     }
 
     #[test]

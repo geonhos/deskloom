@@ -19,6 +19,7 @@ swift!(fn deskloom_incomplete_reminders() -> SRString);
 swift!(fn deskloom_reminder_lists() -> SRString);
 swift!(fn deskloom_add_reminder(reminder: &SRString) -> SRString);
 swift!(fn deskloom_set_reminder_completed(change: &SRString) -> SRString);
+swift!(fn deskloom_delete_reminder(deletion: &SRString) -> SRString);
 
 extern "C" {
     fn deskloom_observe_changes(callback: extern "C" fn());
@@ -56,15 +57,21 @@ impl CalendarProvider for EventKitCalendar {
         seen: &Reminder,
         completed: bool,
     ) -> Result<(), CalendarError> {
-        let change = CompletionChange { seen, completed };
+        let change = SeenReminder { seen, completed };
         call_with(&change, |json| unsafe {
             deskloom_set_reminder_completed(json)
         })
     }
+
+    fn delete_reminder(&self, seen: &Reminder, completed: bool) -> Result<(), CalendarError> {
+        let deletion = SeenReminder { seen, completed };
+        call_with(&deletion, |json| unsafe { deskloom_delete_reminder(json) })
+    }
 }
 
+/// `CompletionChange` and `ReminderDeletion` in Swift.
 #[derive(Serialize)]
-struct CompletionChange<'a> {
+struct SeenReminder<'a> {
     seen: &'a Reminder,
     completed: bool,
 }
@@ -268,7 +275,7 @@ mod tests {
             due: None,
             is_recurring: true,
         };
-        let change = CompletionChange {
+        let change = SeenReminder {
             seen: &seen,
             completed: true,
         };
@@ -297,6 +304,11 @@ mod tests {
         assert_eq!(error.code, ErrorCode::InvalidInput);
         let error = call_with::<()>(&"읽을 수 없음", |json| unsafe {
             deskloom_set_reminder_completed(json)
+        })
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        let error = call_with::<()>(&"읽을 수 없음", |json| unsafe {
+            deskloom_delete_reminder(json)
         })
         .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidInput);

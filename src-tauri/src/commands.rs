@@ -44,6 +44,7 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             reminder_commands::list_today_reminders,
             reminder_commands::complete_reminder,
             reminder_commands::uncomplete_reminder,
+            reminder_commands::delete_reminder,
             list_memos,
             create_memo,
             save_memo,
