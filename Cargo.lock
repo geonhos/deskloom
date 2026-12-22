@@ -529,6 +529,7 @@ dependencies = [
  "chrono",
  "deskloom-core",
  "deskloom-eventkit",
+ "objc2-foundation",
  "serde",
  "serde_json",
  "tauri",

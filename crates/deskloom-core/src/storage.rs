@@ -1,12 +1,12 @@
 //! Files under a root folder that the caller supplies. Other devices and editors change them too.
-//! There is no way to delete one.
+//! A file is never erased. It can only move to a trash that the caller supplies.
 
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Datelike, NaiveDateTime, SecondsFormat, SubsecRound, Timelike, Utc};
 use serde::{Deserialize, Serialize};
@@ -129,25 +129,18 @@ pub(crate) fn create(path: &Path, data: &[u8]) -> Result<(), StorageError> {
 ///
 /// A program outside this process can still write between the comparison and the rename.
 pub(crate) fn replace(path: &Path, expected: &[u8], data: &[u8]) -> Result<(), StorageError> {
-    // So that two saves in this process cannot both pass the comparison.
-    static LOCK: Mutex<()> = Mutex::new(());
-    let _guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-
-    let conflict = || {
-        let message = "the file changed on disk since it was loaded";
-        StorageError::new(StorageErrorCode::Conflict, path, message)
-    };
+    let _guard = lock();
     let folder = parent(path)?;
     reject_symlink(folder)?;
     let permissions = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata.permissions(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(conflict()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(changed(path)),
         Err(error) => return Err(StorageError::io(path, error)),
     };
     // Written before the comparison, to keep the time between it and the rename short.
     let temporary = write_temporary(folder, data).map_err(|error| StorageError::io(path, error))?;
     if read(path)? != expected {
-        return Err(conflict());
+        return Err(changed(path));
     }
     temporary
         .as_file()
@@ -157,6 +150,33 @@ pub(crate) fn replace(path: &Path, expected: &[u8], data: &[u8]) -> Result<(), S
         .persist(path)
         .map_err(|failed| StorageError::io(path, failed.error))?;
     Ok(())
+}
+
+/// Moves a file that still holds `expected` to the trash.
+pub(crate) fn trash(
+    path: &Path,
+    expected: &[u8],
+    move_to_trash: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), StorageError> {
+    let _guard = lock();
+    reject_symlink(parent(path)?)?;
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(changed(path)),
+        _ if read(path)? != expected => return Err(changed(path)),
+        _ => {}
+    }
+    move_to_trash(path).map_err(|error| StorageError::io(path, error))
+}
+
+fn changed(path: &Path) -> StorageError {
+    let message = "the file changed on disk since it was loaded";
+    StorageError::new(StorageErrorCode::Conflict, path, message)
+}
+
+/// So that two writes in this process cannot both pass the comparison.
+fn lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A hidden file that is removed unless it is renamed into place.

@@ -219,6 +219,24 @@ textarea {
   margin-top: 8px;
 }
 
+/* Away from the save button. */
+.actions .delete {
+  margin-right: auto;
+}
+
+.deleted {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+
+.deleted .actions {
+  margin-top: 0;
+}
+
 .notice {
   margin: 8px 0;
 }

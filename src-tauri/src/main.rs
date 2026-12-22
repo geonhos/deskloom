@@ -1,4 +1,5 @@
 mod commands;
+mod trash;
 
 use std::sync::Arc;
 
@@ -7,7 +8,9 @@ use deskloom_eventkit::EventKitCalendar;
 use tauri::{Emitter, Manager};
 
 fn main() {
+    let move_to_trash: commands::MoveToTrash = trash::move_to_trash;
     commands::register(tauri::Builder::default(), Arc::new(EventKitCalendar))
+        .manage(move_to_trash)
         .setup(|app| {
             // The folder that holds the user's files.
             let root = app.path().app_data_dir()?;

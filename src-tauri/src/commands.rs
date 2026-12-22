@@ -1,6 +1,8 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::io;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
@@ -8,7 +10,7 @@ use deskloom_core::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, Due, ErrorCode, Event,
     EventRange, NewReminder, Reminder,
 };
-use deskloom_core::memo::{Memo, MemoStore};
+use deskloom_core::memo::{Memo, MemoStore, TrashedMemo};
 use deskloom_core::storage::{StorageError, StorageErrorCode};
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -19,11 +21,19 @@ use tauri::{
 
 type Provider = Arc<dyn CalendarProvider>;
 
-/// The memo commands also need a managed [`MemoStore`], which the caller adds once it knows the
-/// folder.
+/// Moves a file to the system trash.
+pub type MoveToTrash = fn(&Path) -> io::Result<()>;
+
+/// The memo that was deleted last. Only that one can be restored, and only until the app quits.
+#[derive(Clone, Default)]
+struct LastTrashed(Arc<Mutex<Option<TrashedMemo>>>);
+
+/// The memo commands also need a managed [`MemoStore`] and [`MoveToTrash`]. The caller adds the store
+/// once it knows the folder.
 pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<R> {
     builder
         .manage(provider)
+        .manage(LastTrashed::default())
         .invoke_handler(tauri::generate_handler![
             calendar_access,
             request_calendar_access,
@@ -32,7 +42,9 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             add_reminder,
             list_memos,
             create_memo,
-            save_memo
+            save_memo,
+            delete_memo,
+            restore_memo
         ])
 }
 
@@ -145,6 +157,54 @@ async fn save_memo(
             &store.save(&memo, SystemTime::now().into())?,
             false,
         ))
+    })
+    .await
+}
+
+/// Moves a memo's file to the trash because the user asked for it. The AI must never get this
+/// command. The revision covers the file name, so it also tells files with the same id apart.
+#[tauri::command]
+async fn delete_memo(
+    store: State<'_, MemoStore>,
+    move_to_trash: State<'_, MoveToTrash>,
+    last: State<'_, LastTrashed>,
+    id: Arg<String>,
+    revision: Arg<String>,
+) -> Result<(), MemoError> {
+    let (id, revision) = (id.0?, revision.0?);
+    let (move_to_trash, last) = (*move_to_trash, last.inner().clone());
+    with_store(&store, move |store| {
+        let found = store.load()?.items;
+        let is_wanted = |memo: &&Memo| memo.id() == id && memo.revision() == revision;
+        let Some(memo) = found.iter().find(is_wanted) else {
+            let message = "the memo changed or disappeared since it was read";
+            return Err(MemoError::new(MemoErrorCode::Conflict, message));
+        };
+        let mut last = last.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *last = Some(store.trash(memo, move_to_trash)?);
+        Ok(())
+    })
+    .await
+}
+
+/// Undoes the last delete. `revision` is the one of the memo the user wants back.
+#[tauri::command]
+async fn restore_memo(
+    store: State<'_, MemoStore>,
+    last: State<'_, LastTrashed>,
+    revision: Arg<String>,
+) -> Result<(), MemoError> {
+    let revision = revision.0?;
+    let last = last.inner().clone();
+    with_store(&store, move |store| {
+        let mut last = last.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(trashed) = last.as_ref().filter(|memo| memo.revision() == revision) else {
+            let message = "this memo is not the one deleted last";
+            return Err(MemoError::new(MemoErrorCode::InvalidInput, message));
+        };
+        store.restore(trashed)?;
+        *last = None;
+        Ok(())
     })
     .await
 }
@@ -409,6 +469,11 @@ mod tests {
     fn memo_window(root: &Path) -> WebviewWindow<MockRuntime> {
         let window = window(vec![]);
         window.manage(MemoStore::new(root));
+        window.manage::<MoveToTrash>(|path| {
+            let trash = path.ancestors().nth(2).unwrap().join("trash");
+            fs::create_dir_all(&trash)?;
+            fs::rename(path, trash.join(path.file_name().unwrap()))
+        });
         window
     }
 
@@ -470,6 +535,32 @@ mod tests {
         let error = save(&window, &started, "mine, edited").unwrap_err();
         assert_eq!(error["code"], "conflict");
         assert_eq!(list(&window)["memos"], json!([]));
+    }
+
+    #[test]
+    fn a_deleted_memo_goes_to_the_trash_and_can_be_restored_once() {
+        let root = tempfile::tempdir().unwrap();
+        let window = memo_window(root.path());
+        // Files that share an id are told apart by their revision.
+        write_memo(root.path(), "a.md", b"---\nid: same\n---\nbody");
+        write_memo(root.path(), "b.md", b"---\nid: same\n---\nbody");
+        let before = list(&window);
+        let revision = before["memos"][0]["revision"].clone();
+        let restore = || invoke(&window, "restore_memo", json!({ "revision": revision }));
+
+        let args = json!({ "id": "same", "revision": revision });
+        invoke(&window, "delete_memo", args.clone()).unwrap();
+        let left = list(&window);
+        assert_eq!(left["memos"].as_array().unwrap().len(), 1);
+        assert_eq!(left["memos"][0]["duplicateId"], false);
+        assert_ne!(left["memos"][0]["revision"], revision);
+        assert_eq!(fs::read_dir(root.path().join("trash")).unwrap().count(), 1);
+
+        let again = invoke(&window, "delete_memo", args).unwrap_err();
+        assert_eq!(again["code"], "conflict");
+        restore().unwrap();
+        assert_eq!(list(&window), before);
+        assert_eq!(restore().unwrap_err()["code"], "invalidInput");
     }
 
     #[test]
