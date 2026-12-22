@@ -307,12 +307,11 @@ async function reachConflict() {
   await open();
   await click("장보기");
   await type("메모 본문", "내 글");
-  failure = "conflict";
+  stored.memos[0] = memo("a", "남의 글", { revision: "a-7" });
   await press("메모 본문");
   expect(writes).toEqual([["save_memo", { id: "a", revision: "a-1", body: "내 글" }]]);
   expect(document.body.textContent).toContain("이 메모가 다른 곳에서 바뀌었습니다.");
   expect(box("메모 본문").value).toBe("내 글");
-  failure = undefined;
 }
 
 test("after a conflict the text can be saved as a new memo", async () => {
@@ -1111,7 +1110,7 @@ test("a conflict stops the automatic saves and keeps the text", async () => {
   await open();
   await click("장보기");
   await type("메모 본문", "내 글");
-  failure = "conflict";
+  stored.memos[0] = memo("a", "남의 글", { revision: "a-7" });
   await wait(1000);
   expect(editorText()).toContain("이 메모가 다른 곳에서 바뀌었습니다.");
 
@@ -1162,8 +1161,20 @@ test("when stored text cannot be read, a memo is saved only with the button", as
   expect(writes).toEqual([]);
   expect(editorText()).toContain("지금은 자동으로 저장하지 않습니다.");
 
-  await act(async () => document.querySelector<HTMLButtonElement>(".editor .primary")!.click());
+  const save = () =>
+    act(async () => document.querySelector<HTMLButtonElement>(".editor .primary")!.click());
+  const [before] = stored.memos;
+  stored.memos[0] = memo("a", "남의 글", { revision: "a-7" });
+  await save();
   expect(writes).toEqual([saveOf("a-1", "내 글")]);
+
+  // The file can take the text again, and still nothing is saved by itself.
+  stored.memos[0] = before;
+  await focusWindow();
+  expect(writes).toHaveLength(1);
+  await save();
+  expect(writes.slice(1)).toEqual([saveOf("a-1", "내 글")]);
+  expect(editorText()).toContain("저장됨");
 });
 
 test("stored text is saved after a restart when its memo did not change", async () => {
@@ -1373,7 +1384,58 @@ test("a save that conflicts again on the new version waits for the user", async 
   await focusWindow();
 
   expect(writes).toEqual([saveOf("a-1", "내 글"), saveOf("a-11", "내 글")]);
-  expect(editorText()).toContain("이 메모가 다른 곳에서 바뀌었습니다.");
+  expect(editorText()).toContain("처리하는 동안 파일이 바뀌어 중단했습니다.");
+
+  beforeWrite = undefined;
+  await click("다시 시도");
+  expect(writes.slice(2)).toEqual([saveOf("a-21", "내 글")]);
+  expect(editorText()).toContain("저장됨");
+});
+
+test("a file that was away only during the save can be saved to again", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  const [away] = stored.memos.splice(0, 1);
+  held.list = [];
+  // The file comes back before the list is read.
+  beforeWrite = () => queueMicrotask(() => stored.memos.unshift(away));
+  await wait(1000);
+  beforeWrite = undefined;
+  const queue = held.list;
+  held.list = undefined;
+  while (queue.length) await release(queue);
+  expect(editorText()).toContain("저장 안 함");
+
+  await type("메모 본문", "내 글!");
+  await wait(1000);
+  expect(writes.slice(1)).toEqual([saveOf("a-1", "내 글!")]);
+  expect(editorText()).toContain("저장됨");
+});
+
+test("a conflict on one memo leaves newer text of another memo alone", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  stored.memos[0] = memo("a", "남의 글", { revision: "a-7" });
+  held.list = [];
+  // Leaving the memo saves it, and the list that explains the conflict is slow.
+  await click("회의");
+  const [answer] = held.list.splice(0);
+  held.list = undefined;
+  await type("메모 본문", "회의 새 글");
+  await wait(1000);
+  expect(writes).toHaveLength(2);
+  held.list = [];
+  await act(async () => answer());
+  expect(box("메모 본문").value).toBe("회의 새 글");
+
+  await type("메모 본문", "회의 새 글!");
+  await wait(1000);
+  expect(writes.slice(2)).toEqual([
+    ["save_memo", { id: "b", revision: "b-2", body: "회의 새 글!" }],
+  ]);
+  expect(editorText()).not.toContain("다른 곳에서 바뀌었습니다.");
 });
 
 test("a delete whose save meets a new version with the same text goes on", async () => {
@@ -1829,14 +1891,15 @@ async function failSaveByTidy() {
   failure = undefined;
 }
 
-test("a save that a tidy made fail is done when the list can be read again", async () => {
+test("a save that a tidy made fail is done with its answer when a list gave the text its new base", async () => {
   await failSaveByTidy();
   await release(held.list!);
-  expect(writes.slice(1)).toEqual([saveOf("a-1", "더 쓴 글")]);
   await release(held.list!);
-  expect(writes.slice(2)).toEqual([saveOf("a-2", "더 쓴 글")]);
-  // The panel remembers a tidy until it ends.
+  expect(heading()).toBe("정리한 제목");
+  expect(writes.slice(1)).toEqual([saveOf("a-1", "더 쓴 글")]);
   await release(held.tidy!);
+  expect(writes.slice(2)).toEqual([saveOf("a-2", "더 쓴 글")]);
+  expect(editorText()).toContain("저장됨");
 });
 
 test("a save that a tidy made fail is done with its answer when the list shows it already", async () => {
