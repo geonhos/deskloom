@@ -1,0 +1,246 @@
+//! [`CalendarProvider`] backed by EventKit, through the Swift package in `swift/DeskloomEventKit`.
+//!
+//! Only JSON strings cross the boundary. Every reply is `{"ok": value}` or
+//! `{"error": {"code", "message"}}`.
+
+use std::sync::OnceLock;
+
+use deskloom_core::calendar::{
+    Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, ErrorCode, Event,
+    EventRange, NewReminder, Reminder,
+};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use swift_rs::{autoreleasepool, swift, SRString};
+
+swift!(fn deskloom_access() -> SRString);
+swift!(fn deskloom_request_access(kind: &SRString) -> SRString);
+swift!(fn deskloom_events(range: &SRString) -> SRString);
+swift!(fn deskloom_incomplete_reminders() -> SRString);
+swift!(fn deskloom_add_reminder(reminder: &SRString) -> SRString);
+
+extern "C" {
+    fn deskloom_observe_changes(callback: extern "C" fn());
+}
+
+pub struct EventKitCalendar;
+
+impl CalendarProvider for EventKitCalendar {
+    fn access(&self) -> Result<Access, CalendarError> {
+        call(|| unsafe { deskloom_access() })
+    }
+
+    fn request_access(&self, kind: AccessKind) -> Result<AccessStatus, CalendarError> {
+        call_with(&kind, |json| unsafe { deskloom_request_access(json) })
+    }
+
+    fn events(&self, range: &EventRange) -> Result<Vec<Event>, CalendarError> {
+        call_with(range, |json| unsafe { deskloom_events(json) })
+    }
+
+    fn incomplete_reminders(&self) -> Result<Vec<Reminder>, CalendarError> {
+        call(|| unsafe { deskloom_incomplete_reminders() })
+    }
+
+    fn add_reminder(&self, reminder: &NewReminder) -> Result<Reminder, CalendarError> {
+        call_with(reminder, |json| unsafe { deskloom_add_reminder(json) })
+    }
+}
+
+static ON_CHANGE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// Calls `handler` whenever the event store changes, on whichever thread EventKit uses.
+/// Only the first call has an effect.
+pub fn on_change(handler: impl Fn() + Send + Sync + 'static) {
+    extern "C" fn changed() {
+        if let Some(handler) = ON_CHANGE.get() {
+            handler();
+        }
+    }
+    if ON_CHANGE.set(Box::new(handler)).is_ok() {
+        unsafe { deskloom_observe_changes(changed) };
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Reply<T> {
+    Ok(T),
+    Error(CalendarError),
+}
+
+fn call<T: DeserializeOwned>(function: impl FnOnce() -> SRString) -> Result<T, CalendarError> {
+    // Rust threads have no autorelease pool, and Swift returns autoreleased objects.
+    autoreleasepool!(decode(&function()))
+}
+
+fn call_with<T: DeserializeOwned>(
+    argument: &impl Serialize,
+    function: impl FnOnce(&SRString) -> SRString,
+) -> Result<T, CalendarError> {
+    let json = serde_json::to_string(argument)
+        .map_err(|error| CalendarError::new(ErrorCode::Internal, error.to_string()))?;
+    call(|| function(&json.as_str().into()))
+}
+
+fn decode<T: DeserializeOwned>(json: &str) -> Result<T, CalendarError> {
+    match serde_json::from_str(json) {
+        Ok(Reply::Ok(value)) => Ok(value),
+        Ok(Reply::Error(error)) => Err(error),
+        Err(error) => Err(CalendarError::new(ErrorCode::Internal, error.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use deskloom_core::calendar::{Due, EventTime, Moment};
+
+    use super::*;
+
+    #[test]
+    fn decodes_timed_all_day_floating_and_fixed_offset_events() {
+        let events: Vec<Event> = decode(
+            r#"{"ok":[
+                {"externalId":"a","title":"회의","calendarName":"업무","isDetached":true,"isRecurring":true,
+                 "time":{"kind":"timed","start":"2026-03-10T05:00:00Z","end":"2026-03-10T06:00:00Z","timeZone":"Asia/Seoul"},
+                 "occurrenceDate":"2026-03-09T01:00:00Z"},
+                {"externalId":null,"title":"휴가","calendarName":"개인","isDetached":false,"isRecurring":false,
+                 "time":{"kind":"allDay","firstDay":"2026-03-10","lastDay":"2026-03-12"},
+                 "occurrenceDate":"2026-03-10"},
+                {"externalId":"c","title":"약","calendarName":"개인","isDetached":false,"isRecurring":false,
+                 "time":{"kind":"timed","start":"2026-03-11T00:00:00Z","end":"2026-03-11T00:30:00Z","timeZone":null},
+                 "occurrenceDate":"2026-03-11T09:00:00"},
+                {"externalId":"d","title":"통화","calendarName":"업무","isDetached":false,"isRecurring":false,
+                 "time":{"kind":"timed","start":"2026-03-12T00:00:00Z","end":"2026-03-12T00:30:00Z","timeZone":"GMT+0900"},
+                 "occurrenceDate":"2026-03-12T00:00:00Z"}
+            ]}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            events[0],
+            Event {
+                external_id: Some("a".into()),
+                title: "회의".into(),
+                calendar_name: "업무".into(),
+                time: EventTime::Timed {
+                    start: "2026-03-10T05:00:00Z".parse().unwrap(),
+                    end: "2026-03-10T06:00:00Z".parse().unwrap(),
+                    time_zone: Some("Asia/Seoul".into()),
+                },
+                occurrence_date: Moment::Instant("2026-03-09T01:00:00Z".parse().unwrap()),
+                is_detached: true,
+                is_recurring: true,
+            }
+        );
+        assert_eq!(events[1].external_id, None);
+        assert_eq!(
+            events[1].time,
+            EventTime::AllDay {
+                first_day: "2026-03-10".parse().unwrap(),
+                last_day: "2026-03-12".parse().unwrap(),
+            }
+        );
+        assert_eq!(
+            events[1].occurrence_date,
+            Moment::Day("2026-03-10".parse().unwrap())
+        );
+        assert!(matches!(
+            events[2].time,
+            EventTime::Timed {
+                time_zone: None,
+                ..
+            }
+        ));
+        assert_eq!(
+            events[2].occurrence_date,
+            Moment::Floating("2026-03-11T09:00:00".parse().unwrap())
+        );
+        assert_eq!(
+            events[3].time,
+            EventTime::Timed {
+                start: "2026-03-12T00:00:00Z".parse().unwrap(),
+                end: "2026-03-12T00:30:00Z".parse().unwrap(),
+                time_zone: Some("GMT+0900".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn decodes_reminders_with_each_kind_of_due_date() {
+        let reminders: Vec<Reminder> = decode(
+            r#"{"ok":[
+                {"externalId":"a","title":"가","listName":"할 일","due":null},
+                {"externalId":"b","title":"나","listName":"할 일","due":{"kind":"date","date":"2026-03-10"}},
+                {"externalId":"c","title":"다","listName":"할 일","due":{"kind":"dateTime","at":"2026-03-10T00:00:00Z","timeZone":"Asia/Seoul"}}
+            ]}"#,
+        )
+        .unwrap();
+        let dues: Vec<_> = reminders.into_iter().map(|r| r.due).collect();
+        assert_eq!(
+            dues,
+            [
+                None,
+                Some(Due::Date {
+                    date: "2026-03-10".parse().unwrap()
+                }),
+                Some(Due::DateTime {
+                    at: "2026-03-10T00:00:00Z".parse().unwrap(),
+                    time_zone: Some("Asia/Seoul".into())
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn typed_errors_keep_their_code_and_unreadable_replies_become_internal_errors() {
+        let error = decode::<Access>(r#"{"error":{"code":"notAuthorized","message":"no"}}"#);
+        assert_eq!(
+            error,
+            Err(CalendarError::new(ErrorCode::NotAuthorized, "no"))
+        );
+
+        for reply in ["", "{}", r#"{"ok":{"events":"maybe"}}"#] {
+            let error = decode::<Access>(reply).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Internal, "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn requests_have_the_json_shape_the_swift_side_reads() {
+        let range = EventRange::new(
+            "2026-03-10T00:00:00.500Z".parse().unwrap(),
+            "2026-03-17T00:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&range).unwrap(),
+            r#"{"start":"2026-03-10T00:00:00Z","end":"2026-03-17T00:00:00Z"}"#
+        );
+        let reminder = NewReminder::new(
+            "우유",
+            Some(Due::DateTime {
+                at: "2026-03-10T00:00:00.123Z".parse().unwrap(),
+                time_zone: Some("Asia/Seoul".into()),
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&reminder).unwrap(),
+            r#"{"title":"우유","due":{"kind":"dateTime","at":"2026-03-10T00:00:00Z","timeZone":"Asia/Seoul"}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&AccessKind::Reminders).unwrap(),
+            r#""reminders""#
+        );
+    }
+
+    /// Goes through the real Swift library. The request is unreadable, so EventKit is not reached.
+    #[test]
+    fn swift_answers_an_unreadable_request_with_a_typed_error() {
+        let error = call_with::<Vec<Event>>(&"읽을 수 없음", |json| unsafe {
+            deskloom_events(json)
+        })
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+    }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "deskloom-eventkit"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+deskloom-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+swift-rs = "1.0.9"
+
+[build-dependencies]
+swift-rs = { version = "1.0.9", features = ["build"] }
