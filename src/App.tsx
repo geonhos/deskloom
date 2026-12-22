@@ -24,8 +24,9 @@ export function App() {
   /** Goes up when access and the lists must be read again. */
   const [version, setVersion] = useState(0);
   const refresh = useCallback(() => setVersion((current) => current + 1), []);
-  /** Goes up when a tidy or its undo can have changed the todos. */
+  /** Goes up when the memo view can have changed the todos or the trash. */
   const [tidyCount, setTidyCount] = useState(0);
+  const [taken, setTaken] = useState<string>();
   const access = useLoad(getAccess, version);
   const [view, setView] = useState<keyof typeof VIEWS>("memos");
   // Mounted on the first visit, which puts the focus in its quick add.
@@ -125,11 +126,20 @@ export function App() {
         <Memos
           version={version}
           opened={openedMemo}
-          onTidied={() => setTidyCount((current) => current + 1)}
+          onChange={() => setTidyCount((current) => current + 1)}
+          taken={taken}
+          onTaken={setTaken}
         />
       </div>
       <div hidden={isSearching || view !== "todos"}>
-        {hasShownTodos && <Todos version={version + tidyCount} />}
+        {hasShownTodos && (
+          <Todos
+            version={version + tidyCount}
+            onChange={refresh}
+            taken={taken}
+            onTaken={setTaken}
+          />
+        )}
       </div>
       <div hidden={isSearching || view !== "calendar"}>
         <h1>일정과 미리 알림</h1>

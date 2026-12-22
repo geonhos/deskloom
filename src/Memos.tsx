@@ -18,6 +18,7 @@ import {
   type Quick,
 } from "./drafts.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
+import { isDeleteKey, onKey } from "./keys.ts";
 import {
   createMemo,
   deleteMemo,
@@ -37,23 +38,7 @@ const SAVE_DELAY_MS = 1000;
 const keyOf = (memo: Pick<Memo, "id" | "revision" | "duplicateId">) =>
   memo.duplicateId ? `${memo.id} ${memo.revision}` : memo.id;
 
-/** Runs `action` on the key, except while the Korean input method is still composing a syllable. */
-function onKey(isKey: (event: KeyboardEvent) => boolean, action: () => void) {
-  return (event: KeyboardEvent) => {
-    // WebKit marks the key that ends a composition only with code 229.
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (isKey(event)) {
-      event.preventDefault();
-      if (!event.repeat) action();
-    }
-  };
-}
-
 const isSaveKey = (event: KeyboardEvent) => event.key === "Enter" && event.metaKey;
-
-/** With Shift, because Cmd+Delete already deletes to the start of the line in a text box. */
-const isDeleteKey = (event: KeyboardEvent) =>
-  event.key === "Backspace" && event.metaKey && event.shiftKey;
 
 /** The memo that was deleted last. `revision` is the one it has in the trash. */
 type Deleted = { key: string; memo: Memo; revision: string; isBusy?: boolean; error?: unknown };
@@ -99,11 +84,14 @@ type MemosProps = {
   version: number;
   /** A memo to open. A new object opens it again. */
   opened?: Pick<Memo, "id" | "revision" | "duplicateId">;
-  /** The todos can be different now. */
-  onTidied: () => void;
+  /** The todos or the trash can be different now. */
+  onChange: () => void;
+  /** The revision of the item that was last taken out of the trash, in either view. */
+  taken: string | undefined;
+  onTaken: (revision: string) => void;
 };
 
-export function Memos({ version, opened: asked, onTidied }: MemosProps) {
+export function Memos({ version, opened: asked, onChange, taken, onTaken }: MemosProps) {
   const { data, error, reload, update: updateList } = useLoad(listMemos, version);
   const [kept, renderKept] = useState(loadKept);
   // What `kept` and `data` are after the changes so far. A save can end between two renders.
@@ -113,7 +101,9 @@ export function Memos({ version, opened: asked, onTidied }: MemosProps) {
   const { quick, drafts, unreadable } = kept;
   const [selected, setSelected] = useState<string>();
   const [opened, setOpened] = useState<{ key?: string; updatedAt?: string }>({});
-  const [deleted, setDeleted] = useState<Deleted>();
+  const [lastDeleted, setDeleted] = useState<Deleted>();
+  // Without a notice when undo has nothing left to restore.
+  const deleted = lastDeleted?.revision === taken ? undefined : lastDeleted;
   const [deleting, setDeleting] = useState<Deleting>();
   /** The memo that was not tidied or changed, because its text could not be saved first. */
   const [unsent, setUnsent] = useState<string>();
@@ -376,6 +366,7 @@ export function Memos({ version, opened: asked, onTidied }: MemosProps) {
       setDeleted({ key, memo, revision });
       setDeleting(undefined);
       setSelected((current) => (current === key ? undefined : current));
+      onChange();
     } catch (cause) {
       setDeleting({ key, error: cause });
     }
@@ -396,7 +387,7 @@ export function Memos({ version, opened: asked, onTidied }: MemosProps) {
   /** Can come from an old render, and for a memo that is not open. See `onChanged` of the panel. */
   function showTidied(change?: MemoChange) {
     if (change) rebase(change);
-    onTidied();
+    onChange();
     void reload();
   }
 
@@ -428,6 +419,7 @@ export function Memos({ version, opened: asked, onTidied }: MemosProps) {
       const revision = await restoreMemo(last.revision);
       // Its own list too, because `reload` has no answer when another one follows it.
       const [, fresh] = await Promise.all([reload(), listMemos().catch(() => undefined)]);
+      onChange();
       setDeleted(undefined);
       // Its id can be new, if its old file name was taken.
       const restored = fresh?.memos.find((memo) => memo.revision === revision);
@@ -679,7 +671,8 @@ export function Memos({ version, opened: asked, onTidied }: MemosProps) {
               key={deleted.memo.revision}
               type="button"
               autoFocus
-              disabled={deleted.isBusy}
+              // Not `disabled`, which would drop the focus in WebKit.
+              aria-disabled={deleted.isBusy}
               onClick={() => undoDelete(deleted)}
             >
               되돌리기
@@ -758,11 +751,12 @@ export function Memos({ version, opened: asked, onTidied }: MemosProps) {
       {isTrashOpen && (
         <Trash
           version={version}
+          closeLabel="메모로 돌아가기"
           onClose={() => setIsTrashOpen(false)}
           onTaken={(revision) => {
-            // Undo has nothing left to restore.
-            setDeleted((current) => (current?.revision === revision ? undefined : current));
+            onTaken(revision);
             void reload();
+            onChange();
           }}
         />
       )}

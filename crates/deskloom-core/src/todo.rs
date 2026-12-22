@@ -3,9 +3,11 @@
 //!
 //! A file is a todo only if it is named `<id>.json` after the `id` inside it, written in upper
 //! case. Any other file, such as a sync conflict copy, is a load failure, and a change never
-//! writes to it.
+//! writes to it. A deleted todo's file moves to the `trash` folder of the root, and stays there until
+//! the user restores or discards it.
 
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -50,6 +52,8 @@ pub struct Todo {
     pub due: Option<Day>,
     pub completed_at: Option<DateTime<Utc>>,
     pub source_memo_id: Option<String>,
+    /// The file's bytes when it was read or written, for conflict detection.
+    disk_data: Vec<u8>,
 }
 
 impl Todo {
@@ -59,14 +63,17 @@ impl Todo {
         source_memo_id: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<Self, TodoError> {
-        Ok(Self {
+        let mut todo = Self {
             id: Uuid::new_v4(),
             created_at: now.round_subsecs(3),
             title: trimmed(title)?,
             due,
             completed_at: None,
             source_memo_id: source_memo_id.map(str::to_owned),
-        })
+            disk_data: Vec::new(),
+        };
+        todo.disk_data = todo.to_json();
+        Ok(todo)
     }
 
     /// What a new file of this todo holds.
@@ -92,6 +99,34 @@ impl Todo {
 
     pub fn created_at(&self) -> DateTime<Utc> {
         self.created_at
+    }
+
+    /// An opaque token for the bytes this todo was read from, like [`crate::memo::Memo::revision`].
+    pub fn revision(&self) -> String {
+        storage::revision(file_name(self.id).as_ref(), &self.disk_data)
+    }
+}
+
+/// A todo whose file is in the `trash` folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashedTodo {
+    todo: Todo,
+    file_name: OsString,
+}
+
+impl TrashedTodo {
+    pub fn todo(&self) -> &Todo {
+        &self.todo
+    }
+
+    /// The token of the file in the trash. It differs from that of the todo.
+    pub fn revision(&self) -> String {
+        storage::revision(&self.file_name, &self.todo.disk_data)
+    }
+
+    /// Unknown for a file that something else put into the folder.
+    pub fn deleted_at(&self) -> Option<DateTime<Utc>> {
+        storage::split_trash_name(&self.file_name).map(|(at, _)| at)
     }
 }
 
@@ -120,6 +155,8 @@ pub fn today_list<Z: TimeZone>(todos: Vec<Todo>, now: DateTime<Utc>, zone: &Z) -
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TodoError {
     NotFound(Uuid),
+    /// A restore would replace the file of this todo.
+    AlreadyExists(Uuid),
     /// The title has nothing but white space.
     EmptyTitle,
     Storage(StorageError),
@@ -129,6 +166,7 @@ impl fmt::Display for TodoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound(id) => write!(f, "no todo with id {id}"),
+            Self::AlreadyExists(id) => write!(f, "there is a todo with id {id} already"),
             Self::EmptyTitle => f.write_str("the title is empty"),
             Self::Storage(error) => error.fmt(f),
         }
@@ -147,12 +185,14 @@ impl From<StorageError> for TodoError {
 #[derive(Debug, Clone)]
 pub struct TodoStore {
     folder: PathBuf,
+    trash: PathBuf,
 }
 
 impl TodoStore {
     pub fn new(root: impl AsRef<Path>) -> Self {
         Self {
             folder: root.as_ref().join("todos"),
+            trash: root.as_ref().join("trash"),
         }
     }
 
@@ -204,6 +244,51 @@ impl TodoStore {
         self.update(id, |todo| todo.completed_at = None)
     }
 
+    /// Reads every visible `.json` file in the trash, under any name.
+    pub fn load_trash(&self) -> Result<Loaded<TrashedTodo>, StorageError> {
+        storage::load(&self.trash, Some("json"), |path| {
+            let (todo, _) = parse_under_any_name(path, &storage::read(path)?)?;
+            let file_name = path.file_name().unwrap_or_default().to_owned();
+            Ok(TrashedTodo { todo, file_name })
+        })
+    }
+
+    /// Moves the todo's file to the `trash` folder, unless it changed after it was loaded. Only for
+    /// a request by the user, never for the AI.
+    pub fn trash(&self, todo: &Todo, now: DateTime<Utc>) -> Result<TrashedTodo, StorageError> {
+        let names = storage::trash_names(OsStr::new(&file_name(todo.id)), now);
+        let path = storage::relocate(&self.path(todo.id), &todo.disk_data, &self.trash, names)?;
+        Ok(TrashedTodo {
+            todo: todo.clone(),
+            file_name: path.file_name().unwrap_or_default().to_owned(),
+        })
+    }
+
+    /// Moves the file back. A file under a name other than that of its id is no todo, so the restore
+    /// is refused if that one is taken.
+    pub fn restore(&self, trashed: &TrashedTodo) -> Result<Todo, TodoError> {
+        let todo = &trashed.todo;
+        // Only for a clear error. The move refuses to replace a file too.
+        if fs::symlink_metadata(self.path(todo.id)).is_ok() {
+            return Err(TodoError::AlreadyExists(todo.id));
+        }
+        let path = self.trash.join(&trashed.file_name);
+        let names = [file_name(todo.id).into()];
+        storage::relocate(&path, &todo.disk_data, &self.folder, names)?;
+        Ok(todo.clone())
+    }
+
+    /// Hands one file in the trash to the system trash. Only for a request by the user, never for
+    /// the AI.
+    pub fn discard(
+        &self,
+        trashed: &TrashedTodo,
+        move_to_trash: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<(), StorageError> {
+        let path = self.trash.join(&trashed.file_name);
+        storage::trash(&path, &trashed.todo.disk_data, move_to_trash)
+    }
+
     fn path(&self, id: Uuid) -> PathBuf {
         self.folder.join(file_name(id))
     }
@@ -217,7 +302,9 @@ impl TodoStore {
         storage::update(&path, |data| {
             let (mut todo, fields) = parse(&path, data)?;
             change(&mut todo);
-            Ok((render(&todo, fields), todo))
+            let data = render(&todo, fields);
+            todo.disk_data.clone_from(&data);
+            Ok((data, todo))
         })
     }
 }
@@ -239,6 +326,19 @@ fn trimmed(title: &str) -> Result<String, TodoError> {
 type Fields = BTreeMap<String, Box<RawValue>>;
 
 fn parse(path: &Path, data: &[u8]) -> Result<(Todo, Fields), StorageError> {
+    let (todo, fields) = parse_under_any_name(path, data)?;
+    if path.file_name() != Some(file_name(todo.id).as_ref()) {
+        let message = "the file is not named after its id";
+        return Err(StorageError::new(
+            StorageErrorCode::OutsideRoot,
+            path,
+            message,
+        ));
+    }
+    Ok((todo, fields))
+}
+
+fn parse_under_any_name(path: &Path, data: &[u8]) -> Result<(Todo, Fields), StorageError> {
     let error = |code, message: String| StorageError::new(code, path, message);
     let invalid = |message: String| error(StorageErrorCode::Io, message);
     let text = std::str::from_utf8(data)
@@ -251,10 +351,6 @@ fn parse(path: &Path, data: &[u8]) -> Result<(Todo, Fields), StorageError> {
         .filter(|id| id.len() == 36)
         .and_then(|id| Uuid::parse_str(&id).ok())
         .ok_or_else(|| invalid("invalid id".into()))?;
-    if path.file_name() != Some(file_name(id).as_ref()) {
-        let message = "the file is not named after its id";
-        return Err(error(StorageErrorCode::OutsideRoot, message.into()));
-    }
     let time = |text: String| parse_timestamp(&text).ok_or_else(|| invalid("invalid time".into()));
     let due: Option<String> = optional(&fields, "due").map_err(invalid)?;
     let completed_at: Option<String> = optional(&fields, "completedAt").map_err(invalid)?;
@@ -267,6 +363,7 @@ fn parse(path: &Path, data: &[u8]) -> Result<(Todo, Fields), StorageError> {
             .transpose()?,
         completed_at: completed_at.map(time).transpose()?,
         source_memo_id: optional(&fields, "sourceMemoID").map_err(invalid)?,
+        disk_data: data.to_vec(),
     };
     Ok((todo, fields))
 }
@@ -557,6 +654,114 @@ mod tests {
     }
 
     #[test]
+    fn a_trashed_todo_can_be_restored_exactly_as_it_was() {
+        let root = Root::new();
+        // Not the layout that this app writes.
+        let content = file("우유").replace('}', ",\r\n\"zz\":1.10}\n");
+        let path = root.write(&format!("{ID}.json"), &content);
+        let todo = root.only_todo();
+
+        root.store
+            .trash(&todo, at("2026-12-22T12:12:26.123Z"))
+            .unwrap();
+
+        assert_eq!(root.store.load().unwrap().items, []);
+        let trashed = root.store.load_trash().unwrap().items.remove(0);
+        assert_eq!(trashed.deleted_at(), Some(at("2026-12-22T12:12:26.123Z")));
+        assert_eq!(trashed.todo(), &todo);
+        let name = format!("trash/20261222T121226123Z-{ID}.json");
+        assert_eq!(text(&root.folder.path().join(name)), content);
+
+        assert_eq!(root.store.restore(&trashed).unwrap(), todo);
+        assert_eq!(text(&path), content);
+        assert_eq!(root.store.load_trash().unwrap().items, []);
+    }
+
+    #[test]
+    fn only_the_newest_version_of_a_todo_is_trashed() {
+        let root = Root::new();
+        let added = root.store.add("a", None, None, t0()).unwrap();
+        let edited = root.store.edit(added.id(), "b", None).unwrap();
+
+        let stale = root.store.trash(&added, t0()).unwrap_err();
+        assert_eq!(stale.code, StorageErrorCode::Conflict);
+        assert_eq!(root.only_todo(), edited);
+
+        root.store.trash(&edited, t0()).unwrap();
+        let gone = root.store.trash(&edited, t0()).unwrap_err();
+        assert_eq!(gone.code, StorageErrorCode::Conflict);
+        assert_eq!(root.store.load_trash().unwrap().items.len(), 1);
+    }
+
+    #[test]
+    fn a_todo_in_the_trash_that_changed_is_not_restored_or_discarded() {
+        let root = Root::new();
+        let added = root.store.add("mine", None, None, t0()).unwrap();
+        let trashed = root.store.trash(&added, t0()).unwrap();
+        let name = format!("trash/20260310T000000000Z-{}", file_name(added.id()));
+        let path = root.folder.path().join(name);
+        let theirs = text(&path).replace("mine", "theirs");
+        fs::write(&path, &theirs).unwrap();
+
+        let restored = root.store.restore(&trashed);
+        assert!(
+            matches!(&restored, Err(TodoError::Storage(error)) if error.code == StorageErrorCode::Conflict),
+            "{restored:?}"
+        );
+        let discarded = root
+            .store
+            .discard(&trashed, |_| panic!("must not be moved"));
+        assert_eq!(discarded.unwrap_err().code, StorageErrorCode::Conflict);
+        assert_eq!(text(&path), theirs);
+        assert_eq!(root.store.load().unwrap().items, []);
+    }
+
+    #[test]
+    fn a_restore_never_replaces_a_todo() {
+        let root = Root::new();
+        let path = root.write(&format!("{ID}.json"), file("mine"));
+        let trashed = root.store.trash(&root.only_todo(), t0()).unwrap();
+        // One that cannot be read counts too.
+        for theirs in [file("theirs"), "{".into()] {
+            fs::write(&path, &theirs).unwrap();
+            let restored = root.store.restore(&trashed);
+            assert_eq!(restored, Err(TodoError::AlreadyExists(id())));
+            assert_eq!(text(&path), theirs);
+        }
+        assert_eq!(root.store.load_trash().unwrap().items, [trashed]);
+    }
+
+    #[test]
+    fn a_todo_moved_to_the_trash_by_hand_is_restored_under_its_own_name() {
+        for name in [format!("{ID}.json"), format!("{ID} 2.json")] {
+            let root = Root::new();
+            let trash = root.folder.path().join("trash");
+            fs::create_dir(&trash).unwrap();
+            fs::write(trash.join(&name), file("a")).unwrap();
+
+            let trashed = root.store.load_trash().unwrap().items.remove(0);
+
+            assert_eq!(trashed.deleted_at(), None);
+            root.store.restore(&trashed).unwrap();
+            assert_eq!(text(&root.path(&format!("{ID}.json"))), file("a"), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_todo_does_not_leave_the_root_through_a_linked_trash() {
+        let outside = tempfile::tempdir().unwrap();
+        let root = Root::new();
+        let added = root.store.add("a", None, None, t0()).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.folder.path().join("trash")).unwrap();
+
+        let error = root.store.trash(&added, t0()).unwrap_err();
+
+        assert_eq!(error.code, StorageErrorCode::OutsideRoot);
+        assert_eq!(root.only_todo(), added);
+    }
+
+    #[test]
     fn invalid_days_are_rejected() {
         for text in [
             "2026-02-29",
@@ -653,6 +858,7 @@ mod tests {
             due: None,
             completed_at: None,
             source_memo_id: None,
+            disk_data: vec![],
         };
         let sorted = today_list(vec![todo(2), todo(1)], t0(), &Utc);
         assert_eq!(sorted, [todo(1), todo(2)]);

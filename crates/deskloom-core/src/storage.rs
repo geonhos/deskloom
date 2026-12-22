@@ -10,7 +10,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use chrono::{DateTime, Datelike, NaiveDateTime, SecondsFormat, SubsecRound, Timelike, Utc};
+use chrono::{
+    DateTime, Datelike, NaiveDateTime, SecondsFormat, SubsecRound, TimeDelta, Timelike, Utc,
+};
 use rustix::fs::{renameat_with, RenameFlags, CWD};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -94,10 +96,9 @@ pub(crate) fn load<T>(
         .map_err(|error| StorageError::io(folder, error))?;
     paths.retain(|path| {
         let name = path.file_name().unwrap_or_default().as_encoded_bytes();
-        let is_hidden = name.starts_with(b".");
         match extension {
-            Some(extension) => !is_hidden && path.extension() == Some(OsStr::new(extension)),
-            None => name != b".DS_Store" && !(is_hidden && name.ends_with(b".tmp")),
+            Some(extension) => is_visible(path, extension),
+            None => name != b".DS_Store" && !(name.starts_with(b".") && name.ends_with(b".tmp")),
         }
     });
     paths.sort();
@@ -108,6 +109,50 @@ pub(crate) fn load<T>(
         }
     }
     Ok(loaded)
+}
+
+/// Whether a file has the extension and is not hidden.
+pub(crate) fn is_visible(path: &Path, extension: &str) -> bool {
+    let name = path.file_name().unwrap_or_default().as_encoded_bytes();
+    !name.starts_with(b".") && path.extension() == Some(OsStr::new(extension))
+}
+
+/// An opaque token for the name and the bytes of a file. It changes when either does.
+pub(crate) fn revision(name: &OsStr, data: &[u8]) -> String {
+    // FNV-1a: the UI keeps the token across app updates, and std's hashes may change.
+    let bytes = name.as_encoded_bytes().iter().chain(&[0]).chain(data);
+    let hash = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{hash:016x}")
+}
+
+/// When a file was deleted, in front of its old name in the `trash` folder:
+/// `20261222T121226123Z-a.md`.
+const DELETED_AT: &str = "%Y%m%dT%H%M%S%3fZ";
+
+/// How much longer than its old name the name of a file in the trash is.
+pub(crate) const TRASH_PREFIX_LENGTH: usize = "20261222T121226123Z-".len();
+
+/// The names a file can get in the trash, with a later time for the unlikely case that one is taken.
+pub(crate) fn trash_names(old_name: &OsStr, now: DateTime<Utc>) -> impl Iterator<Item = OsString> {
+    let old_name = old_name.to_owned();
+    (0..).map(move |delay| {
+        let at = now + TimeDelta::milliseconds(delay);
+        let mut name = OsString::from(format!("{}-", at.format(DELETED_AT)));
+        name.push(&old_name);
+        name
+    })
+}
+
+/// When a file in the trash was deleted, and its old name. `None` for a name that `trash_names` does
+/// not make.
+pub(crate) fn split_trash_name(name: &OsStr) -> Option<(DateTime<Utc>, &str)> {
+    let (time, old) = name.to_str()?.split_once('-')?;
+    let at = NaiveDateTime::parse_from_str(time, DELETED_AT).ok()?;
+    // Restoring a hidden name would lose sight of the file.
+    let is_ours = at.format(DELETED_AT).to_string() == time && !old.starts_with('.');
+    is_ours.then_some((at.and_utc(), old))
 }
 
 /// The bytes of a file. A symbolic link is refused, because it can lead out of the root.

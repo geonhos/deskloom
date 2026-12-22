@@ -4,8 +4,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
-import type { Memo, MemoList, TrashedMemo } from "./memos.ts";
+import type { Memo, MemoList } from "./memos.ts";
 import type { TidyState } from "./tidy.ts";
+import type { Trashed } from "./trash.ts";
 
 let root: Root;
 /** What `list_memos` answers. */
@@ -66,15 +67,16 @@ beforeEach(() => {
         return answer(structuredClone(stored), held.list);
       }
       if (command === "list_trash") {
-        const memos = [...trashed].map(
-          ([revision, { title, body }]): TrashedMemo => ({
+        const items = [...trashed].map(
+          ([revision, { title, body }]): Trashed => ({
+            kind: "memo",
             revision,
             title,
             body,
             deletedAt: "2026-03-11T00:30:00Z",
           }),
         );
-        return { memos: memos.reverse(), unreadable: 0 };
+        return { items: items.reverse(), unreadable: 0 };
       }
       if (command === "tidy_state") return tidyState((args as { id: string }).id);
       if (command === "list_todos") {
@@ -908,7 +910,7 @@ test("a deleted memo can be read and restored from the trash after a restart", a
   const row = [...document.querySelectorAll("li button")].find((button) =>
     button.textContent!.includes("삭제"),
   ) as HTMLButtonElement;
-  expect(row.textContent).toBe("장보기3월 11일 09:30 삭제");
+  expect(row.textContent).toBe("장보기메모 · 3월 11일 09:30 삭제");
   await act(async () => row.click());
   expect(box(trashText).value).toBe("장보기\n우유");
   expect(box(trashText).readOnly).toBe(true);

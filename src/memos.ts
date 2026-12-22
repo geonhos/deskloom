@@ -26,19 +26,6 @@ export const saveMemo = (id: string, revision: string, body: string) =>
 export const deleteMemo = (id: string, revision: string) =>
   invoke<string>("delete_memo", { id, revision });
 
-export type TrashedMemo = {
-  /** Opaque. Not the revision the memo had before it was deleted. */
-  revision: string;
-  title: string | null;
-  body: string;
-  /** Null for a file that something else put into the trash. */
-  deletedAt: string | null;
-};
-
-export type TrashList = { memos: TrashedMemo[]; unreadable: number };
-
-export const listTrash = () => invoke<TrashList>("list_trash");
-
 /** Takes the revision in the trash, and resolves to the one of the restored memo. */
 export const restoreMemo = (revision: string) => invoke<string>("restore_memo", { revision });
 

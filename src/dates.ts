@@ -63,6 +63,13 @@ export function formatUpdated(at: string): string {
 export const formatDue = (due: Due) =>
   due.kind === "date" ? shortDayFormat.format(parseDay(due.date)) : formatMoment(new Date(due.at));
 
+/** A due day, `YYYY-MM-DD`, with the year only when it is not this year. */
+export function formatDueDay(date: string): string {
+  const day = formatDue({ kind: "date", date });
+  const year = Number(date.slice(0, 4));
+  return year === new Date().getFullYear() ? day : `${year}년 ${day}`;
+}
+
 /** Builds a due date from the values of a date input and a time input. */
 export function dueFromInput(date: string, time: string): Due | null {
   if (!date) return null;

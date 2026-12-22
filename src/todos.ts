@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type Todo = {
   id: string;
+  /** Opaque. A delete succeeds only while the file still has it. */
+  revision: string;
   title: string;
   /** `YYYY-MM-DD` */
   due: string | null;
@@ -26,3 +28,13 @@ export const editTodo = (id: string, title: string, due: string | null) =>
 
 export const setTodoDone = (id: string, done: boolean) =>
   invoke<Todo>(done ? "complete_todo" : "uncomplete_todo", { id });
+
+/** Moves the todo to the app's trash. Resolves to the revision it has there. */
+export const deleteTodo = (id: string, revision: string) =>
+  invoke<string>("delete_todo", { id, revision });
+
+/** Takes the revision in the trash. */
+export const restoreTodo = (revision: string) => invoke<Todo>("restore_todo", { revision });
+
+/** Moves one todo from the app's trash to the trash of the Mac. */
+export const discardTodo = (revision: string) => invoke<null>("discard_todo", { revision });

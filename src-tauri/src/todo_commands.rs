@@ -1,13 +1,14 @@
-//! The commands of the today screen. They need a managed [`TodoStore`] and [`Clock`].
+//! The commands of the today screen. They need a managed [`TodoStore`], [`Clock`] and
+//! [`MoveToTrash`].
 
 use chrono::{DateTime, FixedOffset};
 use deskloom_core::storage::StorageErrorCode;
-use deskloom_core::todo::{today_list, Day, Todo, TodoError, TodoStore};
+use deskloom_core::todo::{today_list, Day, Todo, TodoError, TodoStore, TrashedTodo};
 use serde::Serialize;
 use tauri::{async_runtime::spawn_blocking, State};
 use uuid::Uuid;
 
-use crate::commands::{Arg, BadArgument};
+use crate::commands::{Arg, BadArgument, MoveToTrash};
 
 /// The current time, with the offset of the local time zone, which decides what day it is.
 pub type Clock = fn() -> DateTime<FixedOffset>;
@@ -93,6 +94,76 @@ pub async fn uncomplete_todo(
     .await
 }
 
+/// Moves a todo's file to the app's trash because the user asked for it. The AI must never get this
+/// command. `revision` is that of the version on screen. Returns the revision that the todo has in the
+/// trash.
+#[tauri::command]
+pub async fn delete_todo(
+    store: State<'_, TodoStore>,
+    clock: State<'_, Clock>,
+    id: Arg<Uuid>,
+    revision: Arg<String>,
+) -> Result<String, TodoFailure> {
+    let (id, revision) = (id.0?, revision.0?);
+    let now = clock().to_utc();
+    with_store(&store, move |store| {
+        let found = store.load().map_err(TodoError::from)?.items;
+        let is_wanted = |todo: &&Todo| todo.id() == id && todo.revision() == revision;
+        let Some(todo) = found.iter().find(is_wanted) else {
+            let message = "the todo changed or disappeared since it was read";
+            return Err(TodoFailure::new(TodoFailureCode::Conflict, message));
+        };
+        let trashed = store.trash(todo, now).map_err(TodoError::from)?;
+        Ok(trashed.revision())
+    })
+    .await
+}
+
+/// Moves a todo out of the app's trash. `revision` is the one it has there.
+#[tauri::command]
+pub async fn restore_todo(
+    store: State<'_, TodoStore>,
+    clock: State<'_, Clock>,
+    revision: Arg<String>,
+) -> Result<TodoView, TodoFailure> {
+    let revision = revision.0?;
+    let now = clock();
+    with_store(&store, move |store| {
+        let trashed = find_trashed(store, &revision)?;
+        Ok(TodoView::new(&store.restore(&trashed)?, now))
+    })
+    .await
+}
+
+/// Moves one todo from the app's trash to the system trash because the user asked for it. The AI
+/// must never get this command.
+#[tauri::command]
+pub async fn discard_todo(
+    store: State<'_, TodoStore>,
+    move_to_trash: State<'_, MoveToTrash>,
+    revision: Arg<String>,
+) -> Result<(), TodoFailure> {
+    let revision = revision.0?;
+    let move_to_trash = *move_to_trash;
+    with_store(&store, move |store| {
+        let trashed = find_trashed(store, &revision)?;
+        let discarded = store.discard(&trashed, move_to_trash);
+        Ok(discarded.map_err(TodoError::from)?)
+    })
+    .await
+}
+
+fn find_trashed(store: &TodoStore, revision: &str) -> Result<TrashedTodo, TodoFailure> {
+    let found = store.load_trash().map_err(TodoError::from)?.items;
+    found
+        .into_iter()
+        .find(|trashed| trashed.revision() == revision)
+        .ok_or_else(|| {
+            let message = "the todo in the trash changed or disappeared since it was read";
+            TodoFailure::new(TodoFailureCode::Conflict, message)
+        })
+}
+
 #[derive(Debug, Serialize)]
 pub struct TodoList {
     todos: Vec<TodoView>,
@@ -103,6 +174,7 @@ pub struct TodoList {
 #[derive(Debug, Serialize)]
 pub struct TodoView {
     id: Uuid,
+    revision: String,
     title: String,
     due: Option<String>,
     done: bool,
@@ -120,6 +192,7 @@ impl TodoView {
         let done = todo.completed_at.is_some();
         Self {
             id: todo.id(),
+            revision: todo.revision(),
             title: todo.title.clone(),
             done,
             overdue: !done && due.as_ref().is_some_and(|due| *due < today),
@@ -134,6 +207,7 @@ impl TodoView {
 enum TodoFailureCode {
     InvalidInput,
     NotFound,
+    AlreadyExists,
     Conflict,
     NotUtf8,
     OutsideRoot,
@@ -160,6 +234,7 @@ impl From<TodoError> for TodoFailure {
     fn from(error: TodoError) -> Self {
         let code = match &error {
             TodoError::NotFound(_) => TodoFailureCode::NotFound,
+            TodoError::AlreadyExists(_) => TodoFailureCode::AlreadyExists,
             TodoError::EmptyTitle => TodoFailureCode::InvalidInput,
             TodoError::Storage(error) => match error.code {
                 StorageErrorCode::Conflict => TodoFailureCode::Conflict,
@@ -211,6 +286,7 @@ mod tests {
 
     use deskloom_core::calendar::{Access, AccessStatus};
     use deskloom_core::fake::FakeCalendar;
+    use deskloom_core::memo::MemoStore;
     use serde_json::{json, Value};
     use tauri::{
         ipc::{CallbackFn, InvokeBody},
@@ -234,6 +310,12 @@ mod tests {
             .build(mock_context(noop_assets()))
             .unwrap();
         app.manage(TodoStore::new(root));
+        app.manage(MemoStore::new(root));
+        app.manage::<MoveToTrash>(|path| {
+            let trash = path.ancestors().nth(2).unwrap().join("system-trash");
+            fs::create_dir_all(&trash)?;
+            fs::rename(path, trash.join(path.file_name().unwrap()))
+        });
         // 2026-03-09T15:30:00Z, so that the day here is not the day in UTC.
         app.manage::<Clock>(|| "2026-03-10T00:30:00+09:00".parse().unwrap());
         WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -328,6 +410,110 @@ mod tests {
         assert_eq!(edited["title"], "두유");
         assert_eq!(edited["due"], json!(null));
         assert_eq!(list(&window)["todos"], json!([edited]));
+    }
+
+    fn code(result: Result<Value, Value>) -> Value {
+        result.unwrap_err()["code"].clone()
+    }
+
+    #[test]
+    fn a_deleted_todo_can_be_restored_once_also_after_a_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let first = window(root.path());
+        let todo = add(&first, "우유", json!("2026-03-10"));
+        let other = add(&first, "빵", json!(null));
+
+        let args = json!({ "id": todo["id"], "revision": todo["revision"] });
+        let trashed = invoke(&first, "delete_todo", args.clone()).unwrap();
+        assert_eq!(list(&first)["todos"], json!([other]));
+        assert_eq!(code(invoke(&first, "delete_todo", args)), "conflict");
+
+        let window = window(root.path());
+        let listed = invoke(&window, "list_trash", json!({})).unwrap();
+        assert_eq!(
+            listed,
+            json!({
+                "items": [{
+                    "kind": "todo", "revision": trashed, "title": "우유", "due": "2026-03-10",
+                    "done": false, "deletedAt": "2026-03-09T15:30:00Z",
+                }],
+                "unreadable": 0,
+            })
+        );
+        let restore = || invoke(&window, "restore_todo", json!({ "revision": trashed }));
+        assert_eq!(restore().unwrap(), todo);
+        assert_eq!(list(&window)["todos"], json!([todo, other]));
+        assert_eq!(code(restore()), "conflict");
+    }
+
+    #[test]
+    fn a_todo_is_deleted_only_in_the_version_the_user_saw() {
+        let root = tempfile::tempdir().unwrap();
+        let window = window(root.path());
+        let seen = add(&window, "우유", json!(null));
+        let delete = |todo: &Value| {
+            let args = json!({ "id": todo["id"], "revision": todo["revision"] });
+            invoke(&window, "delete_todo", args)
+        };
+        let done = invoke(&window, "complete_todo", json!({ "id": seen["id"] })).unwrap();
+
+        assert_eq!(code(delete(&seen)), "conflict");
+
+        assert_eq!(list(&window)["todos"], json!([done]));
+        delete(&done).unwrap();
+        assert_eq!(list(&window)["todos"], json!([]));
+    }
+
+    #[test]
+    fn a_todo_in_the_trash_is_discarded_only_in_the_version_the_user_saw() {
+        let root = tempfile::tempdir().unwrap();
+        let window = window(root.path());
+        let file = root
+            .path()
+            .join(format!("trash/20260310T000000000Z-{FILE}"));
+        let json = |title: &str| {
+            format!(r#"{{"id":"{ID}","title":"{title}","createdAt":"2026-03-10T00:00:00Z"}}"#)
+        };
+        fs::create_dir(root.path().join("trash")).unwrap();
+        fs::write(&file, json("mine")).unwrap();
+        let revision = || {
+            let listed = invoke(&window, "list_trash", json!({})).unwrap();
+            listed["items"][0]["revision"].clone()
+        };
+        let discard = |revision| invoke(&window, "discard_todo", json!({ "revision": revision }));
+        let seen = revision();
+        fs::write(&file, json("theirs")).unwrap();
+
+        assert_eq!(code(discard(seen)), "conflict");
+        assert_eq!(fs::read_to_string(&file).unwrap(), json("theirs"));
+
+        discard(revision()).unwrap();
+        assert!(!file.exists());
+        let discarded = root
+            .path()
+            .join("system-trash")
+            .join(file.file_name().unwrap());
+        assert_eq!(fs::read_to_string(discarded).unwrap(), json("theirs"));
+    }
+
+    #[test]
+    fn a_restore_is_refused_while_the_todo_exists() {
+        let root = tempfile::tempdir().unwrap();
+        let window = window(root.path());
+        let todo = add(&window, "우유", json!(null));
+        let args = json!({ "id": todo["id"], "revision": todo["revision"] });
+        let trashed = invoke(&window, "delete_todo", args).unwrap();
+        // Another device brought it back.
+        let id = todo["id"].as_str().unwrap().to_uppercase();
+        let theirs = format!(r#"{{"id":"{id}","title":"a","createdAt":"2026-03-10T00:00:00Z"}}"#);
+        write_todo(root.path(), &format!("{id}.json"), &theirs);
+
+        let restored = invoke(&window, "restore_todo", json!({ "revision": trashed }));
+
+        assert_eq!(code(restored), "alreadyExists");
+        assert_eq!(list(&window)["todos"][0]["title"], "a");
+        let left = invoke(&window, "list_trash", json!({})).unwrap();
+        assert_eq!(left["items"][0]["revision"], trashed);
     }
 
     #[test]

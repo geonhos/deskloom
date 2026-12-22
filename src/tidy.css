@@ -70,11 +70,3 @@
   height: 16px;
   accent-color: var(--accent);
 }
-
-.tidy [aria-disabled="true"] {
-  opacity: 0.5;
-}
-
-.tidy button[aria-disabled="true"]:hover {
-  background: var(--bg-surface);
-}

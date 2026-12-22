@@ -8,7 +8,7 @@ use std::io;
 use std::iter;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, NaiveDateTime, SubsecRound, TimeDelta, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use uuid::Uuid;
 
 use crate::frontmatter::Frontmatter;
@@ -45,15 +45,7 @@ impl Memo {
     /// An opaque token for the file and the bytes this memo was read from. It changes when either
     /// does, so it tells whether a caller still has the current version.
     pub fn revision(&self) -> String {
-        let name = self.path.file_name().unwrap_or_default();
-        // FNV-1a: the UI keeps the token across app updates, and std's hashes may change.
-        let bytes = name.as_encoded_bytes().iter().chain(&[0]);
-        let hash = bytes
-            .chain(&self.disk_data)
-            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
-                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-            });
-        format!("{hash:016x}")
+        storage::revision(self.path.file_name().unwrap_or_default(), &self.disk_data)
     }
 
     pub fn created_at(&self) -> DateTime<Utc> {
@@ -130,9 +122,6 @@ impl Memo {
     }
 }
 
-/// When a memo was deleted, in front of the old name of its file: `20261222T121226123Z-a.md`.
-const DELETED_AT: &str = "%Y%m%dT%H%M%S%3fZ";
-
 /// A memo whose file is in the `trash` folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrashedMemo(Memo);
@@ -154,17 +143,12 @@ impl TrashedMemo {
     }
 
     fn split_name(&self) -> Option<(DateTime<Utc>, &str)> {
-        let (time, old) = self.0.path.file_name()?.to_str()?.split_once('-')?;
-        let at = NaiveDateTime::parse_from_str(time, DELETED_AT).ok()?;
-        // Restoring a hidden name would lose sight of the memo.
-        let is_ours = at.format(DELETED_AT).to_string() == time && !old.starts_with('.');
-        is_ours.then_some((at.and_utc(), old))
+        storage::split_trash_name(self.0.path.file_name()?)
     }
 
     fn read(path: &Path) -> Result<Self, StorageError> {
-        let name = path.file_name().unwrap_or_default().as_encoded_bytes();
         // A hidden file would stay out of sight after a restore.
-        if name.starts_with(b".") || path.extension() != Some(OsStr::new("md")) {
+        if !storage::is_visible(path, "md") {
             let message = "only visible memo files belong in the trash";
             return Err(StorageError::new(
                 StorageErrorCode::OutsideRoot,
@@ -234,10 +218,14 @@ impl MemoStore {
         Memo::parse(&memo.path, memo.disk_data.clone())
     }
 
-    /// Reads every file in the trash except those that Finder or the app makes. One that is not a
-    /// visible memo file is a failure, so that it is reported.
+    /// Reads every file in the trash except todos, which [`crate::todo::TodoStore::load_trash`]
+    /// reads, and those that Finder or the app makes. One that is not a visible memo file is a
+    /// failure, so that it is reported.
     pub fn load_trash(&self) -> Result<Loaded<TrashedMemo>, StorageError> {
-        storage::load(&self.trash, None, TrashedMemo::read)
+        let mut loaded = storage::load(&self.trash, None, TrashedMemo::read)?;
+        let is_todo = |path: &Path| storage::is_visible(path, "json");
+        loaded.failures.retain(|failure| !is_todo(&failure.path));
+        Ok(loaded)
     }
 
     /// Moves the memo's file to the `trash` folder, unless it changed after it was loaded. Only for
@@ -245,15 +233,8 @@ impl MemoStore {
     pub fn trash(&self, memo: &Memo, now: DateTime<Utc>) -> Result<TrashedMemo, StorageError> {
         check_owner(memo, &self.folder)?;
         let old_name = memo.path.file_name().unwrap_or_default();
-        let time_length = now.format(DELETED_AT).to_string().len() + 1;
-        let old_name = shortened(old_name, time_length);
-        // A later time in the unlikely case that the name is taken.
-        let names = (0..).map(|delay| {
-            let at = now + TimeDelta::milliseconds(delay);
-            let mut name = OsString::from(format!("{}-", at.format(DELETED_AT)));
-            name.push(&old_name);
-            name
-        });
+        let old_name = shortened(old_name, storage::TRASH_PREFIX_LENGTH);
+        let names = storage::trash_names(&old_name, now);
         let path = storage::relocate(&memo.path, &memo.disk_data, &self.trash, names)?;
         let memo = memo.clone();
         Ok(TrashedMemo(Memo { path, ..memo }))
