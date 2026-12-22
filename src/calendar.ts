@@ -61,8 +61,14 @@ export const listEvents = (start: Date, end: Date) =>
 
 export const listReminders = () => invoke<Reminder[]>("list_reminders");
 
-export const addReminder = (title: string, due: Due | null) =>
-  invoke<Reminder>("add_reminder", { title, due });
+/** A list that takes new reminders. */
+export type ReminderList = { id: string; name: string; account: string; isDefault: boolean };
+
+export const listReminderLists = () => invoke<ReminderList[]>("list_reminder_lists");
+
+/** Without `listId`, the reminder goes to the default list. */
+export const addReminder = (title: string, due: Due | null, listId: string | null) =>
+  invoke<Reminder>("add_reminder", { title, due, listId });
 
 export const listTodayReminders = () => invoke<TodayReminders>("list_today_reminders");
 

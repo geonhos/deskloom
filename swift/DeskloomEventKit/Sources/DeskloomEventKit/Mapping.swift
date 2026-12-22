@@ -83,6 +83,23 @@ extension NewReminder {
     }
 }
 
+extension ReminderList {
+    /// Orders the lists and marks the default one. EventKit can have no default list although there
+    /// are lists, so then it is the first one.
+    static func arranged(_ lists: [ReminderList], defaultId: String?) -> [ReminderList] {
+        var lists = lists.sorted { ($0.name, $0.account, $0.id) < ($1.name, $1.account, $1.id) }
+        let index = lists.firstIndex { $0.id == defaultId } ?? lists.indices.first
+        for i in lists.indices { lists[i].isDefault = i == index }
+        return lists
+    }
+
+    /// The list that a new reminder goes to. A chosen list that is gone gives none, so that the
+    /// reminder does not land in another one.
+    static func target(among lists: [ReminderList], chosen id: String?) -> ReminderList? {
+        lists.first { if let id { $0.id == id } else { $0.isDefault } }
+    }
+}
+
 extension CompletionChange {
     /// Whether the reminder still is as the user saw it and is not `completed` yet. The external
     /// identifier does not count, because a sync can set a new one.

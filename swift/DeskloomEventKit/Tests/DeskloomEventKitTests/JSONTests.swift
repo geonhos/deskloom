@@ -41,6 +41,9 @@ private func at(_ text: String) -> Date {
 
     let plain: NewReminder = try JSON.decode(#"{"title":"우유","due":null}"#)
     #expect(plain.due == nil)
+    #expect(plain.listId == nil)
+    let listed: NewReminder = try JSON.decode(#"{"title":"우유","due":null,"listId":"a"}"#)
+    #expect(listed.listId == "a")
     let dated: NewReminder = try JSON.decode(#"{"title":"우유","due":{"kind":"date","date":"2026-03-10"}}"#)
     #expect(dated.due == .date(CalendarDay("2026-03-10")!))
     let timed: NewReminder = try JSON.decode(

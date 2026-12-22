@@ -192,3 +192,30 @@ func datesThatDoNotExistAreRejected(text: String) {
         #expect(!complete.fits(current, isCompleted: false), "\(current)")
     }
 }
+
+@Test(arguments: [("2", "2"), (nil, "3"), ("gone", "3")] as [(String?, String)])
+func listsAreOrderedAndOneIsTheDefaultEvenWhenEventKitNamesNone(defaultId: String?, expected: String) {
+    let list = { (id: String, name: String, account: String) in
+        ReminderList(id: id, name: name, account: account, isDefault: false)
+    }
+    let lists = ReminderList.arranged(
+        [list("1", "나", "iCloud"), list("2", "가", "iCloud"), list("3", "가", "Exchange")],
+        defaultId: defaultId)
+    #expect(lists.map(\.id) == ["3", "2", "1"])
+    #expect(lists.filter(\.isDefault).map(\.id) == [expected])
+}
+
+@Test func withoutListsThereIsNoDefault() {
+    #expect(ReminderList.arranged([], defaultId: nil).isEmpty)
+}
+
+@Test(arguments: [(nil, "2"), ("1", "1"), ("gone", nil)] as [(String?, String?)])
+func aReminderGoesToTheChosenListOrTheDefaultButNeverInsteadOfAListThatIsGone(
+    chosen: String?, expected: String?
+) {
+    let lists = [
+        ReminderList(id: "1", name: "가", account: "", isDefault: false),
+        ReminderList(id: "2", name: "나", account: "", isDefault: true),
+    ]
+    #expect(ReminderList.target(among: lists, chosen: chosen)?.id == expected)
+}

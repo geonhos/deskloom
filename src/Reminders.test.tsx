@@ -1,0 +1,186 @@
+// @vitest-environment happy-dom
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { ReminderList } from "./calendar.ts";
+import { Reminders } from "./Reminders.tsx";
+
+let root: Root;
+let lists: ReminderList[] | undefined;
+/** The arguments of every `add_reminder`. */
+let added: unknown[];
+/** When set, adding a reminder fails with this code. */
+let failure: string | undefined;
+
+const list = (id: string, name: string, account = "iCloud", isDefault = false) => ({
+  id,
+  name,
+  account,
+  isDefault,
+});
+
+beforeEach(async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({ now: new Date("2026-03-10T12:00:00+09:00") });
+  lists = [list("a", "가족"), list("b", "할 일", "iCloud", true)];
+  added = [];
+  failure = undefined;
+  mockIPC((command, args) => {
+    if (command === "list_reminder_lists") return lists ?? Promise.reject({ code: "eventKit", message: "" });
+    if (command === "add_reminder") {
+      added.push(args);
+      if (failure) return Promise.reject({ code: failure, message: "" });
+      return null;
+    }
+    return [];
+  });
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  document.body.replaceChildren();
+  clearMocks();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const open = (version = 0) => act(async () => root.render(<Reminders version={version} />));
+
+type Field = HTMLInputElement | HTMLSelectElement;
+const field = (name: string) =>
+  [...document.querySelectorAll<Field>("input, select")].find((field) =>
+    (field.getAttribute("aria-label") ?? field.labels![0].textContent!).startsWith(name),
+  )!;
+
+const fill = (name: string, value: string) =>
+  act(async () => {
+    const element = field(name);
+    const prototype = Object.getPrototypeOf(element);
+    Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(element, value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+
+const submit = () => act(async () => document.querySelector<HTMLElement>(".primary")!.click());
+
+test("a time can be chosen first, and then the day is today", async () => {
+  await open();
+  await fill("새 미리 알림", "우유");
+
+  await fill("시간", "18");
+  expect(field("마감 날짜").value).toBe("2026-03-10");
+  await fill("분", "35");
+  await submit();
+
+  const due = { kind: "dateTime", at: "2026-03-10T09:35:00.000Z", timeZone: "Asia/Seoul" };
+  expect(added).toEqual([{ title: "우유", due, listId: "b" }]);
+});
+
+test("choosing a time keeps the chosen day, and another hour keeps the minutes", async () => {
+  await open();
+  await fill("새 미리 알림", "우유");
+  await fill("마감 날짜", "2026-03-20");
+  await fill("시간", "09");
+  await fill("분", "15");
+  await fill("시간", "10");
+  await submit();
+
+  expect(added).toMatchObject([{ due: { at: "2026-03-20T01:15:00.000Z" } }]);
+});
+
+test("with a time but no day nothing is added, and without a time the whole day is due", async () => {
+  await open();
+  await fill("새 미리 알림", "우유");
+  await fill("시간", "09");
+  await fill("마감 날짜", "");
+  await submit();
+  expect(added).toEqual([]);
+  expect(field("시간").value).toBe("09");
+
+  await fill("마감 날짜", "2026-03-10");
+  await fill("시간", "");
+  await submit();
+
+  expect(added).toMatchObject([{ due: { kind: "date", date: "2026-03-10" } }]);
+});
+
+test("the default list is chosen first, and the reminder goes to the list that is chosen", async () => {
+  await open();
+  expect(field("목록").value).toBe("b");
+  await fill("목록", "a");
+  await fill("새 미리 알림", "우유");
+  await submit();
+
+  expect(added).toEqual([{ title: "우유", due: null, listId: "a" }]);
+  expect(field("새 미리 알림").value).toBe("");
+  expect(field("목록").value).toBe("a");
+});
+
+test("lists of the same name show their account", async () => {
+  lists = [list("a", "할 일", "iCloud", true), list("b", "할 일", "회사"), list("c", "집")];
+  await open();
+
+  const names = [...field("목록").querySelectorAll("option")].map((option) => option.textContent);
+  expect(names).toEqual(["할 일 (iCloud)", "할 일 (회사)", "집"]);
+});
+
+test("a chosen list that is gone is not replaced by another one", async () => {
+  await open();
+  await fill("목록", "a");
+  await fill("새 미리 알림", "우유");
+  lists = [list("b", "할 일", "iCloud", true)];
+  await open(1);
+
+  expect(field("목록").value).toBe("a");
+  expect((field("목록") as HTMLSelectElement).selectedOptions[0].textContent).toBe("없어진 목록");
+  await submit();
+  expect(added).toMatchObject([{ listId: "a" }]);
+});
+
+test("the list on screen stays when another one becomes the default", async () => {
+  await open();
+  lists = [list("a", "가족", "iCloud", true), list("b", "할 일")];
+  await open(1);
+
+  expect(field("목록").value).toBe("b");
+});
+
+test("without any list, none is offered, and adding asks for no particular one", async () => {
+  lists = [];
+  await open();
+  expect(field("목록")).toBeUndefined();
+  await fill("새 미리 알림", "우유");
+  await submit();
+
+  expect(added).toEqual([{ title: "우유", due: null, listId: null }]);
+});
+
+test("when the lists cannot be read, nothing is added until they can be", async () => {
+  lists = undefined;
+  await open();
+  await fill("새 미리 알림", "우유");
+  await submit();
+  expect(added).toEqual([]);
+  expect(document.querySelector("[role=alert]")).not.toBeNull();
+
+  lists = [list("a", "가족", "iCloud", true)];
+  await act(async () => document.querySelector<HTMLElement>("[role=alert] button")!.click());
+  await submit();
+  expect(added).toMatchObject([{ listId: "a" }]);
+});
+
+test("a reminder that could not be added stays in the form with the reason", async () => {
+  failure = "noReminderList";
+  await open();
+  await fill("새 미리 알림", "우유");
+  lists = [list("a", "가족", "iCloud", true)];
+  await submit();
+
+  // The lists are read again, so that the user can choose another one.
+  const names = [...field("목록").querySelectorAll("option")].map((option) => option.textContent);
+  expect(names).toEqual(["없어진 목록", "가족"]);
+  expect(document.querySelector("[role=alert]")!.textContent).toContain("목록을 찾지 못했습니다");
+  expect(field("새 미리 알림").value).toBe("우유");
+});

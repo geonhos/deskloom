@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use deskloom_core::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, ErrorCode, Event,
-    EventRange, NewReminder, Reminder,
+    EventRange, NewReminder, Reminder, ReminderList,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use swift_rs::{autoreleasepool, swift, SRString};
@@ -16,6 +16,7 @@ swift!(fn deskloom_access() -> SRString);
 swift!(fn deskloom_request_access(kind: &SRString) -> SRString);
 swift!(fn deskloom_events(range: &SRString) -> SRString);
 swift!(fn deskloom_incomplete_reminders() -> SRString);
+swift!(fn deskloom_reminder_lists() -> SRString);
 swift!(fn deskloom_add_reminder(reminder: &SRString) -> SRString);
 swift!(fn deskloom_set_reminder_completed(change: &SRString) -> SRString);
 
@@ -40,6 +41,10 @@ impl CalendarProvider for EventKitCalendar {
 
     fn incomplete_reminders(&self) -> Result<Vec<Reminder>, CalendarError> {
         call(|| unsafe { deskloom_incomplete_reminders() })
+    }
+
+    fn reminder_lists(&self) -> Result<Vec<ReminderList>, CalendarError> {
+        call(|| unsafe { deskloom_reminder_lists() })
     }
 
     fn add_reminder(&self, reminder: &NewReminder) -> Result<Reminder, CalendarError> {
@@ -243,10 +248,11 @@ mod tests {
                 time_zone: Some("Asia/Seoul".into()),
             }),
         )
-        .unwrap();
+        .unwrap()
+        .in_list(Some("a".into()));
         assert_eq!(
             serde_json::to_string(&reminder).unwrap(),
-            r#"{"title":"우유","due":{"kind":"dateTime","at":"2026-03-10T00:00:00Z","timeZone":"Asia/Seoul"}}"#
+            r#"{"title":"우유","due":{"kind":"dateTime","at":"2026-03-10T00:00:00Z","timeZone":"Asia/Seoul"},"listId":"a"}"#
         );
         assert_eq!(
             serde_json::to_string(&AccessKind::Reminders).unwrap(),
@@ -268,6 +274,15 @@ mod tests {
             serde_json::to_string(&change).unwrap(),
             r#"{"seen":{"id":"1","externalId":null,"title":"우유","listName":"집","due":null,"isRecurring":true},"completed":true}"#
         );
+    }
+
+    #[test]
+    fn decodes_reminder_lists() {
+        let lists: Vec<ReminderList> =
+            decode(r#"{"ok":[{"id":"1","name":"할 일","account":"iCloud","isDefault":true}]}"#)
+                .unwrap();
+        assert_eq!(lists[0].name, "할 일");
+        assert!(lists[0].is_default);
     }
 
     /// Goes through the real Swift library. The request is unreadable, so EventKit is not reached.

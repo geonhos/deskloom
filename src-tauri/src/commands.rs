@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use chrono::{DateTime, Utc};
 use deskloom_core::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, Due, ErrorCode, Event,
-    EventRange, NewReminder, Reminder,
+    EventRange, NewReminder, Reminder, ReminderList,
 };
 use deskloom_core::memo::{Memo, MemoStore, TrashedMemo};
 use deskloom_core::reminders::TodayReminders;
@@ -39,6 +39,7 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             request_calendar_access,
             list_events,
             list_reminders,
+            list_reminder_lists,
             add_reminder,
             reminder_commands::list_today_reminders,
             reminder_commands::complete_reminder,
@@ -98,12 +99,21 @@ async fn list_reminders(provider: State<'_, Provider>) -> Result<Vec<Reminder>, 
 }
 
 #[tauri::command]
+async fn list_reminder_lists(
+    provider: State<'_, Provider>,
+) -> Result<Vec<ReminderList>, CalendarError> {
+    blocking(&provider, |provider| provider.reminder_lists()).await
+}
+
+/// Without `list_id`, the reminder goes to the default list.
+#[tauri::command]
 async fn add_reminder(
     provider: State<'_, Provider>,
     title: Arg<String>,
     due: Arg<Option<Due>>,
+    list_id: Arg<Option<String>>,
 ) -> Result<Reminder, CalendarError> {
-    let reminder = NewReminder::new(&title.0?, due.0?)?;
+    let reminder = NewReminder::new(&title.0?, due.0?)?.in_list(list_id.0?);
     blocking(&provider, move |provider| provider.add_reminder(&reminder)).await
 }
 
@@ -525,6 +535,29 @@ mod tests {
                 json!([{ "id": "fake-1", "externalId": "fake-1", "title": "우유", "listName": "미리 알림", "due": due, "isRecurring": false }])
             )
         );
+    }
+
+    #[test]
+    fn a_reminder_goes_to_the_chosen_list_and_not_elsewhere_if_that_is_gone() {
+        let window = window(vec![]);
+        let access = json!({ "kind": "reminders" });
+        invoke(&window, "request_calendar_access", access).unwrap();
+        assert_eq!(
+            invoke(&window, "list_reminder_lists", json!({})),
+            Ok(json!([
+                { "id": "list-1", "name": "미리 알림", "account": "iCloud", "isDefault": true },
+                { "id": "list-2", "name": "회사", "account": "iCloud", "isDefault": false },
+            ]))
+        );
+        let add = |list_id: &str| {
+            let args = json!({ "title": "우유", "due": null, "listId": list_id });
+            invoke(&window, "add_reminder", args)
+        };
+
+        assert_eq!(add("list-2").unwrap()["listName"], "회사");
+        assert_eq!(add("gone").unwrap_err()["code"], "noReminderList");
+        let all = invoke(&window, "list_reminders", json!({})).unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 1);
     }
 
     #[test]

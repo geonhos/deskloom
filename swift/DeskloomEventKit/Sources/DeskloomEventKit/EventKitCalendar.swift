@@ -68,11 +68,27 @@ public final class EventKitCalendar: @unchecked Sendable {
         }
     }
 
+    /// The lists that take new reminders. There can be none.
+    public func reminderLists() throws -> [ReminderList] {
+        try withStore(for: .reminders) { reminderLists(in: $0) }
+    }
+
+    private func reminderLists(in store: EKEventStore) -> [ReminderList] {
+        let lists = store.calendars(for: .reminder).filter(\.allowsContentModifications).map {
+            ReminderList(
+                id: $0.calendarIdentifier, name: $0.title, account: $0.source?.title ?? "", isDefault: false)
+        }
+        return ReminderList.arranged(
+            lists, defaultId: store.defaultCalendarForNewReminders()?.calendarIdentifier)
+    }
+
     public func add(_ new: NewReminder) throws -> ReminderItem {
         let (title, due) = try new.validated(local: .current)
         return try withStore(for: .reminders) { store in
-            guard let list = store.defaultCalendarForNewReminders() else {
-                throw CalendarError(.noReminderList, "there is no default reminder list")
+            let target = ReminderList.target(among: reminderLists(in: store), chosen: new.listId)
+            guard let target, let list = store.calendar(withIdentifier: target.id)
+            else {
+                throw CalendarError(.noReminderList, "the list is gone, or no list takes reminders")
             }
             let reminder = EKReminder(eventStore: store)
             reminder.title = title

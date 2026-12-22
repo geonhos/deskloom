@@ -6,7 +6,7 @@ use chrono::{DateTime, Days, NaiveDate, NaiveTime, Utc};
 
 use crate::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, ErrorCode, Event,
-    EventRange, EventTime, NewReminder, Reminder,
+    EventRange, EventTime, NewReminder, Reminder, ReminderList,
 };
 
 /// Grants access when asked for the first time. Reads all-day dates as UTC days.
@@ -84,15 +84,37 @@ impl CalendarProvider for FakeCalendar {
         Ok(incomplete.map(|(reminder, _)| reminder.clone()).collect())
     }
 
+    /// Always the same two lists.
+    fn reminder_lists(&self) -> Result<Vec<ReminderList>, CalendarError> {
+        self.require(AccessKind::Reminders)?;
+        let list = |id: &str, name: &str, is_default| ReminderList {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            account: "iCloud".to_owned(),
+            is_default,
+        };
+        Ok(vec![
+            list("list-1", "미리 알림", true),
+            list("list-2", "회사", false),
+        ])
+    }
+
     fn add_reminder(&self, new: &NewReminder) -> Result<Reminder, CalendarError> {
         self.require(AccessKind::Reminders)?;
+        let chosen = self.reminder_lists()?.into_iter().find(|list| {
+            new.list_id()
+                .map_or(list.is_default, |list_id| list.id == list_id)
+        });
+        let Some(list) = chosen else {
+            return Err(CalendarError::new(ErrorCode::NoReminderList, "gone"));
+        };
         let mut reminders = self.reminders.lock().unwrap();
         let id = format!("fake-{}", reminders.len() + 1);
         let reminder = Reminder {
             id: id.clone(),
             external_id: Some(id),
             title: new.title().to_owned(),
-            list_name: "미리 알림".to_owned(),
+            list_name: list.name,
             due: new.due().cloned(),
             is_recurring: false,
         };

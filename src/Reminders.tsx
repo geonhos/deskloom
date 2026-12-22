@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent } from "react";
-import { addReminder, listReminders } from "./calendar.ts";
-import { dueFromInput, formatDue, sortByDue } from "./dates.ts";
+import { addReminder, errorCode, listReminderLists, listReminders } from "./calendar.ts";
+import { dueFromInput, formatDue, localDay, sortByDue } from "./dates.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { useLoad } from "./useLoad.ts";
 
@@ -11,7 +11,7 @@ export function Reminders({ version }: { version: number }) {
 
   return (
     <>
-      <AddReminder onAdded={reload} />
+      <AddReminder version={version} onAdded={reload} />
       {error !== undefined ? (
         <ErrorNotice error={error} onRetry={reload} />
       ) : !data ? (
@@ -35,21 +35,41 @@ export function Reminders({ version }: { version: number }) {
   );
 }
 
-function AddReminder({ onAdded }: { onAdded: () => void }) {
+const twoDigits = (count: number, step: number) =>
+  Array.from({ length: count }, (_, index) => String(index * step).padStart(2, "0"));
+const HOURS = twoDigits(24, 1);
+const MINUTES = twoDigits(12, 5);
+
+type AddReminderProps = { version: number; onAdded: () => void };
+
+function AddReminder({ version, onAdded }: AddReminderProps) {
+  const { data: lists, error: listsError, reload: reloadLists } = useLoad(listReminderLists, version);
+  /** Stays as it is when the lists change, so that a reminder never goes to a list the user did not see. */
+  const [listId, setListId] = useState<string>();
+  const defaultList = lists?.find(({ isDefault }) => isDefault);
+  if (listId === undefined && defaultList) setListId(defaultList.id);
   const [title, setTitle] = useState("");
   const [date, setDate] = useState("");
+  /** `HH:MM`, or empty. */
   const [time, setTime] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<unknown>();
   const titleInput = useRef<HTMLInputElement>(null);
+  const [hour, minute] = time.split(":");
+
+  function changeHour(value: string) {
+    setTime(value && `${value}:${minute ?? "00"}`);
+    // A time needs a day.
+    if (value && !date) setDate(localDay(new Date()));
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (isSaving) return;
+    if (isSaving || !lists) return;
     setIsSaving(true);
     setError(undefined);
     try {
-      await addReminder(title, dueFromInput(date, time));
+      await addReminder(title, dueFromInput(date, time), listId ?? null);
       setTitle("");
       setDate("");
       setTime("");
@@ -57,34 +77,75 @@ function AddReminder({ onAdded }: { onAdded: () => void }) {
       onAdded();
     } catch (cause) {
       setError(cause);
+      if (errorCode(cause) === "noReminderList") void reloadLists();
     } finally {
       setIsSaving(false);
     }
   }
 
   return (
-    <form onSubmit={submit}>
+    <form className="add-reminder" onSubmit={submit}>
       <label className="wide">
         새 미리 알림
         <input ref={titleInput} value={title} onChange={(event) => setTitle(event.target.value)} />
       </label>
       <label>
         마감 날짜 (선택)
-        <input type="date" value={date} onChange={(event) => setDate(event.target.value)} />
-      </label>
-      <label>
-        시간 (선택)
         <input
-          type="time"
-          value={date && time}
-          disabled={!date}
-          onChange={(event) => setTime(event.target.value)}
+          type="date"
+          value={date}
+          // A time without a day would be saved as no due date at all.
+          required={time !== ""}
+          onChange={(event) => setDate(event.target.value)}
         />
       </label>
-      <button type="submit" className="primary" disabled={isSaving || !title.trim()}>
+      {/* Lists, because WebKit on the Mac has no picker for a time input. */}
+      <div className="due-time">
+        <label>
+          시간 (선택)
+          <select value={hour} onChange={(event) => changeHour(event.target.value)}>
+            <option value="">없음</option>
+            {HOURS.map((hour) => (
+              <option key={hour} value={hour}>
+                {hour}시
+              </option>
+            ))}
+          </select>
+        </label>
+        {time && (
+          <select
+            aria-label="분"
+            value={minute}
+            onChange={(event) => setTime(`${hour}:${event.target.value}`)}
+          >
+            {MINUTES.map((minute) => (
+              <option key={minute} value={minute}>
+                {minute}분
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      {lists && lists.length > 0 && (
+        <label>
+          목록
+          <select value={listId} onChange={(event) => setListId(event.target.value)}>
+            {!lists.some(({ id }) => id === listId) && <option value={listId}>없어진 목록</option>}
+            {lists.map(({ id, name, account }) => (
+              <option key={id} value={id}>
+                {lists.some((other) => other.id !== id && other.name === name)
+                  ? `${name} (${account})`
+                  : name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <button type="submit" className="primary" disabled={isSaving || !lists || !title.trim()}>
         {isSaving ? "추가하는 중" : "추가"}
       </button>
       {error !== undefined && <ErrorNotice error={error} />}
+      {listsError !== undefined && <ErrorNotice error={listsError} onRetry={reloadLists} />}
     </form>
   );
 }

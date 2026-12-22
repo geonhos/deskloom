@@ -11,6 +11,9 @@ pub trait CalendarProvider: Send + Sync {
     /// Events that overlap the range, with recurrences expanded, ordered by start.
     fn events(&self, range: &EventRange) -> Result<Vec<Event>, CalendarError>;
     fn incomplete_reminders(&self) -> Result<Vec<Reminder>, CalendarError>;
+    /// The lists that take new reminders. One of them is the default, unless there are none.
+    fn reminder_lists(&self) -> Result<Vec<ReminderList>, CalendarError>;
+    /// Fails with [`ErrorCode::NoReminderList`] if the chosen list is gone, or if there is none.
     fn add_reminder(&self, reminder: &NewReminder) -> Result<Reminder, CalendarError>;
     /// Fails with [`ErrorCode::Conflict`] and changes nothing if the reminder with the id of `seen`
     /// is gone, does not look like `seen` any more, or already is `completed`. An `external_id` that
@@ -193,13 +196,25 @@ pub enum Due {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderList {
+    pub id: String,
+    pub name: String,
+    /// Two accounts can have lists of the same name.
+    pub account: String,
+    pub is_default: bool,
+}
+
 /// A validated reminder to add. The title is trimmed and not empty, the due year is from 1 to 9999,
 /// and a time zone is an IANA name: `Area/Location`, `UTC` or `GMT`. The provider also checks that
 /// the zone exists, and checks the year in that zone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NewReminder {
     title: String,
     due: Option<Due>,
+    list_id: Option<String>,
 }
 
 impl NewReminder {
@@ -240,7 +255,17 @@ impl NewReminder {
         Ok(Self {
             title: title.to_owned(),
             due,
+            list_id: None,
         })
+    }
+
+    /// Without a chosen list, it goes to the default one.
+    pub fn in_list(self, list_id: Option<String>) -> Self {
+        Self { list_id, ..self }
+    }
+
+    pub fn list_id(&self) -> Option<&str> {
+        self.list_id.as_deref()
     }
 
     pub fn title(&self) -> &str {
@@ -264,7 +289,7 @@ pub enum ErrorCode {
     RangeTooLong,
     InvalidInput,
     NotAuthorized,
-    /// There is no default list to add a reminder to.
+    /// The list to add a reminder to is gone, or there is none.
     NoReminderList,
     /// The item is gone or is not as the user saw it.
     Conflict,

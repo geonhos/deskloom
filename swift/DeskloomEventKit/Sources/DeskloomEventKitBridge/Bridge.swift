@@ -25,6 +25,11 @@ public func incompleteReminders() -> SRString {
     reply { try calendar.incompleteReminders() }
 }
 
+@_cdecl("deskloom_reminder_lists")
+public func reminderLists() -> SRString {
+    reply { try calendar.reminderLists() }
+}
+
 @_cdecl("deskloom_add_reminder")
 public func addReminder(reminder: SRString) -> SRString {
     reply { try calendar.add(JSON.decode(reminder.toString())) }

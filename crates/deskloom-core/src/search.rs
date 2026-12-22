@@ -320,7 +320,9 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::calendar::{Access, AccessKind, CalendarError, ErrorCode, Moment, NewReminder};
+    use crate::calendar::{
+        Access, AccessKind, CalendarError, ErrorCode, Moment, NewReminder, ReminderList,
+    };
     use crate::fake::FakeCalendar;
 
     fn at(text: &str) -> DateTime<Utc> {
@@ -550,6 +552,9 @@ mod tests {
         }
         fn incomplete_reminders(&self) -> Result<Vec<Reminder>, CalendarError> {
             Err(CalendarError::new(ErrorCode::EventKit, ""))
+        }
+        fn reminder_lists(&self) -> Result<Vec<ReminderList>, CalendarError> {
+            unreachable!()
         }
         fn add_reminder(&self, _: &NewReminder) -> Result<Reminder, CalendarError> {
             unreachable!()
