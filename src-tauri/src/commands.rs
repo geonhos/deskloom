@@ -1,5 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -8,7 +10,7 @@ use deskloom_core::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, Due, ErrorCode, Event,
     EventRange, NewReminder, Reminder,
 };
-use deskloom_core::memo::{Memo, MemoStore};
+use deskloom_core::memo::{Memo, MemoStore, TrashedMemo};
 use deskloom_core::storage::{StorageError, StorageErrorCode};
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -19,8 +21,11 @@ use tauri::{
 
 type Provider = Arc<dyn CalendarProvider>;
 
-/// The memo commands also need a managed [`MemoStore`], which the caller adds once it knows the
-/// folder.
+/// Moves a file to the system trash.
+pub type MoveToTrash = fn(&Path) -> io::Result<()>;
+
+/// The memo commands also need a managed [`MemoStore`] and [`MoveToTrash`]. The caller adds the store
+/// once it knows the folder.
 pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<R> {
     builder
         .manage(provider)
@@ -32,7 +37,11 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             add_reminder,
             list_memos,
             create_memo,
-            save_memo
+            save_memo,
+            delete_memo,
+            restore_memo,
+            list_trash,
+            discard_memo
         ])
 }
 
@@ -149,6 +158,85 @@ async fn save_memo(
     .await
 }
 
+/// Moves a memo's file to the app's trash because the user asked for it. The AI must never get this
+/// command. The revision covers the file name, so it also tells files with the same id apart.
+/// Returns the revision that the memo has in the trash.
+#[tauri::command]
+async fn delete_memo(
+    store: State<'_, MemoStore>,
+    id: Arg<String>,
+    revision: Arg<String>,
+) -> Result<String, MemoError> {
+    let (id, revision) = (id.0?, revision.0?);
+    with_store(&store, move |store| {
+        let found = store.load()?.items;
+        let is_wanted = |memo: &&Memo| memo.id() == id && memo.revision() == revision;
+        let Some(memo) = found.iter().find(is_wanted) else {
+            let message = "the memo changed or disappeared since it was read";
+            return Err(MemoError::new(MemoErrorCode::Conflict, message));
+        };
+        let trashed = store.trash(memo, SystemTime::now().into())?;
+        Ok(trashed.memo().revision())
+    })
+    .await
+}
+
+/// Moves a memo out of the app's trash. `revision` is the one it has there. Returns the revision of
+/// the restored memo, whose file and id can differ from before if the old file name is taken.
+#[tauri::command]
+async fn restore_memo(
+    store: State<'_, MemoStore>,
+    revision: Arg<String>,
+) -> Result<String, MemoError> {
+    let revision = revision.0?;
+    with_store(&store, move |store| {
+        let trashed = find_trashed(store, &revision)?;
+        Ok(store.restore(&trashed)?.revision())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_trash(store: State<'_, MemoStore>) -> Result<TrashList, MemoError> {
+    with_store(&store, |store| {
+        let loaded = store.load_trash()?;
+        let mut memos: Vec<_> = loaded.items.iter().map(TrashedView::new).collect();
+        memos.sort_by_key(|memo| Reverse(memo.deleted_at));
+        Ok(TrashList {
+            memos,
+            unreadable: loaded.failures.len(),
+        })
+    })
+    .await
+}
+
+/// Moves one memo from the app's trash to the system trash because the user asked for it. The AI
+/// must never get this command.
+#[tauri::command]
+async fn discard_memo(
+    store: State<'_, MemoStore>,
+    move_to_trash: State<'_, MoveToTrash>,
+    revision: Arg<String>,
+) -> Result<(), MemoError> {
+    let revision = revision.0?;
+    let move_to_trash = *move_to_trash;
+    with_store(&store, move |store| {
+        let trashed = find_trashed(store, &revision)?;
+        Ok(store.discard(&trashed, move_to_trash)?)
+    })
+    .await
+}
+
+fn find_trashed(store: &MemoStore, revision: &str) -> Result<TrashedMemo, MemoError> {
+    let mut found = store.load_trash()?.items.into_iter();
+    found
+        .find(|trashed| trashed.memo().revision() == revision)
+        .ok_or_else(|| {
+            let message = "the memo in the trash changed or disappeared since it was read";
+            MemoError::new(MemoErrorCode::Conflict, message)
+        })
+}
+
 #[derive(Debug, Serialize)]
 struct MemoList {
     memos: Vec<MemoView>,
@@ -177,6 +265,34 @@ impl MemoView {
             body: memo.body.replace("\r\n", "\n"),
             updated_at: memo.updated_at(),
             duplicate_id,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct TrashList {
+    memos: Vec<TrashedView>,
+    /// How many files in the trash could not be read or are not memos.
+    unreadable: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TrashedView {
+    revision: String,
+    title: Option<String>,
+    body: String,
+    deleted_at: Option<DateTime<Utc>>,
+}
+
+impl TrashedView {
+    fn new(trashed: &TrashedMemo) -> Self {
+        let memo = trashed.memo();
+        Self {
+            revision: memo.revision(),
+            title: memo.title.clone(),
+            body: memo.body.replace("\r\n", "\n"),
+            deleted_at: trashed.deleted_at(),
         }
     }
 }
@@ -409,6 +525,11 @@ mod tests {
     fn memo_window(root: &Path) -> WebviewWindow<MockRuntime> {
         let window = window(vec![]);
         window.manage(MemoStore::new(root));
+        window.manage::<MoveToTrash>(|path| {
+            let trash = path.ancestors().nth(2).unwrap().join("system-trash");
+            fs::create_dir_all(&trash)?;
+            fs::rename(path, trash.join(path.file_name().unwrap()))
+        });
         window
     }
 
@@ -470,6 +591,75 @@ mod tests {
         let error = save(&window, &started, "mine, edited").unwrap_err();
         assert_eq!(error["code"], "conflict");
         assert_eq!(list(&window)["memos"], json!([]));
+    }
+
+    #[test]
+    fn a_deleted_memo_goes_to_the_trash_and_can_be_restored_once() {
+        let root = tempfile::tempdir().unwrap();
+        let window = memo_window(root.path());
+        // Files that share an id are told apart by their revision.
+        write_memo(root.path(), "a.md", b"---\nid: same\n---\nbody");
+        write_memo(root.path(), "b.md", b"---\nid: same\n---\nbody");
+        let before = list(&window);
+        let revision = before["memos"][0]["revision"].clone();
+
+        let args = json!({ "id": "same", "revision": revision });
+        let trashed = invoke(&window, "delete_memo", args.clone()).unwrap();
+        let left = list(&window);
+        assert_eq!(left["memos"].as_array().unwrap().len(), 1);
+        assert_eq!(left["memos"][0]["duplicateId"], false);
+        assert_ne!(left["memos"][0]["revision"], revision);
+        assert_eq!(fs::read_dir(root.path().join("trash")).unwrap().count(), 1);
+
+        let again = invoke(&window, "delete_memo", args).unwrap_err();
+        assert_eq!(again["code"], "conflict");
+        // After a restart too.
+        let window = memo_window(root.path());
+        let restore = || invoke(&window, "restore_memo", json!({ "revision": trashed }));
+        assert_eq!(restore().unwrap(), revision);
+        assert_eq!(list(&window), before);
+        assert_eq!(restore().unwrap_err()["code"], "conflict");
+    }
+
+    #[test]
+    fn the_trash_is_listed_newest_first_and_one_memo_can_be_discarded() {
+        let root = tempfile::tempdir().unwrap();
+        let window = memo_window(root.path());
+        let trash = root.path().join("trash");
+        let list_trash = || invoke(&window, "list_trash", json!({})).unwrap();
+        assert_eq!(list_trash(), json!({ "memos": [], "unreadable": 0 }));
+        fs::create_dir(&trash).unwrap();
+        for (name, content) in [
+            ("20260310T000000000Z-old.md", b"old\r\ntext".as_slice()),
+            ("20261222T121226123Z-new.md", b"---\ntitle: New\n---\nnew"),
+            ("moved by hand.md", b"by hand"),
+            ("bad.md", &[0xff, 0xfe]),
+        ] {
+            fs::write(trash.join(name), content).unwrap();
+        }
+
+        let listed = list_trash();
+        assert_eq!(listed["unreadable"], 1);
+        let mut memos = listed["memos"].as_array().unwrap().clone();
+        let revisions: Vec<_> = memos
+            .iter_mut()
+            .map(|memo| memo.as_object_mut().unwrap().remove("revision").unwrap())
+            .collect();
+        assert_eq!(
+            memos,
+            [
+                json!({ "title": "New", "body": "new", "deletedAt": "2026-12-22T12:12:26.123Z" }),
+                json!({ "title": null, "body": "old\ntext", "deletedAt": "2026-03-10T00:00:00Z" }),
+                json!({ "title": null, "body": "by hand", "deletedAt": null }),
+            ]
+        );
+
+        let discard = || invoke(&window, "discard_memo", json!({ "revision": revisions[1] }));
+        discard().unwrap();
+        assert_eq!(list_trash()["memos"].as_array().unwrap().len(), 2);
+        let discarded = root.path().join("system-trash/20260310T000000000Z-old.md");
+        assert_eq!(fs::read(discarded).unwrap(), b"old\r\ntext");
+        assert_eq!(discard().unwrap_err()["code"], "conflict");
     }
 
     #[test]

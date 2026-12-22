@@ -4,11 +4,13 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
-import type { Memo, MemoList } from "./memos.ts";
+import type { Memo, MemoList, TrashedMemo } from "./memos.ts";
 
 let root: Root;
 /** What `list_memos` answers. */
 let stored: MemoList;
+/** The memos in the trash, by the revision they have there. */
+let trashed: Map<string, Memo>;
 /** The memo writes the UI asked for. */
 let writes: [string, unknown][];
 /** When set, every write fails with this code. */
@@ -29,6 +31,7 @@ const memo = (id: string, body: string, more: Partial<Memo> = {}): Memo => ({
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   stored = { memos: [memo("a", "장보기\n우유"), memo("b", "회의")], unreadable: 0 };
+  trashed = new Map();
   writes = [];
   failure = undefined;
   held = {};
@@ -43,8 +46,34 @@ beforeEach(() => {
         if (failure === "list") return Promise.reject({ code: "io", message: "" });
         return answer(structuredClone(stored), held.list);
       }
+      if (command === "list_trash") {
+        const memos = [...trashed].map(
+          ([revision, { title, body }]): TrashedMemo => ({
+            revision,
+            title,
+            body,
+            deletedAt: "2026-03-11T00:30:00Z",
+          }),
+        );
+        return { memos: memos.reverse(), unreadable: 0 };
+      }
       writes.push([command, args]);
       if (failure) return Promise.reject({ code: failure, message: "" });
+      if (command === "delete_memo") {
+        const { revision } = args as { revision: string };
+        trashed.set(`trashed-${revision}`, stored.memos.find((other) => other.revision === revision)!);
+        stored.memos = stored.memos.filter((other) => other.revision !== revision);
+        return answer(`trashed-${revision}`, held.write);
+      }
+      if (command === "restore_memo" || command === "discard_memo") {
+        const { revision } = args as { revision: string };
+        const taken = trashed.get(revision);
+        if (!taken) return Promise.reject({ code: "conflict", message: "" });
+        trashed.delete(revision);
+        if (command === "discard_memo") return answer(null, held.write);
+        stored.memos = [...stored.memos, taken];
+        return answer(taken.revision, held.write);
+      }
       const { id = "new", body } = args as { id?: string; body: string };
       const written = memo(id, body, { revision: `${id}-2`, updatedAt: new Date().toISOString() });
       stored.memos = [written, ...stored.memos.filter((other) => other.id !== id)];
@@ -104,6 +133,8 @@ test("quick write has focus, and clears its text only after the save succeeds", 
   await type("새 메모", "적어 둘 것");
 
   failure = "io";
+  await press("새 메모", { repeat: true });
+  expect(writes).toEqual([]);
   await press("새 메모");
   expect(box("새 메모").value).toBe("적어 둘 것");
   expect(document.body.textContent).toContain("파일을 읽거나 쓰지 못했습니다.");
@@ -560,4 +591,266 @@ test("stored text that cannot be read is left as it is, and the app says so", as
   await type("새 메모", "");
 
   expect(write).not.toHaveBeenCalled();
+});
+
+const deleteKey = { key: "Backspace", shiftKey: true };
+
+test("a deleted memo leaves the list and comes back with undo", async () => {
+  await open();
+  await click("장보기");
+  await click("삭제");
+
+  expect(writes).toEqual([["delete_memo", { id: "a", revision: "a-1" }]]);
+  expect(findButton("장보기")).toBeUndefined();
+  expect(box("메모 본문")).toBeNull();
+  expect(document.body.textContent).toContain("‘장보기’ 메모를 휴지통으로 옮겼습니다.");
+  expect(document.activeElement).toBe(findButton("되돌리기"));
+
+  await click("되돌리기");
+  expect(writes[1]).toEqual(["restore_memo", { revision: "trashed-a-1" }]);
+  expect(box("메모 본문").value).toBe("장보기\n우유");
+  expect(findButton("되돌리기")).toBeUndefined();
+});
+
+test("a memo with unsaved text is deleted only after the text is discarded or saved", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "고치던 글");
+  await click("삭제");
+  expect(writes).toEqual([]);
+  expect(document.body.textContent).toContain("저장하지 않은 글이 있어 삭제하지 않았습니다.");
+  expect(box("메모 본문").value).toBe("고치던 글");
+
+  await click("내 글 버리기");
+  expect(document.body.textContent).not.toContain("저장하지 않은 글이 있어");
+  await click("삭제");
+  expect(writes).toEqual([["delete_memo", { id: "a", revision: "a-1" }]]);
+});
+
+test("after saving, a memo that had unsaved text can be deleted", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "고친 글");
+  await click("삭제");
+  held.write = [];
+  await press("메모 본문");
+  expect(document.body.textContent).not.toContain("저장하지 않은 글이 있어");
+  await release(held.write);
+  held.write = undefined;
+
+  await click("삭제");
+  expect(writes.at(-1)).toEqual(["delete_memo", { id: "a", revision: "a-2" }]);
+});
+
+test("loading the changed version takes away the unsaved text notice", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "고치던 글");
+  await click("삭제");
+  stored.memos[0] = memo("a", "바뀐 글", { revision: "a-9" });
+  await focusWindow();
+  await click("내 글 버리고 바뀐 내용 불러오기");
+
+  expect(box("메모 본문").value).toBe("바뀐 글");
+  expect(document.body.textContent).not.toContain("저장하지 않은 글이 있어");
+});
+
+test("undo leaves unsaved text of a memo with the same id alone", async () => {
+  await open();
+  await click("장보기");
+  await click("삭제");
+  // A copy under another file name arrives from another device.
+  stored.memos.push(memo("a", "사본", { revision: "a-5" }));
+  await focusWindow();
+  await click("사본");
+  await type("메모 본문", "사본에 쓰던 글");
+
+  await click("되돌리기");
+  await restart();
+  await click("사본");
+  expect(box("메모 본문").value).toBe("사본에 쓰던 글");
+});
+
+test("only Cmd+Shift+Delete deletes from the text box, and not during composition", async () => {
+  await open();
+  await click("장보기");
+  await press("메모 본문", { key: "Backspace" });
+  await press("메모 본문", { ...deleteKey, isComposing: true });
+  await press("메모 본문", { ...deleteKey, repeat: true });
+  await press("새 메모", deleteKey);
+  expect(writes).toEqual([]);
+
+  await press("메모 본문", deleteKey);
+  expect(writes).toEqual([["delete_memo", { id: "a", revision: "a-1" }]]);
+});
+
+test("a memo is deleted once and cannot be edited while the delete is pending", async () => {
+  held.write = [];
+  await open();
+  await click("장보기");
+  await press("메모 본문", deleteKey);
+  await press("메모 본문", deleteKey);
+  expect(box("메모 본문").readOnly).toBe(true);
+  expect(writes).toHaveLength(1);
+
+  await release(held.write);
+  expect(box("메모 본문")).toBeNull();
+});
+
+test("a delete that fails keeps the memo and says why until the next step", async () => {
+  await open();
+  await click("장보기");
+  for (const [code, message] of [
+    ["conflict", "다른 곳에서 바뀌어 삭제하지 않았습니다."],
+    ["io", "파일을 읽거나 쓰지 못했습니다."],
+  ]) {
+    failure = code;
+    await click("삭제");
+    expect(document.body.textContent).toContain(message);
+    expect(box("메모 본문").value).toBe("장보기\n우유");
+    expect(findButton("되돌리기")).toBeUndefined();
+  }
+  const message = "파일을 읽거나 쓰지 못했습니다.";
+  await click("회의");
+  await click("장보기");
+  expect(document.body.textContent).not.toContain(message);
+  await click("삭제");
+  expect(document.body.textContent).toContain(message);
+  await type("메모 본문", "내 글");
+  expect(document.body.textContent).not.toContain(message);
+});
+
+test("a memo that changed elsewhere cannot be deleted from the old version", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  stored.memos[0] = memo("a", "바뀐 글", { revision: "a-9" });
+  await focusWindow();
+  expect(findButton("삭제")!.disabled).toBe(true);
+});
+
+test("an undo that fails says why and can be tried again", async () => {
+  await open();
+  await click("장보기");
+  await click("삭제");
+  failure = "conflict";
+  await click("되돌리기");
+  expect(document.body.textContent).toContain("없어져 되돌리지 않았습니다.");
+
+  failure = undefined;
+  await click("되돌리기");
+  expect(box("메모 본문").value).toBe("장보기\n우유");
+});
+
+test("one of several files with the same id can be deleted, and the other becomes editable", async () => {
+  stored.memos = [
+    memo("a", "첫째", { duplicateId: true }),
+    memo("a", "둘째", { revision: "a-2", duplicateId: true }),
+  ];
+  await open();
+  await click("둘째");
+  held.list = [];
+  await click("삭제");
+  stored.memos = [memo("a", "첫째")];
+  expect(writes).toEqual([["delete_memo", { id: "a", revision: "a-2" }]]);
+  held.list = undefined;
+  await focusWindow();
+  await click("첫째");
+  expect(box("메모 본문").readOnly).toBe(false);
+});
+
+test("undo opens the restored memo when it got another id", async () => {
+  await open();
+  await click("장보기");
+  await click("삭제");
+  trashed.set("trashed-a-1", memo("a-2", "장보기\n우유"));
+  await click("되돌리기");
+
+  expect(box("메모 본문").value).toBe("장보기\n우유");
+});
+
+test("undo opens no other memo when the list cannot be read right after it", async () => {
+  await open();
+  await click("장보기");
+  await click("삭제");
+  // Another device made a memo with the old id.
+  stored.memos.push(memo("a", "다른 글", { revision: "a-9" }));
+  await focusWindow();
+  held.write = [];
+  await click("되돌리기");
+  failure = "list";
+  await release(held.write);
+  failure = undefined;
+  await focusWindow();
+
+  expect(findButton("다른 글")).toBeDefined();
+  expect(box("메모 본문")).toBeNull();
+});
+
+const trashText = "삭제한 메모 본문";
+
+test("a deleted memo can be read and restored from the trash after a restart", async () => {
+  await open();
+  await click("장보기");
+  await click("삭제");
+  await restart();
+  await click("휴지통");
+  const row = [...document.querySelectorAll("li button")].find((button) =>
+    button.textContent!.includes("삭제"),
+  ) as HTMLButtonElement;
+  expect(row.textContent).toBe("장보기3월 11일 09:30 삭제");
+  await act(async () => row.click());
+  expect(box(trashText).value).toBe("장보기\n우유");
+  expect(box(trashText).readOnly).toBe(true);
+
+  await click("되돌리기");
+  expect(writes.at(-1)).toEqual(["restore_memo", { revision: "trashed-a-1" }]);
+  expect(document.body.textContent).toContain("‘장보기’ 메모를 되돌렸습니다.");
+  expect(document.body.textContent).toContain("휴지통이 비어 있습니다.");
+  await click("메모로 돌아가기");
+  await click("장보기");
+  expect(box("메모 본문").value).toBe("장보기\n우유");
+});
+
+test("a memo can be moved from the trash to the trash of the Mac, and then has no undo", async () => {
+  await open();
+  await click("장보기");
+  await click("삭제");
+  await click("휴지통");
+  await click("장보기");
+  await click("Mac 휴지통으로 옮기기");
+
+  expect(writes.at(-1)).toEqual(["discard_memo", { revision: "trashed-a-1" }]);
+  expect(document.body.textContent).toContain("‘장보기’ 메모를 Mac 휴지통으로 옮겼습니다.");
+  expect(findButton("되돌리기")).toBeUndefined();
+});
+
+test("a memo that cannot be taken from the trash stays there, and the screen says why", async () => {
+  trashed.set("trashed-c-1", memo("c", "옛 메모"));
+  await open();
+  await click("휴지통");
+  await click("옛 메모");
+  for (const [code, message] of [
+    ["conflict", "없어져 옮기지 않았습니다."],
+    ["io", "파일을 읽거나 쓰지 못했습니다."],
+  ]) {
+    failure = code;
+    await click("되돌리기");
+    expect(document.body.textContent).toContain(message);
+    expect(box(trashText).value).toBe("옛 메모");
+  }
+});
+
+test("the open memo and its unsaved text stay while the trash is open", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "고치던 글");
+  const editor = box("메모 본문");
+  await click("휴지통");
+  expect(editor.closest("[hidden]")).not.toBeNull();
+
+  await click("메모로 돌아가기");
+  expect(box("메모 본문")).toBe(editor);
+  expect(editor.value).toBe("고치던 글");
+  expect(editor.closest("[hidden]")).toBeNull();
 });

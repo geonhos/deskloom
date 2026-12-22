@@ -189,6 +189,18 @@ nav button[aria-current] {
   font-weight: 600;
 }
 
+.title-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+
+.title-bar h1 {
+  margin-bottom: 0;
+}
+
 .quick,
 .unreadable {
   margin-bottom: 24px;
@@ -217,6 +229,24 @@ textarea {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 8px;
+}
+
+/* Away from the save button. */
+.actions .delete {
+  margin-right: auto;
+}
+
+.deleted {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+
+.deleted .actions {
+  margin-top: 0;
 }
 
 .notice {
