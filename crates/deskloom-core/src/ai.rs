@@ -39,6 +39,10 @@ const MAX_TODO_TITLE: usize = 200;
 /// The UI chooses its own text for each. None of them holds text of the memo or the answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AiError {
+    /// The user did not agree that memos are sent, or no longer does.
+    NoConsent,
+    /// The memo's file changed after the memo was loaded, or cannot be read.
+    MemoChanged,
     ExcludedFromAi,
     /// The memo has nothing but white space.
     EmptyMemo,
@@ -61,6 +65,8 @@ pub enum AiError {
 impl fmt::Display for AiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NoConsent => f.write_str("the user did not agree to send memos"),
+            Self::MemoChanged => f.write_str("the memo changed since it was read"),
             Self::ExcludedFromAi => f.write_str("the memo is excluded from AI"),
             Self::EmptyMemo => f.write_str("the memo is empty"),
             Self::CliNotInstalled => f.write_str("the AI CLI is not installed"),
@@ -78,6 +84,16 @@ impl fmt::Display for AiError {
 }
 
 impl std::error::Error for AiError {}
+
+/// The user's permission for one call, which can end while the call runs.
+pub trait Permission {
+    /// Runs `start`, which starts the process that gets the memo, only if the memo may still be
+    /// sent. The permission cannot end between that decision and the end of `start`.
+    fn send(&self, start: &mut dyn FnMut()) -> Result<(), AiError>;
+
+    /// Fails once the call must stop. Asked again and again while a process runs.
+    fn check(&self) -> Result<(), AiError>;
+}
 
 /// The input that `INSTRUCTIONS` describe. Refuses a memo that must not or need not be sent.
 pub fn input(memo: &Memo, today: NaiveDate, categories: &[String]) -> Result<String, AiError> {
