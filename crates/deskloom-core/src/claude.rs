@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tempfile::TempDir;
 
-use crate::ai::{self, AiError};
+use crate::ai::{self, AiError, Permission};
 use crate::memo::Memo;
 use crate::tidy::TidyResult;
 
@@ -29,6 +29,9 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Real answers have a few kilobytes.
 const MAX_OUTPUT: usize = 1024 * 1024;
+
+/// How long a call can go on after its permission ended.
+const CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
 /// All that the CLI gets of the app's environment. Anything else could switch it to API billing or
 /// to another provider, or change how it runs.
@@ -88,8 +91,9 @@ impl ClaudeCli {
             .ok_or(AiError::CliNotInstalled)
     }
 
-    /// Sends the memo's body and `categories` to Anthropic. The caller must have the user's one-time
-    /// consent to that. `today` is the user's local date.
+    /// Sends the memo's body and `categories` to Anthropic, if `permission` still allows that when
+    /// the login is checked. The call and its processes end soon after the permission does. `today`
+    /// is the user's local date.
     ///
     /// Refuses a memo that is excluded from AI or blank before it starts anything. That is decided
     /// by `memo` as given, so pass one that was just loaded.
@@ -98,6 +102,7 @@ impl ClaudeCli {
         memo: &Memo,
         today: NaiveDate,
         categories: &[String],
+        permission: &dyn Permission,
     ) -> Result<TidyResult, AiError> {
         let input = ai::input(memo, today, categories)?;
         if self.config_files.is_empty() {
@@ -112,7 +117,8 @@ impl ClaudeCli {
 
         let mut status = self.command(&folders);
         status.args(["auth", "status"]);
-        let (_, output) = run(status, String::new(), deadline)?;
+        let child = start(&mut status)?;
+        let (_, output) = finish(child, String::new(), deadline, permission)?;
         check_login(&output)?;
 
         let mut print = self.command(&folders);
@@ -123,7 +129,10 @@ impl ClaudeCli {
             .args(["--no-session-persistence", "--output-format", "json"])
             .args(["--json-schema", &ai::schema().to_string()])
             .args(["--system-prompt", ai::INSTRUCTIONS]);
-        let (status, output) = run(print, input, deadline)?;
+        let mut child = None;
+        permission.send(&mut || child = Some(start(&mut print)))?;
+        let child = child.unwrap_or_else(|| Err(AiError::CliFailed("not started".into())))?;
+        let (status, output) = finish(child, input, deadline, permission)?;
         ai::parse_answer(&answer(status, &output)?)
     }
 
@@ -237,14 +246,8 @@ fn failed(what: &str, error: &io::Error) -> AiError {
     AiError::CliFailed(format!("{what}: {error}"))
 }
 
-/// Runs the command and returns its status and standard output. Whatever happens, the process has
-/// ended when this returns.
-fn run(
-    mut command: Command,
-    input: String,
-    deadline: Instant,
-) -> Result<(ExitStatus, Vec<u8>), AiError> {
-    let mut child = command
+fn start(command: &mut Command) -> Result<Child, AiError> {
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // Never read, because it could quote the memo.
@@ -255,8 +258,18 @@ fn run(
         .map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => AiError::CliNotInstalled,
             _ => failed("start", &error),
-        })?;
-    let result = exchange(&mut child, input, deadline);
+        })
+}
+
+/// Gives the process its input and returns its status and standard output. Whatever happens, the
+/// process has ended when this returns.
+fn finish(
+    mut child: Child,
+    input: String,
+    deadline: Instant,
+    permission: &dyn Permission,
+) -> Result<(ExitStatus, Vec<u8>), AiError> {
+    let result = exchange(&mut child, input, deadline, permission);
     if result.is_err() {
         // The child is not reaped yet, so the id is still its own.
         let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
@@ -269,7 +282,9 @@ fn exchange(
     child: &mut Child,
     input: String,
     deadline: Instant,
+    permission: &dyn Permission,
 ) -> Result<(ExitStatus, Vec<u8>), AiError> {
+    permission.check()?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
     // Both at once, because the child may write before it has read everything. Neither thread is
@@ -284,10 +299,14 @@ fn exchange(
         let read = stdout.take(MAX_OUTPUT as u64 + 1).read_to_end(&mut output);
         let _ = sender.send(read.map(|_| output));
     });
-    let output = receiver
-        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .map_err(|_| AiError::Timeout)?
-        .map_err(|error| failed("output", &error))?;
+    let output = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match receiver.recv_timeout(left.min(CHECK_INTERVAL)) {
+            Ok(output) => break output.map_err(|error| failed("output", &error))?,
+            Err(RecvTimeoutError::Timeout) if left > CHECK_INTERVAL => permission.check()?,
+            Err(_) => return Err(AiError::Timeout),
+        }
+    };
     if output.len() > MAX_OUTPUT {
         return Err(AiError::UnusableAnswer);
     }
@@ -299,6 +318,7 @@ fn exchange(
         if Instant::now() >= deadline {
             return Err(AiError::Timeout);
         }
+        permission.check()?;
         thread::sleep(Duration::from_millis(5));
     }
 }
@@ -362,6 +382,7 @@ mod tests {
     use rustix::process::test_kill_process;
 
     use super::*;
+    use crate::gate::AiGate;
     use crate::memo::MemoStore;
 
     const LOGGED_IN: &str =
@@ -389,7 +410,36 @@ mod tests {
     }
 
     fn tidy(cli: &ClaudeCli, memo: &Memo) -> Result<TidyResult, AiError> {
-        cli.tidy(memo, "2026-03-10".parse().unwrap(), &["건강검진".into()])
+        tidy_with(cli, memo, &Always)
+    }
+
+    fn tidy_with(
+        cli: &ClaudeCli,
+        memo: &Memo,
+        permission: &dyn Permission,
+    ) -> Result<TidyResult, AiError> {
+        let today = "2026-03-10".parse().unwrap();
+        cli.tidy(memo, today, &["건강검진".into()], permission)
+    }
+
+    struct Always;
+
+    impl Permission for Always {
+        fn send(&self, start: &mut dyn FnMut()) -> Result<(), AiError> {
+            start();
+            Ok(())
+        }
+
+        fn check(&self) -> Result<(), AiError> {
+            Ok(())
+        }
+    }
+
+    /// Whether the process whose id is in the file is gone.
+    fn is_gone(path: &Path) -> bool {
+        let id = fs::read_to_string(path).unwrap();
+        let id = Pid::from_raw(id.trim().parse().unwrap()).unwrap();
+        test_kill_process(id) == Err(Errno::SRCH)
     }
 
     fn titled(title: &str) -> TidyResult {
@@ -629,17 +679,75 @@ mod tests {
         cli.timeout = Duration::from_secs(2);
         assert_eq!(tidy(&cli, &memo("a")), Err(AiError::Timeout));
 
-        let is_gone = |name| {
-            let id = fs::read_to_string(folder.path().join(name)).unwrap();
-            let id = Pid::from_raw(id.trim().parse().unwrap()).unwrap();
-            test_kill_process(id) == Err(Errno::SRCH)
-        };
+        let is_gone = |name| is_gone(&folder.path().join(name));
         assert!(is_gone("own"), "the child is reaped");
         // The system reaps this one, a moment later.
         let deadline = Instant::now() + Duration::from_secs(10);
         while !is_gone("started") {
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A gate over the folder of the fake, whose scripts can change what it reads.
+    fn gate(folder: &TempDir) -> (AiGate, Memo) {
+        let gate = AiGate::new(folder.path());
+        gate.set_consent(true).unwrap();
+        let now = "2026-03-10T00:00:00Z".parse().unwrap();
+        let memo = MemoStore::new(folder.path()).create("a", now).unwrap();
+        (gate, memo)
+    }
+
+    #[test]
+    fn the_memo_is_not_sent_if_the_permission_ends_during_the_login_check() {
+        for (change, expected) in [
+            (
+                r#"echo '{"aiConsent":false}' > "$folder/settings.json""#,
+                AiError::NoConsent,
+            ),
+            (
+                r#"for memo in "$folder"/memos/*.md; do
+                    printf -- '---\nexcludedFromAI: true\n---\na' > "$memo"
+                done"#,
+                AiError::MemoChanged,
+            ),
+        ] {
+            let print = format!("touch \"$folder/sent\"\n{REPLY}");
+            let (folder, cli) = fake(&format!("{change}\n{LOGGED_IN}"), &print);
+            let (gate, memo) = gate(&folder);
+            let call = gate.start(&memo).unwrap();
+            assert_eq!(tidy_with(&cli, &memo, &call), Err(expected));
+            assert!(!folder.path().join("sent").exists());
+        }
+    }
+
+    #[test]
+    fn a_running_call_ends_when_the_user_withdraws_consent_or_excludes_the_memo() {
+        type End = fn(&AiGate, &Memo);
+        let withdraw: End = |gate, _| gate.set_consent(false).unwrap();
+        let exclude: End = |gate, memo| {
+            gate.set_excluded(memo, true).unwrap();
+        };
+        let hang = "echo $$ > \"$folder/id\"; mv \"$folder/id\" \"$folder/own\"; sleep 600";
+        for (status, print, end, expected) in [
+            (LOGGED_IN, hang, withdraw, AiError::NoConsent),
+            (LOGGED_IN, hang, exclude, AiError::ExcludedFromAi),
+            (hang, REPLY, withdraw, AiError::NoConsent),
+        ] {
+            let (folder, cli) = fake(status, print);
+            let (gate, memo) = gate(&folder);
+            let own = folder.path().join("own");
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !own.exists() {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    end(&gate, &memo);
+                });
+                let call = gate.start(&memo).unwrap();
+                assert_eq!(tidy_with(&cli, &memo, &call), Err(expected));
+            });
+            assert!(is_gone(&own));
         }
     }
 

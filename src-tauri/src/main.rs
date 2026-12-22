@@ -1,4 +1,5 @@
 mod commands;
+mod tidy_commands;
 mod todo_commands;
 mod trash;
 
@@ -18,6 +19,7 @@ fn main() {
         .setup(|app| {
             // The folder that holds the user's files.
             let root = app.path().app_data_dir()?;
+            app.manage(tidy_commands::Tidier::new(&root));
             app.manage(TodoStore::new(&root));
             app.manage(MemoStore::new(root));
             let app = app.handle().clone();

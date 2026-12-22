@@ -19,7 +19,7 @@ use tauri::{
     Builder, Runtime, State,
 };
 
-use crate::todo_commands;
+use crate::{tidy_commands, todo_commands};
 
 type Provider = Arc<dyn CalendarProvider>;
 
@@ -44,6 +44,11 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             restore_memo,
             list_trash,
             discard_memo,
+            tidy_commands::tidy_state,
+            tidy_commands::tidy_memo,
+            tidy_commands::undo_tidy,
+            tidy_commands::set_excluded_from_ai,
+            tidy_commands::set_ai_consent,
             todo_commands::list_todos,
             todo_commands::add_todo,
             todo_commands::edit_todo,
@@ -254,7 +259,7 @@ struct MemoList {
 /// What the UI knows about a memo. It has no path: the UI addresses memos by id.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct MemoView {
+pub(crate) struct MemoView {
     id: String,
     revision: String,
     title: Option<String>,
@@ -264,7 +269,7 @@ struct MemoView {
 }
 
 impl MemoView {
-    fn new(memo: &Memo, duplicate_id: bool) -> Self {
+    pub(crate) fn new(memo: &Memo, duplicate_id: bool) -> Self {
         Self {
             id: memo.id().to_owned(),
             revision: memo.revision(),

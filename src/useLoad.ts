@@ -14,7 +14,7 @@ export type Loaded<T> = {
  * load again. A reload keeps the old data until new data comes, also next to an error, and only the
  * latest answer counts.
  */
-export function useLoad<T>(load: () => Promise<T>, refreshKey: number): Loaded<T> {
+export function useLoad<T>(load: () => Promise<T>, refreshKey: number | string): Loaded<T> {
   const [state, setState] = useState<{ data?: T; error?: unknown }>({});
   const latestCall = useRef(0);
   const latestLoad = useRef(load);
