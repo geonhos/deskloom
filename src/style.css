@@ -189,6 +189,18 @@ nav button[aria-current] {
   font-weight: 600;
 }
 
+.title-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+
+.title-bar h1 {
+  margin-bottom: 0;
+}
+
 .quick,
 .unreadable {
   margin-bottom: 24px;
