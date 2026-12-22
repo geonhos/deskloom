@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
 import type { Memo, MemoList, TrashedMemo } from "./memos.ts";
+import type { TidyState } from "./tidy.ts";
 
 let root: Root;
 /** What `list_memos` answers. */
@@ -13,12 +14,18 @@ let stored: MemoList;
 let trashed: Map<string, Memo>;
 /** The memo writes the UI asked for. */
 let writes: [string, unknown][];
-/** When set, every write fails with this code. */
+/** What `tidy_state` answers, by memo id, if it is not the usual state. */
+let tidyStates: Map<string, Partial<TidyState>>;
+let hasConsent: boolean;
+/** The titles that `list_todos` answers. */
+let todos: string[];
+/** When set, every write fails with this code, or only the lists of memos with `list`. */
 let failure: string | undefined;
 /** Changes the files before each write, as another program would. */
 let beforeWrite: (() => void) | undefined;
-/** When set, writes and lists answer only when the test runs what is pushed here. */
-let held: { write?: (() => void)[]; list?: (() => void)[] };
+/** When set, writes and lists answer only when the test runs what is pushed here. A tidy or its undo
+ * stops twice: before it changes the file, and before it answers. */
+let held: { write?: (() => void)[]; list?: (() => void)[]; tidy?: (() => void)[] };
 
 const memo = (id: string, body: string, more: Partial<Memo> = {}): Memo => ({
   id,
@@ -35,6 +42,9 @@ beforeEach(() => {
   stored = { memos: [memo("a", "장보기\n우유"), memo("b", "회의")], unreadable: 0 };
   trashed = new Map();
   writes = [];
+  tidyStates = new Map();
+  hasConsent = true;
+  todos = [];
   failure = undefined;
   held = {};
   beforeWrite = undefined;
@@ -48,7 +58,11 @@ beforeEach(() => {
       const answer = <T,>(value: T, queue: (() => void)[] | undefined) =>
         queue ? new Promise<T>((resolve) => queue.push(() => resolve(value))) : value;
       if (command === "list_memos") {
-        if (failure === "list") return Promise.reject({ code: "io", message: "" });
+        if (failure === "list") {
+          const error = { code: "io", message: "" };
+          if (!held.list) return Promise.reject(error);
+          return new Promise((_, reject) => held.list!.push(() => reject(error)));
+        }
         return answer(structuredClone(stored), held.list);
       }
       if (command === "list_trash") {
@@ -62,9 +76,14 @@ beforeEach(() => {
         );
         return { memos: memos.reverse(), unreadable: 0 };
       }
+      if (command === "tidy_state") return tidyState((args as { id: string }).id);
+      if (command === "list_todos") {
+        const plain = { due: null, done: false, overdue: false, later: false };
+        return { todos: todos.map((title) => ({ id: title, title, ...plain })), unreadable: 0 };
+      }
       writes.push([command, args]);
       beforeWrite?.();
-      if (failure) return Promise.reject({ code: failure, message: "" });
+      if (failure && failure !== "list") return Promise.reject({ code: failure, message: "" });
       if (command === "delete_memo") {
         const { revision } = args as { revision: string };
         trashed.set(`trashed-${revision}`, stored.memos.find((other) => other.revision === revision)!);
@@ -80,13 +99,23 @@ beforeEach(() => {
         stored.memos = [...stored.memos, taken];
         return answer(taken.revision, held.write);
       }
+      if (command === "set_ai_consent") {
+        hasConsent = (args as { consent: boolean }).consent;
+        return null;
+      }
+      if (command === "tidy_memo" || command === "undo_tidy" || command === "set_excluded_from_ai") {
+        return changeByTidy(command, args as { id: string; revision: string; excluded?: boolean });
+      }
       const { id = "new", revision = "new-1", body } = args as Partial<Memo> & { body: string };
       const sameId = stored.memos.filter((other) => other.id === id);
       if (command === "save_memo" && (sameId.length !== 1 || sameId[0].revision !== revision)) {
         return Promise.reject({ code: sameId.length > 1 ? "duplicateId" : "conflict", message: "" });
       }
-      const next = revision.replace(/\d+$/, (number) => String(Number(number) + 1));
-      const written = memo(id, body, { revision: next, updatedAt: new Date().toISOString() });
+      const written = memo(id, body, {
+        title: sameId[0]?.title ?? null,
+        revision: next(revision),
+        updatedAt: new Date().toISOString(),
+      });
       stored.memos = [written, ...stored.memos.filter((other) => other.id !== id)];
       return answer(written, held.write);
     },
@@ -102,6 +131,51 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+
+const next = (revision: string) =>
+  revision.replace(/\d+$/, (number) => String(Number(number) + 1));
+
+const tidyState = (id: string): TidyState => ({
+  category: null,
+  summary: null,
+  excluded: false,
+  canUndo: false,
+  consent: hasConsent,
+  ...tidyStates.get(id),
+});
+
+/** Changes only the metadata, and only of the file that had the revision all the time. */
+async function changeByTidy(
+  command: string,
+  { id, revision, excluded }: { id: string; revision: string; excluded?: boolean },
+) {
+  const step = () =>
+    held.tidy && command !== "set_excluded_from_ai"
+      ? new Promise<void>((resolve) => held.tidy!.push(resolve))
+      : undefined;
+  await step();
+  const index = stored.memos.findIndex((other) => other.revision === revision);
+  if (index === -1) throw { code: "conflict", message: "" };
+  const isTidy = command === "tidy_memo";
+  const old = stored.memos[index];
+  const title = excluded !== undefined ? old.title : isTidy ? "정리한 제목" : null;
+  const changed = { ...old, title, revision: next(revision) };
+  stored.memos[index] = changed;
+  if (excluded !== undefined) {
+    tidyStates.set(id, { excluded });
+    return changed;
+  }
+  tidyStates.set(id, { canUndo: isTidy, category: isTidy ? "집안일" : null });
+  todos = isTidy ? ["우유 사기"] : [];
+  await step();
+  if (!isTidy) return { memo: changed, keptTodos: 0 };
+  return {
+    memo: changed,
+    category: "집안일",
+    summary: null,
+    todos: [{ title: "우유 사기", due: null }],
+  };
+}
 
 const open = () => act(async () => root.render(<App />));
 /** Ends the app, or the UI, and starts it again. What localStorage holds stays. */
@@ -897,7 +971,7 @@ test("an open memo is saved one second after the last change", async () => {
   await wait(1);
   expect(writes).toEqual([saveOf("a-1", "한 번")]);
   expect(editorText()).toContain("저장됨");
-  expect(document.querySelector(".editor :is([role], [aria-live])")).toBeNull();
+  expect(document.querySelector(".editor > :is([role], [aria-live]), .editor > .actions :is([role], [aria-live])")).toBeNull();
 });
 
 test.each<[string, () => Promise<unknown>]>([
@@ -1417,4 +1491,361 @@ test("a save that succeeds takes the old error away, also when newer text waits"
 
   expect(editorText()).not.toContain("파일을 읽거나 쓰지 못했습니다.");
   expect(editorText()).toContain("저장하는 중");
+});
+
+const tidyOf = (revision: string) => ["tidy_memo", { id: "a", revision }];
+const undoOf = (revision: string) => ["undo_tidy", { id: "a", revision }];
+const panel = () => document.querySelector(".tidy");
+const heading = () => document.querySelector(".editor h2")!.textContent;
+const listTitles = () =>
+  [...document.querySelectorAll(".memo-list .title")].map((title) => title.textContent);
+const CONFLICT = "이 메모가 다른 곳에서 바뀌었습니다.";
+const NOT_SENT = "저장하지 않은 글이 있어 메모를 보내거나 바꾸지 않았습니다.";
+
+test("a tidy saves the unsaved text first, and the new title shows until the undo", async () => {
+  stored.memos[1].updatedAt = "2026-03-09T00:00:00Z";
+  await open();
+  await click("장보기");
+  await type("메모 본문", "장보기\n우유, 달걀");
+  await click("정리");
+  expect(writes).toEqual([saveOf("a-1", "장보기\n우유, 달걀"), tidyOf("a-2")]);
+  expect(panel()!.textContent).toContain("추가한 할 일우유 사기");
+  expect(heading()).toBe("정리한 제목");
+  expect(listTitles()).toEqual(["정리한 제목", "회의"]);
+
+  await click("정리 되돌리기");
+  expect(writes.slice(2)).toEqual([undoOf("a-3")]);
+  expect(heading()).toBe("장보기");
+  expect(listTitles()).toEqual(["장보기", "회의"]);
+  expect(box("메모 본문").value).toBe("장보기\n우유, 달걀");
+});
+
+test("the first tidy asks for consent, and sends nothing before the user agrees", async () => {
+  hasConsent = false;
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  await click("정리");
+  expect(panel()!.textContent).toContain("메모를 Claude에 보내시겠습니까?");
+  await click("취소");
+  // The question took the focus from the text box, which saves the text on this Mac only.
+  expect(writes).toEqual([saveOf("a-1", "내 글")]);
+
+  await click("정리");
+  await click("동의하고 정리");
+  expect(writes.slice(1)).toEqual([["set_ai_consent", { consent: true }], tidyOf("a-2")]);
+});
+
+test("a memo is excluded with its newest text, is not sent, and can still be edited", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "비밀");
+  await act(async () => panel()!.querySelector("input")!.click());
+  await click("정리");
+  expect(writes).toEqual([
+    saveOf("a-1", "비밀"),
+    ["set_excluded_from_ai", { id: "a", revision: "a-2", excluded: true }],
+  ]);
+
+  await type("메모 본문", "비밀 둘");
+  await wait(1000);
+  expect(writes.slice(2)).toEqual([saveOf("a-3", "비밀 둘")]);
+  expect(editorText()).toContain("저장됨");
+});
+
+test("a tidy is not sent when the save before it fails, and the editor says why", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  failure = "io";
+  await click("정리");
+  expect(writes).toEqual([saveOf("a-1", "내 글")]);
+  expect(editorText()).toContain("파일을 읽거나 쓰지 못했습니다.");
+  expect(editorText()).toContain(NOT_SENT);
+  expect(findButton("내 글 버리기")).toBeDefined();
+
+  failure = undefined;
+  await click("다시 시도");
+  expect(editorText()).not.toContain(NOT_SENT);
+  expect(editorText()).toContain("저장됨");
+});
+
+test("a tidy is not sent when the memo changed elsewhere, and the editor says why", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  stored.memos[0] = memo("a", "남의 글", { revision: "a-9" });
+  await click("정리");
+
+  expect(writes).toEqual([saveOf("a-1", "내 글")]);
+  expect(editorText()).toContain(CONFLICT);
+  expect(editorText()).toContain(NOT_SENT);
+  expect(box("메모 본문").value).toBe("내 글");
+});
+
+test("an undo with a cleared text changes nothing, and the editor says why", async () => {
+  tidyStates.set("a", { canUndo: true });
+  await open();
+  await click("장보기");
+  await type("메모 본문", " ");
+  await click("정리 되돌리기");
+  expect(writes).toEqual([]);
+  expect(editorText()).toContain("빈 메모는 저장할 수 없습니다.");
+  expect(editorText()).toContain(NOT_SENT);
+
+  await type("메모 본문", "내 글");
+  expect(editorText()).not.toContain(NOT_SENT);
+});
+
+test("text typed during the save before a tidy is saved and sent too", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "하나");
+  held.write = [];
+  await click("정리");
+  expect(box("메모 본문").readOnly).toBe(false);
+  await type("메모 본문", "하나 둘");
+  await release(held.write);
+  await release(held.write);
+
+  expect(writes).toEqual([saveOf("a-1", "하나"), saveOf("a-2", "하나 둘"), tidyOf("a-3")]);
+  expect(editorText()).not.toContain(NOT_SENT);
+});
+
+test("text saved during a tidy is safe, and only the tidy says that the memo changed", async () => {
+  await open();
+  await click("장보기");
+  held.tidy = [];
+  await click("정리");
+  expect(box("메모 본문").readOnly).toBe(false);
+  await type("메모 본문", "더 쓴 글");
+  await wait(1000);
+  expect(writes).toEqual([tidyOf("a-1"), saveOf("a-1", "더 쓴 글")]);
+  await release(held.tidy);
+
+  const alerts = [...document.querySelectorAll("[role=alert]")].map((alert) => alert.textContent);
+  expect(alerts).toEqual([
+    "그사이 메모가 바뀌어 반영하지 않았습니다. 내용을 확인한 뒤 다시 시도하십시오.",
+  ]);
+  expect(editorText()).toContain("저장됨");
+  expect(stored.memos[0]).toMatchObject({ title: null, body: "더 쓴 글" });
+});
+
+test("text that is not saved yet when a tidy ends is saved to the tidied memo", async () => {
+  await open();
+  await click("장보기");
+  held.tidy = [];
+  await click("정리");
+  await type("메모 본문", "더 쓴 글");
+  await release(held.tidy);
+  await release(held.tidy);
+  expect(editorText()).not.toContain(CONFLICT);
+  expect(heading()).toBe("정리한 제목");
+
+  await wait(1000);
+  expect(writes).toEqual([tidyOf("a-1"), saveOf("a-2", "더 쓴 글")]);
+  expect(stored.memos[0]).toMatchObject({ title: "정리한 제목", body: "더 쓴 글" });
+});
+
+test("the late answer of a tidy does not bring back a version before the last save", async () => {
+  await open();
+  await click("장보기");
+  held.tidy = [];
+  await click("정리");
+  await release(held.tidy);
+  await type("메모 본문", "더 쓴 글");
+  await wait(1000);
+  expect(writes.slice(1)).toEqual([saveOf("a-1", "더 쓴 글"), saveOf("a-2", "더 쓴 글")]);
+
+  held.list = [];
+  await release(held.tidy);
+  expect(box("메모 본문").value).toBe("더 쓴 글");
+  await type("메모 본문", "더 쓴 글!");
+  await wait(1000);
+  expect(writes.slice(3)).toEqual([saveOf("a-3", "더 쓴 글!")]);
+});
+
+test("a save that a tidy made fail is done when the answer of the tidy arrives", async () => {
+  await open();
+  await click("장보기");
+  held.tidy = [];
+  await click("정리");
+  await release(held.tidy);
+  failure = "list";
+  await type("메모 본문", "더 쓴 글");
+  await wait(1000);
+  expect(writes.slice(1)).toEqual([saveOf("a-1", "더 쓴 글")]);
+  expect(editorText()).toContain("저장 안 함");
+
+  await release(held.tidy);
+  expect(writes.slice(2)).toEqual([saveOf("a-2", "더 쓴 글")]);
+  expect(editorText()).toContain("저장됨");
+});
+
+test("a save that a tidy makes fail after its answer goes on from the tidied memo", async () => {
+  await open();
+  await click("장보기");
+  held.tidy = [];
+  await click("정리");
+  await release(held.tidy);
+  failure = "list";
+  held.list = [];
+  await type("메모 본문", "더 쓴 글");
+  await wait(1000);
+  await release(held.tidy);
+  expect(writes.slice(1)).toEqual([saveOf("a-1", "더 쓴 글")]);
+  await release(held.list);
+
+  expect(writes.slice(2)).toEqual([saveOf("a-2", "더 쓴 글")]);
+  expect(editorText()).toContain("저장됨");
+});
+
+test("a tidy that ends while another memo is open changes only its own memo", async () => {
+  await open();
+  await click("장보기");
+  held.tidy = [];
+  await click("정리");
+  await click("회의");
+  await type("메모 본문", "회의 준비");
+  await release(held.tidy);
+  await release(held.tidy);
+  expect(listTitles()).toEqual(["정리한 제목", "회의"]);
+  expect(box("메모 본문").value).toBe("회의 준비");
+  expect(panel()!.textContent).not.toContain("우유 사기");
+
+  await wait(1000);
+  expect(writes).toEqual([tidyOf("a-1"), ["save_memo", { id: "b", revision: "b-1", body: "회의 준비" }]]);
+  await click("정리한 제목");
+  expect(panel()!.textContent).toContain("우유 사기");
+});
+
+test("an undo saves the open text first, and text typed during it is saved to the restored memo", async () => {
+  stored.memos[0].title = "정리한 제목";
+  tidyStates.set("a", { canUndo: true });
+  await open();
+  await click("정리한 제목");
+  await type("메모 본문", "하나");
+  held.tidy = [];
+  await click("정리 되돌리기");
+  expect(writes).toEqual([saveOf("a-1", "하나"), undoOf("a-2")]);
+  await type("메모 본문", "하나 둘");
+  await release(held.tidy);
+  await release(held.tidy);
+  await wait(1000);
+
+  expect(writes.slice(2)).toEqual([saveOf("a-3", "하나 둘")]);
+  expect(stored.memos[0]).toMatchObject({ title: null, body: "하나 둘" });
+  expect(editorText()).not.toContain(CONFLICT);
+});
+
+test.each<[string, Memo[]]>([
+  ["changed elsewhere", [memo("a", "남의 글", { revision: "a-9" })]],
+  ["disappeared", []],
+  ["has a duplicate", [memo("a", "장보기", { duplicateId: true }), memo("a", "사본", { revision: "a-5", duplicateId: true })]],
+])("a memo that %s has no tidy panel", async (_, memos) => {
+  await open();
+  await click("장보기");
+  expect(panel()).not.toBeNull();
+  await type("메모 본문", "내 글");
+  stored.memos = memos;
+  await focusWindow();
+  expect(box("메모 본문").value).toBe("내 글");
+  expect(panel()).toBeNull();
+});
+
+test("the today screen shows the todos of a tidy that ends while it is open", async () => {
+  await open();
+  await click("장보기");
+  held.tidy = [];
+  await click("정리");
+  await click("오늘 할 일");
+  const rows = () => [...document.querySelectorAll(".todo .title")].map((title) => title.textContent);
+  expect(rows()).toEqual([]);
+  await release(held.tidy);
+  await release(held.tidy);
+  expect(rows()).toEqual(["우유 사기"]);
+});
+
+test("a tidy that fails says why, and the memo stays as it is", async () => {
+  await open();
+  await click("장보기");
+  failure = "usageLimit";
+  await click("정리");
+  expect(panel()!.textContent).toContain("Claude 구독의 사용 한도에 도달했습니다.");
+  expect(editorText()).toContain("저장됨");
+  expect(heading()).toBe("장보기");
+});
+
+test("the new title shows when the list cannot be read after a tidy", async () => {
+  await open();
+  await click("장보기");
+  held.tidy = [];
+  await click("정리");
+  failure = "list";
+  await release(held.tidy);
+  await release(held.tidy);
+  expect(heading()).toBe("정리한 제목");
+  expect(listTitles()).toEqual(["정리한 제목", "회의"]);
+});
+
+test("the late answer of a tidy leaves text alone that started from a later version", async () => {
+  await open();
+  await click("장보기");
+  held.tidy = [];
+  await click("정리");
+  await release(held.tidy);
+  await type("메모 본문", "더 쓴 글");
+  await wait(1000);
+  await type("메모 본문", "더 쓴 글!");
+  await release(held.tidy);
+  await wait(1000);
+
+  expect(writes.slice(3)).toEqual([saveOf("a-3", "더 쓴 글!")]);
+  expect(editorText()).not.toContain(CONFLICT);
+});
+
+test("a tidy that failed because of another program shows what the file holds now", async () => {
+  await open();
+  await click("장보기");
+  held.tidy = [];
+  await click("정리");
+  stored.memos[0] = memo("a", "남의 글", { revision: "a-9" });
+  await release(held.tidy);
+  expect(panel()!.textContent).toContain("그사이 메모가 바뀌어 반영하지 않았습니다.");
+  expect(box("메모 본문").value).toBe("남의 글");
+});
+
+/** Lets a save fail because of a tidy, while the list cannot be read to find out why. */
+async function failSaveByTidy() {
+  await open();
+  await click("장보기");
+  held.tidy = [];
+  await click("정리");
+  await release(held.tidy);
+  failure = "list";
+  held.list = [];
+  await type("메모 본문", "더 쓴 글");
+  await wait(1000);
+  failure = undefined;
+}
+
+test("a save that a tidy made fail is done when the list can be read again", async () => {
+  await failSaveByTidy();
+  await release(held.list!);
+  expect(writes.slice(1)).toEqual([saveOf("a-1", "더 쓴 글")]);
+  await release(held.list!);
+  expect(writes.slice(2)).toEqual([saveOf("a-2", "더 쓴 글")]);
+  // The panel remembers a tidy until it ends.
+  await release(held.tidy!);
+});
+
+test("a save that a tidy made fail is done with its answer when the list shows it already", async () => {
+  await failSaveByTidy();
+  await focusWindow();
+  const [failing, listed] = held.list!.splice(0);
+  await act(async () => listed());
+  await act(async () => failing());
+  expect(writes.slice(1)).toEqual([saveOf("a-1", "더 쓴 글")]);
+  await release(held.tidy!);
+  expect(writes.slice(2)).toEqual([saveOf("a-2", "더 쓴 글")]);
 });

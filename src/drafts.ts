@@ -1,5 +1,6 @@
 // Unsaved text is kept in localStorage, so that it survives a quit, a reload and a crash of the UI.
 
+import { errorCode } from "./calendar.ts";
 import type { Memo } from "./memos.ts";
 
 /** `sentAt` is when the text was last sent to become a memo, until the answer comes. */
@@ -123,7 +124,9 @@ export function settle(kept: Kept, memos: Memo[]): Kept {
     const current = sameTextIn(memos, memo);
     if (isSaved || wasCreated(memos, text, sentAsNewAt)) drafts.delete(key);
     else if (current) {
-      drafts.set(key, { ...draft, memo: current });
+      // The new version explains a save that failed with a conflict.
+      const error = errorCode(draft.error) === "conflict" ? undefined : draft.error;
+      drafts.set(key, { ...draft, memo: current, error });
       isRebased = true;
     }
   }
