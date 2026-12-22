@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::ai::{AiError, Permission};
 use crate::memo::{Memo, MemoStore};
@@ -47,7 +47,8 @@ impl AiGate {
 
     /// A withdrawal stops the running calls, and nothing of them is applied, even if the user agrees
     /// again. It returns once they have ended, so no memo is sent after that. The exception is a call
-    /// that takes longer than `END_LIMIT` to end, which can still be sending its memo.
+    /// that takes longer than `END_LIMIT` to end, which can still be sending its memo. If the
+    /// withdrawal cannot be saved, it fails at once: the consent stays, and the calls still stop.
     pub fn set_consent(&self, consent: bool) -> Result<(), StorageError> {
         let mut calls = self.lock();
         if !consent {
@@ -82,11 +83,17 @@ impl AiGate {
 
     /// Waits while `is_ending` holds, up to the limit. The lock is free meanwhile, because the calls
     /// need it to end.
-    fn wait_for_end(&self, calls: MutexGuard<'_, Calls>, is_ending: impl Fn(&Calls) -> bool) {
-        let waited = self
-            .ended
-            .wait_timeout_while(calls, self.end_limit, |calls| is_ending(calls));
-        drop(waited);
+    fn wait_for_end(&self, mut calls: MutexGuard<'_, Calls>, is_ending: impl Fn(&Calls) -> bool) {
+        let deadline = Instant::now() + self.end_limit;
+        while is_ending(&calls) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            // Not `wait_timeout_while`, which gives up on a poisoned lock.
+            let waited = self.ended.wait_timeout(calls, left);
+            calls = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
     }
 
     /// The call for `memo`, which must be asked before anything is sent. `None` if the memo has one
@@ -214,6 +221,38 @@ mod tests {
                 receiver.recv_timeout(Duration::from_secs(10)).unwrap();
             });
         }
+    }
+
+    #[test]
+    fn a_withdrawal_waits_for_every_call_also_after_a_panic() {
+        let (_root, mut gate, memo) = gate();
+        gate.end_limit = Duration::from_secs(60);
+        let now = "2026-03-10T00:00:00Z".parse().unwrap();
+        let other = gate.memos.create("b", now).unwrap();
+        let panicking = gate.start(&memo).unwrap();
+        thread::scope(|scope| {
+            let action = move || panicking.while_allowed(|| panic!("expected by the test"));
+            assert!(scope.spawn(action).join().is_err());
+        });
+
+        let first = gate.start(&memo).unwrap();
+        let second = gate.start(&other).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        thread::scope(|scope| {
+            let gate = &gate;
+            scope.spawn(move || {
+                gate.set_consent(false).unwrap();
+                sender.send(()).unwrap();
+            });
+            while second.check().is_ok() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            drop(first);
+            let early = receiver.recv_timeout(Duration::from_millis(100));
+            assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
+            drop(second);
+            receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+        });
     }
 
     #[test]

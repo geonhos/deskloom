@@ -33,6 +33,8 @@ let onChange: () => void;
 let failure: { command: string; code: string; memo?: Memo } | undefined;
 /** When set, a tidy answers only when the test calls what is pushed here. */
 let held: (() => void)[] | undefined;
+/** The same for an exclusion and a change of the consent. */
+let heldBack: (() => void)[] | undefined;
 /** The save before an action. */
 let save: () => Promise<Memo | undefined>;
 
@@ -55,10 +57,14 @@ beforeEach(() => {
   onChange = () => {};
   failure = undefined;
   held = undefined;
+  heldBack = undefined;
   save = async () => text(id, "saved");
   mockIPC(async (command, args) => {
     if (command !== "tidy_state") calls.push([command, args]);
     if (command === "tidy_memo" && held) await new Promise<void>((resolve) => held!.push(resolve));
+    if (command !== "tidy_state" && command !== "tidy_memo" && heldBack) {
+      await new Promise<void>((resolve) => heldBack!.push(resolve));
+    }
     if (failure?.command === command) {
       throw { code: failure.code, message: "", memo: failure.memo };
     }
@@ -285,6 +291,56 @@ test.each(["excluded", "conflict"])(
     expect(shown()).not.toContain("정리하는 중");
   },
 );
+
+test.each<[string, string, string, () => Promise<unknown>]>([
+  ["an exclusion", "excluded", "이제 이 메모를 보내지 않으며", () => act(async () => checkbox().click())],
+  ["a withdrawal", "noConsent", "동의를 철회했습니다.", () => click("AI 전송 동의 철회")],
+])("a tidy that stops before the answer to %s shows no error", async (_, code, notice, takeBack) => {
+  held = [];
+  heldBack = [];
+  await open();
+  await click("정리");
+  await takeBack();
+  failure = { command: "tidy_memo", code };
+  await act(async () => held!.shift()!());
+  expect(alerts()).toEqual([]);
+
+  // Nothing else starts until the answer.
+  const before = calls.length;
+  await act(async () => checkbox().click());
+  await click("정리");
+  expect(calls).toHaveLength(before);
+  await act(async () => heldBack!.shift()!());
+  expect(shown()).toContain(notice);
+  expect(alerts()).toEqual([]);
+  expect(calls).toHaveLength(before);
+});
+
+test("a second click on the exclusion does nothing when the tidy ends during its save", async () => {
+  held = [];
+  await open();
+  await click("정리");
+  let finish!: (memo: Memo) => void;
+  const saving = new Promise<Memo>((resolve) => (finish = resolve));
+  save = () => saving;
+  await act(async () => checkbox().click());
+  await act(async () => held!.shift()!());
+  await act(async () => checkbox().click());
+  await act(async () => finish(text(id, "saved")));
+  expect(calls.slice(1)).toEqual([["set_excluded_from_ai", { id, revision: "saved", excluded: true }]]);
+  expect(checkbox().checked).toBe(true);
+});
+
+test("a tidy that fails by itself says so after an exclusion was cancelled", async () => {
+  held = [];
+  await open();
+  await click("정리");
+  save = async () => undefined;
+  await act(async () => checkbox().click());
+  failure = { command: "tidy_memo", code: "conflict" };
+  await act(async () => held!.shift()!());
+  expect(alerts()).toHaveLength(1);
+});
 
 test("an exclusion that fails, which is told, or is cancelled does not stop the tidy", async () => {
   held = [];
