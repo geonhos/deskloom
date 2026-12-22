@@ -1,10 +1,13 @@
 mod commands;
 mod tidy_commands;
+mod todo_commands;
 mod trash;
 
 use std::sync::Arc;
 
+use chrono::Local;
 use deskloom_core::memo::MemoStore;
+use deskloom_core::todo::TodoStore;
 use deskloom_eventkit::EventKitCalendar;
 use tauri::{Emitter, Manager};
 
@@ -12,10 +15,12 @@ fn main() {
     let move_to_trash: commands::MoveToTrash = trash::move_to_trash;
     commands::register(tauri::Builder::default(), Arc::new(EventKitCalendar))
         .manage(move_to_trash)
+        .manage::<todo_commands::Clock>(|| Local::now().fixed_offset())
         .setup(|app| {
             // The folder that holds the user's files.
             let root = app.path().app_data_dir()?;
             app.manage(tidy_commands::Tidier::new(&root));
+            app.manage(TodoStore::new(&root));
             app.manage(MemoStore::new(root));
             let app = app.handle().clone();
             // Off the main thread, because this opens the event store.

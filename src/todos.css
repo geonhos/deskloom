@@ -1,0 +1,74 @@
+.todos {
+  max-width: 640px;
+}
+
+.todo-form {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.todo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.todo > label {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.6;
+}
+
+.todo > label > span {
+  display: grid;
+  min-width: 0;
+}
+
+.todo input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+
+.todo input[aria-disabled="true"] {
+  opacity: 0.5;
+}
+
+.todo > button {
+  flex: none;
+}
+
+.done .title {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.overdue {
+  color: var(--status-danger);
+}
+
+.todo form {
+  flex: 1;
+  margin-bottom: 0;
+}
+
+.todo form .actions {
+  margin-top: 0;
+}
+
+/* The buttons of the editor take their own line. */
+.todo .todo-form {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.todo .todo-form .actions {
+  grid-column: 1 / -1;
+}

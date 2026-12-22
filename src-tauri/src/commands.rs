@@ -19,7 +19,7 @@ use tauri::{
     Builder, Runtime, State,
 };
 
-use crate::tidy_commands;
+use crate::{tidy_commands, todo_commands};
 
 type Provider = Arc<dyn CalendarProvider>;
 
@@ -48,7 +48,12 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             tidy_commands::tidy_memo,
             tidy_commands::undo_tidy,
             tidy_commands::set_excluded_from_ai,
-            tidy_commands::set_ai_consent
+            tidy_commands::set_ai_consent,
+            todo_commands::list_todos,
+            todo_commands::add_todo,
+            todo_commands::edit_todo,
+            todo_commands::complete_todo,
+            todo_commands::uncomplete_todo
         ])
 }
 
