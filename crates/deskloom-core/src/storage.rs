@@ -135,6 +135,23 @@ pub(crate) fn create(path: &Path, data: &[u8]) -> Result<(), StorageError> {
 /// A program outside this process can still write between the comparison and the rename.
 pub(crate) fn replace(path: &Path, expected: &[u8], data: &[u8]) -> Result<(), StorageError> {
     let _guard = lock();
+    replace_locked(path, expected, data)
+}
+
+/// Replaces a file with what `change` makes of its current bytes. Other changes in this process
+/// wait, so none of them is lost.
+pub(crate) fn update<T, E: From<StorageError>>(
+    path: &Path,
+    change: impl FnOnce(&[u8]) -> Result<(Vec<u8>, T), E>,
+) -> Result<T, E> {
+    let _guard = lock();
+    let current = read(path)?;
+    let (data, value) = change(&current)?;
+    replace_locked(path, &current, &data)?;
+    Ok(value)
+}
+
+fn replace_locked(path: &Path, expected: &[u8], data: &[u8]) -> Result<(), StorageError> {
     let folder = parent(path)?;
     reject_symlink(folder)?;
     let permissions = match fs::symlink_metadata(path) {
