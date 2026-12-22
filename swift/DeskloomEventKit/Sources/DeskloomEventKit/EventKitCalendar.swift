@@ -100,6 +100,9 @@ public final class EventKitCalendar: @unchecked Sendable {
                 #endif
                 reminder.dueDateComponents = due
             }
+            if let repeats = new.repeats {
+                reminder.addRecurrenceRule(EKRecurrenceRule(repeats))
+            }
             try save(reminder, in: store)
             return ReminderItem(reminder, local: .current)
         }
@@ -172,6 +175,20 @@ public final class EventKitCalendar: @unchecked Sendable {
         case .fullAccess: .fullAccess
         @unknown default: .denied
         }
+    }
+}
+
+extension EKRecurrenceRule {
+    /// Every day, week, month or year, without an end.
+    convenience init(_ repeats: Repeat) {
+        let frequency: EKRecurrenceFrequency =
+            switch repeats {
+            case .daily: .daily
+            case .weekly: .weekly
+            case .monthly: .monthly
+            case .yearly: .yearly
+            }
+        self.init(recurrenceWith: frequency, interval: 1, end: nil)
     }
 }
 

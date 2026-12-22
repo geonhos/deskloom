@@ -1,3 +1,4 @@
+import EventKit
 import Foundation
 import Testing
 
@@ -218,4 +219,22 @@ func aReminderGoesToTheChosenListOrTheDefaultButNeverInsteadOfAListThatIsGone(
         ReminderList(id: "2", name: "나", account: "", isDefault: true),
     ]
     #expect(ReminderList.target(among: lists, chosen: chosen)?.id == expected)
+}
+
+@Test func aRecurringReminderNeedsADueDate() throws {
+    let day = Due.date(CalendarDay("2026-03-10")!)
+    #expect(try NewReminder(title: "물", due: day, repeats: .daily).validated(local: seoul).due != nil)
+    #expect(
+        code { _ = try NewReminder(title: "물", due: nil, repeats: .daily).validated(local: seoul) }
+            == .invalidInput)
+}
+
+@Test(arguments: [
+    (.daily, .daily), (.weekly, .weekly), (.monthly, .monthly), (.yearly, .yearly),
+] as [(Repeat, EKRecurrenceFrequency)])
+func aRuleRepeatsEveryTimeWithoutAnEnd(repeats: Repeat, expected: EKRecurrenceFrequency) {
+    let rule = EKRecurrenceRule(repeats)
+    #expect(rule.frequency == expected)
+    #expect(rule.interval == 1)
+    #expect(rule.recurrenceEnd == nil)
 }

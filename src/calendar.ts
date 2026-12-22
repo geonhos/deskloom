@@ -66,9 +66,18 @@ export type ReminderList = { id: string; name: string; account: string; isDefaul
 
 export const listReminderLists = () => invoke<ReminderList[]>("list_reminder_lists");
 
-/** Without `listId`, the reminder goes to the default list. */
-export const addReminder = (title: string, due: Due | null, listId: string | null) =>
-  invoke<Reminder>("add_reminder", { title, due, listId });
+export type Repeat = "daily" | "weekly" | "monthly" | "yearly";
+
+export type NewReminder = {
+  title: string;
+  due: Due | null;
+  /** Without one, the reminder goes to the default list. */
+  listId: string | null;
+  /** Only with a due date. */
+  repeats: Repeat | null;
+};
+
+export const addReminder = (reminder: NewReminder) => invoke<Reminder>("add_reminder", reminder);
 
 export const listTodayReminders = () => invoke<TodayReminders>("list_today_reminders");
 

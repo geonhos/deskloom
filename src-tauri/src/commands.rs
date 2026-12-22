@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use chrono::{DateTime, Utc};
 use deskloom_core::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, Due, ErrorCode, Event,
-    EventRange, NewReminder, Reminder, ReminderList,
+    EventRange, NewReminder, Reminder, ReminderList, Repeat,
 };
 use deskloom_core::memo::{Memo, MemoStore, TrashedMemo};
 use deskloom_core::reminders::TodayReminders;
@@ -112,8 +112,11 @@ async fn add_reminder(
     title: Arg<String>,
     due: Arg<Option<Due>>,
     list_id: Arg<Option<String>>,
+    repeats: Arg<Option<Repeat>>,
 ) -> Result<Reminder, CalendarError> {
-    let reminder = NewReminder::new(&title.0?, due.0?)?.in_list(list_id.0?);
+    let reminder = NewReminder::new(&title.0?, due.0?)?
+        .in_list(list_id.0?)
+        .repeating(repeats.0?)?;
     blocking(&provider, move |provider| provider.add_reminder(&reminder)).await
 }
 
@@ -561,6 +564,19 @@ mod tests {
     }
 
     #[test]
+    fn a_reminder_can_be_added_as_a_recurring_one() {
+        let window = window(vec![]);
+        let access = json!({ "kind": "reminders" });
+        invoke(&window, "request_calendar_access", access).unwrap();
+        let due = json!({ "kind": "date", "date": "2026-03-10" });
+        let args = json!({ "title": "물", "due": due, "repeats": "daily" });
+
+        let added = invoke(&window, "add_reminder", args).unwrap();
+
+        assert_eq!(added["isRecurring"], true);
+    }
+
+    #[test]
     fn unreadable_arguments_are_answered_with_a_typed_error() {
         let window = window(vec![]);
         let cases = [
@@ -572,6 +588,14 @@ mod tests {
             ),
             ("list_events", json!({ "start": "2026-03-13T00:00:00Z" })),
             ("add_reminder", json!({ "title": 1, "due": null })),
+            (
+                "add_reminder",
+                json!({ "title": "물", "due": null, "repeats": "daily" }),
+            ),
+            (
+                "add_reminder",
+                json!({ "title": "물", "due": { "kind": "date", "date": "2026-03-10" }, "repeats": "often" }),
+            ),
             (
                 "add_reminder",
                 json!({ "title": "우유", "due": { "kind": "date", "date": "2026-02-30" } }),

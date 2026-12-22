@@ -44,6 +44,11 @@ private func at(_ text: String) -> Date {
     #expect(plain.listId == nil)
     let listed: NewReminder = try JSON.decode(#"{"title":"우유","due":null,"listId":"a"}"#)
     #expect(listed.listId == "a")
+    #expect(listed.repeats == nil)
+    for repeats in Repeat.allCases {
+        let new: NewReminder = try JSON.decode(#"{"title":"물","due":null,"repeats":"\#(repeats)"}"#)
+        #expect(new.repeats == repeats)
+    }
     let dated: NewReminder = try JSON.decode(#"{"title":"우유","due":{"kind":"date","date":"2026-03-10"}}"#)
     #expect(dated.due == .date(CalendarDay("2026-03-10")!))
     let timed: NewReminder = try JSON.decode(

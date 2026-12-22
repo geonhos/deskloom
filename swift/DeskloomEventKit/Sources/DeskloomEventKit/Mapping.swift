@@ -79,6 +79,9 @@ extension NewReminder {
         guard !title.isEmpty else {
             throw CalendarError(.invalidInput, "the title must not be empty")
         }
+        guard repeats == nil || due != nil else {
+            throw CalendarError(.invalidInput, "a recurring reminder needs a due date")
+        }
         return (title, try due?.components(local: local))
     }
 }

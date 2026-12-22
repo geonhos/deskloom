@@ -116,7 +116,7 @@ impl CalendarProvider for FakeCalendar {
             title: new.title().to_owned(),
             list_name: list.name,
             due: new.due().cloned(),
-            is_recurring: false,
+            is_recurring: new.repeats().is_some(),
         };
         reminders.push((reminder.clone(), false));
         Ok(reminder)

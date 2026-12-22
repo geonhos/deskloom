@@ -75,7 +75,7 @@ test("a time can be chosen first, and then the day is today", async () => {
   await submit();
 
   const due = { kind: "dateTime", at: "2026-03-10T09:35:00.000Z", timeZone: "Asia/Seoul" };
-  expect(added).toEqual([{ title: "우유", due, listId: "b" }]);
+  expect(added).toEqual([{ title: "우유", due, listId: "b", repeats: null }]);
 });
 
 test("choosing a time keeps the chosen day, and another hour keeps the minutes", async () => {
@@ -106,6 +106,31 @@ test("with a time but no day nothing is added, and without a time the whole day 
   expect(added).toMatchObject([{ due: { kind: "date", date: "2026-03-10" } }]);
 });
 
+test("a repeat starts today unless a day is chosen, and is off again for the next reminder", async () => {
+  await open();
+  await fill("새 미리 알림", "물");
+  await fill("반복", "daily");
+  await submit();
+  expect(added).toMatchObject([{ due: { kind: "date", date: "2026-03-10" }, repeats: "daily" }]);
+  expect(field("반복").value).toBe("");
+
+  await fill("새 미리 알림", "관리비");
+  await fill("마감 날짜", "2026-03-25");
+  await fill("반복", "monthly");
+  await submit();
+  expect(added[1]).toMatchObject({ due: { date: "2026-03-25" }, repeats: "monthly" });
+});
+
+test("with a repeat but no day nothing is added", async () => {
+  await open();
+  await fill("새 미리 알림", "물");
+  await fill("반복", "weekly");
+  await fill("마감 날짜", "");
+  await submit();
+
+  expect(added).toEqual([]);
+});
+
 test("the default list is chosen first, and the reminder goes to the list that is chosen", async () => {
   await open();
   expect(field("목록").value).toBe("b");
@@ -113,7 +138,7 @@ test("the default list is chosen first, and the reminder goes to the list that i
   await fill("새 미리 알림", "우유");
   await submit();
 
-  expect(added).toEqual([{ title: "우유", due: null, listId: "a" }]);
+  expect(added).toEqual([{ title: "우유", due: null, listId: "a", repeats: null }]);
   expect(field("새 미리 알림").value).toBe("");
   expect(field("목록").value).toBe("a");
 });
@@ -154,7 +179,7 @@ test("without any list, none is offered, and adding asks for no particular one",
   await fill("새 미리 알림", "우유");
   await submit();
 
-  expect(added).toEqual([{ title: "우유", due: null, listId: null }]);
+  expect(added).toEqual([{ title: "우유", due: null, listId: null, repeats: null }]);
 });
 
 test("when the lists cannot be read, nothing is added until they can be", async () => {

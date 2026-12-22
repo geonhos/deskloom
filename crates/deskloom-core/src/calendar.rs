@@ -215,6 +215,16 @@ pub struct NewReminder {
     title: String,
     due: Option<Due>,
     list_id: Option<String>,
+    repeats: Option<Repeat>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Repeat {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
 }
 
 impl NewReminder {
@@ -256,7 +266,23 @@ impl NewReminder {
             title: title.to_owned(),
             due,
             list_id: None,
+            repeats: None,
         })
+    }
+
+    /// Fails without a due date, because the repeats are counted from it.
+    pub fn repeating(self, repeats: Option<Repeat>) -> Result<Self, CalendarError> {
+        if repeats.is_some() && self.due.is_none() {
+            return Err(CalendarError::new(
+                ErrorCode::InvalidInput,
+                "a recurring reminder needs a due date",
+            ));
+        }
+        Ok(Self { repeats, ..self })
+    }
+
+    pub fn repeats(&self) -> Option<Repeat> {
+        self.repeats
     }
 
     /// Without a chosen list, it goes to the default one.
