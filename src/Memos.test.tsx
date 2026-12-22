@@ -15,6 +15,8 @@ let trashed: Map<string, Memo>;
 let writes: [string, unknown][];
 /** When set, every write fails with this code. */
 let failure: string | undefined;
+/** Changes the files before each write, as another program would. */
+let beforeWrite: (() => void) | undefined;
 /** When set, writes and lists answer only when the test runs what is pushed here. */
 let held: { write?: (() => void)[]; list?: (() => void)[] };
 
@@ -35,7 +37,10 @@ beforeEach(() => {
   writes = [];
   failure = undefined;
   held = {};
+  beforeWrite = undefined;
   localStorage.clear();
+  // Only these, because React's `act` needs the others.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   mockIPC(
     (command, args) => {
       if (command === "calendar_access") return { events: "denied", reminders: "denied" };
@@ -58,6 +63,7 @@ beforeEach(() => {
         return { memos: memos.reverse(), unreadable: 0 };
       }
       writes.push([command, args]);
+      beforeWrite?.();
       if (failure) return Promise.reject({ code: failure, message: "" });
       if (command === "delete_memo") {
         const { revision } = args as { revision: string };
@@ -74,8 +80,13 @@ beforeEach(() => {
         stored.memos = [...stored.memos, taken];
         return answer(taken.revision, held.write);
       }
-      const { id = "new", body } = args as { id?: string; body: string };
-      const written = memo(id, body, { revision: `${id}-2`, updatedAt: new Date().toISOString() });
+      const { id = "new", revision = "new-1", body } = args as Partial<Memo> & { body: string };
+      const sameId = stored.memos.filter((other) => other.id === id);
+      if (command === "save_memo" && (sameId.length !== 1 || sameId[0].revision !== revision)) {
+        return Promise.reject({ code: sameId.length > 1 ? "duplicateId" : "conflict", message: "" });
+      }
+      const next = revision.replace(/\d+$/, (number) => String(Number(number) + 1));
+      const written = memo(id, body, { revision: next, updatedAt: new Date().toISOString() });
       stored.memos = [written, ...stored.memos.filter((other) => other.id !== id)];
       return answer(written, held.write);
     },
@@ -88,6 +99,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   document.body.replaceChildren();
   clearMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -119,6 +131,12 @@ const type = (label: string, text: string) =>
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(label), text);
     box(label).dispatchEvent(new Event("input", { bubbles: true }));
   });
+
+const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+/** An event that bubbles, as React expects of `focusout` and the composition events. */
+const send = (label: string, event: string) =>
+  act(async () => void box(label).dispatchEvent(new Event(event, { bubbles: true })));
 
 const press = (label: string, more: KeyboardEventInit = {}) =>
   act(async () => {
@@ -165,6 +183,7 @@ test("unsaved text survives switching memos and views, and a refetch", async () 
   await click("장보기");
   await type("메모 본문", "장보기\n우유, 달걀");
 
+  failure = "io";
   await click("회의");
   expect(box("메모 본문").value).toBe("회의");
   await click("일정");
@@ -214,12 +233,11 @@ async function reachConflict() {
   await open();
   await click("장보기");
   await type("메모 본문", "내 글");
-  failure = "conflict";
+  stored.memos[0] = memo("a", "남의 글", { revision: "a-7" });
   await press("메모 본문");
   expect(writes).toEqual([["save_memo", { id: "a", revision: "a-1", body: "내 글" }]]);
   expect(document.body.textContent).toContain("이 메모가 다른 곳에서 바뀌었습니다.");
   expect(box("메모 본문").value).toBe("내 글");
-  failure = undefined;
 }
 
 test("after a conflict the text can be saved as a new memo", async () => {
@@ -301,7 +319,7 @@ test("quick write is read-only and writes once while a save is pending", async (
   expect(box("새 메모").value).toBe("");
 });
 
-test("the editor is read-only and writes once while a save is pending", async () => {
+test("the editor stays editable and writes once while a save is pending", async () => {
   await open();
   await click("장보기");
   await type("메모 본문", "내 글");
@@ -309,10 +327,10 @@ test("the editor is read-only and writes once while a save is pending", async ()
   await press("메모 본문");
   await press("메모 본문");
 
-  expect(box("메모 본문").readOnly).toBe(true);
+  expect(box("메모 본문").readOnly).toBe(false);
   expect(writes).toHaveLength(1);
   await release(held.write);
-  expect(box("메모 본문").readOnly).toBe(false);
+  expect(writes).toHaveLength(1);
 });
 
 test("a failed editor save shows why and keeps the text", async () => {
@@ -400,7 +418,7 @@ test("saved and discarded text does not come back", async () => {
   expect(document.body.textContent).not.toContain("저장 안 함");
 });
 
-test("a save that was pending at quit and did not happen is restored as not busy", async () => {
+test("a save that was pending at quit and did not happen is restored as not busy, or done", async () => {
   await open();
   await type("새 메모", "빠른 글");
   await click("장보기");
@@ -410,15 +428,13 @@ test("a save that was pending at quit and did not happen is restored as not busy
   await press("새 메모");
   await press("메모 본문");
   stored = before;
+  writes = [];
   await restart();
 
-  await click("장보기");
+  expect(writes).toEqual([["save_memo", { id: "a", revision: "a-1", body: "내 글" }]]);
   expect(box("새 메모").readOnly).toBe(false);
-  expect(box("메모 본문").readOnly).toBe(false);
-  writes = [];
   await press("새 메모");
-  await press("메모 본문");
-  expect(writes).toHaveLength(2);
+  expect(writes.at(-1)).toEqual(["create_memo", { body: "빠른 글" }]);
 });
 
 test("a save that was pending at quit and did happen leaves no draft and no conflict", async () => {
@@ -482,7 +498,7 @@ test("the good drafts in partly broken data are restored", async () => {
   const data = { version: 1, quick: { text: 1 }, drafts: [draftOf("내 글"), null] };
   localStorage.setItem("deskloom.drafts", JSON.stringify(data));
   await open();
-  await click("장보기");
+  await click("내 글");
 
   expect(box("메모 본문").value).toBe("내 글");
 });
@@ -519,7 +535,7 @@ test("a refetch during a pending quick write leaves its text read-only until the
   expect(box("새 메모").value).toBe("");
 });
 
-test("a refetch during a pending editor save leaves it read-only until the answer", async () => {
+test("a refetch that shows a pending editor save before its answer is not a conflict", async () => {
   await open();
   await click("장보기");
   await type("메모 본문", "내 글");
@@ -528,9 +544,10 @@ test("a refetch during a pending editor save leaves it read-only until the answe
   await focusWindow();
 
   expect(box("메모 본문").value).toBe("내 글");
-  expect(box("메모 본문").readOnly).toBe(true);
+  expect(document.body.textContent).not.toContain("다른 곳에서 바뀌었습니다.");
   await release(held.write);
-  expect(box("메모 본문").readOnly).toBe(false);
+  expect(box("메모 본문").value).toBe("내 글");
+  expect(document.body.textContent).not.toContain("다른 곳에서 바뀌었습니다.");
 });
 
 test("a draft stays when one of several files with its id holds the same text", async () => {
@@ -571,8 +588,9 @@ test("a draft edited after an unanswered save as new stays when that text appear
   held.write = [];
   await click("새 메모로 저장");
   stored = before;
+  stored.memos[0] = memo("a", "남의 글", { revision: "a-9" });
   await restart();
-  await click("장보기");
+  await click("남의 글");
   await type("메모 본문", "다시 고친 글");
   await appear("다시 고친 글");
 
@@ -612,26 +630,30 @@ test("a deleted memo leaves the list and comes back with undo", async () => {
   expect(findButton("되돌리기")).toBeUndefined();
 });
 
-test("a memo with unsaved text is deleted only after the text is discarded or saved", async () => {
+test("a memo whose text cannot be saved is deleted only after the text is discarded", async () => {
   await open();
   await click("장보기");
   await type("메모 본문", "고치던 글");
+  failure = "io";
   await click("삭제");
-  expect(writes).toEqual([]);
+  expect(writes).toEqual([["save_memo", { id: "a", revision: "a-1", body: "고치던 글" }]]);
   expect(document.body.textContent).toContain("저장하지 않은 글이 있어 삭제하지 않았습니다.");
   expect(box("메모 본문").value).toBe("고치던 글");
 
   await click("내 글 버리기");
   expect(document.body.textContent).not.toContain("저장하지 않은 글이 있어");
+  failure = undefined;
   await click("삭제");
-  expect(writes).toEqual([["delete_memo", { id: "a", revision: "a-1" }]]);
+  expect(writes.slice(1)).toEqual([["delete_memo", { id: "a", revision: "a-1" }]]);
 });
 
 test("after saving, a memo that had unsaved text can be deleted", async () => {
   await open();
   await click("장보기");
   await type("메모 본문", "고친 글");
+  failure = "io";
   await click("삭제");
+  failure = undefined;
   held.write = [];
   await press("메모 본문");
   expect(document.body.textContent).not.toContain("저장하지 않은 글이 있어");
@@ -646,6 +668,7 @@ test("loading the changed version takes away the unsaved text notice", async () 
   await open();
   await click("장보기");
   await type("메모 본문", "고치던 글");
+  failure = "io";
   await click("삭제");
   stored.memos[0] = memo("a", "바뀐 글", { revision: "a-9" });
   await focusWindow();
@@ -853,4 +876,607 @@ test("the open memo and its unsaved text stay while the trash is open", async ()
   expect(box("메모 본문")).toBe(editor);
   expect(editor.value).toBe("고치던 글");
   expect(editor.closest("[hidden]")).toBeNull();
+});
+
+const editorText = () => document.querySelector(".editor")!.textContent;
+const saveOf = (revision: string, body: string) => ["save_memo", { id: "a", revision, body }];
+
+test("an open memo is saved one second after the last change", async () => {
+  await open();
+  await click("장보기");
+  expect(editorText()).toContain("저장됨");
+  await type("메모 본문", "한");
+  await wait(999);
+  await type("메모 본문", "한 번");
+  await wait(999);
+  expect(writes).toEqual([]);
+  expect(editorText()).toContain("저장하는 중");
+  expect(document.body.textContent).not.toContain("저장 안 함");
+
+  await wait(1);
+  expect(writes).toEqual([saveOf("a-1", "한 번")]);
+  expect(editorText()).toContain("저장됨");
+  expect(document.querySelector(".editor :is([role], [aria-live])")).toBeNull();
+});
+
+test.each<[string, () => Promise<unknown>]>([
+  ["the user leaves the text box", () => send("메모 본문", "focusout")],
+  ["another memo opens", () => click("회의")],
+  ["the editor closes", () => click("닫기")],
+  ["the trash opens", () => click("휴지통")],
+  [
+    "a shortcut switches the view",
+    () => act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "2", metaKey: true }))),
+  ],
+  ["the window loses focus", () => act(async () => void window.dispatchEvent(new Event("blur")))],
+])("unsaved text is saved at once when %s", async (_, leave) => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  await leave();
+  expect(writes).toEqual([saveOf("a-1", "내 글")]);
+
+  await wait(5000);
+  expect(writes).toHaveLength(1);
+});
+
+test("typing goes on during a save, and the new text is saved next from the new version", async () => {
+  await open();
+  await click("장보기");
+  const textBox = box("메모 본문");
+  await type("메모 본문", "한");
+  held.write = [];
+  await wait(1000);
+  await type("메모 본문", "한 번 더");
+  textBox.setSelectionRange(1, 1);
+  await wait(1000);
+  expect(writes).toEqual([saveOf("a-1", "한")]);
+  expect(textBox.readOnly).toBe(false);
+
+  await release(held.write);
+  expect(writes).toEqual([saveOf("a-1", "한"), saveOf("a-2", "한 번 더")]);
+  expect(box("메모 본문")).toBe(textBox);
+  expect(document.activeElement).toBe(textBox);
+  expect([textBox.value, textBox.selectionStart]).toEqual(["한 번 더", 1]);
+
+  await release(held.write);
+  expect(textBox.value).toBe("한 번 더");
+  expect(editorText()).toContain("저장됨");
+});
+
+test("text typed during a save survives a quit before the answer", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "한");
+  held.write = [];
+  await wait(1000);
+  await type("메모 본문", "한 번 더");
+  await restart();
+  await click("한");
+
+  expect(box("메모 본문").value).toBe("한 번 더");
+});
+
+test("a pause in an open composition saves the text, and never writes to the text box", async () => {
+  await open();
+  await click("장보기");
+  const textBox = box("메모 본문");
+  await send("메모 본문", "compositionstart");
+  await type("메모 본문", "안녀");
+  const { get, set } = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!;
+  const write = vi.fn();
+  Object.defineProperty(textBox, "value", {
+    configurable: true,
+    get,
+    set(text: string) {
+      write(text);
+      set!.call(this, text);
+    },
+  });
+  const left = vi.fn();
+  textBox.addEventListener("blur", left);
+  held.write = [];
+  await wait(1000);
+  expect(writes).toEqual([saveOf("a-1", "안녀")]);
+  expect(textBox.readOnly).toBe(false);
+  await release(held.write);
+  expect(editorText()).toContain("저장됨");
+
+  await type("메모 본문", "안녕");
+  await wait(1000);
+  await type("메모 본문", "안녕하");
+  await release(held.write);
+  await wait(1000);
+  await release(held.write);
+  await send("메모 본문", "compositionend");
+  expect(writes).toEqual([saveOf("a-1", "안녀"), saveOf("a-2", "안녕"), saveOf("a-3", "안녕하")]);
+  expect(textBox.value).toBe("안녕하");
+  expect(write).not.toHaveBeenCalled();
+  expect(left).not.toHaveBeenCalled();
+  expect(box("메모 본문")).toBe(textBox);
+});
+
+test("a delete in an open composition moves the text on screen to the trash", async () => {
+  await open();
+  await click("장보기");
+  await send("메모 본문", "compositionstart");
+  await type("메모 본문", "안녕");
+  await click("삭제");
+
+  expect(writes).toEqual([saveOf("a-1", "안녕"), ["delete_memo", { id: "a", revision: "a-2" }]]);
+  expect(trashed.get("trashed-a-2")!.body).toBe("안녕");
+});
+
+test("a failed save is tried again only on a change, on leaving or with the button", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  failure = "io";
+  await wait(1000);
+  expect(editorText()).toContain("파일을 읽거나 쓰지 못했습니다.");
+  expect(editorText()).toContain("저장 안 함");
+  await wait(60_000);
+  expect(writes).toHaveLength(1);
+
+  await type("메모 본문", "내 글!");
+  await wait(1000);
+  expect(writes).toHaveLength(2);
+  await send("메모 본문", "focusout");
+  expect(writes).toHaveLength(3);
+  expect(box("메모 본문").value).toBe("내 글!");
+
+  failure = undefined;
+  await click("다시 시도");
+  expect(writes.slice(3)).toEqual([saveOf("a-1", "내 글!")]);
+  expect(editorText()).toContain("저장됨");
+  expect(editorText()).not.toContain("파일을 읽거나 쓰지 못했습니다.");
+});
+
+test("a conflict stops the automatic saves and keeps the text", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  stored.memos[0] = memo("a", "남의 글", { revision: "a-7" });
+  await wait(1000);
+  expect(editorText()).toContain("이 메모가 다른 곳에서 바뀌었습니다.");
+
+  await type("메모 본문", "내 글!");
+  await wait(1000);
+  await send("메모 본문", "focusout");
+  expect(writes).toEqual([saveOf("a-1", "내 글")]);
+  expect(box("메모 본문").value).toBe("내 글!");
+  expect(findButton("새 메모로 저장")).toBeDefined();
+});
+
+test.each<[string, string, Memo[]]>([
+  ["is blank", " \n", [memo("a", "장보기")]],
+  ["belongs to a memo that changed", "내 글", [memo("a", "남의 글", { revision: "a-9" })]],
+  ["belongs to a memo that disappeared", "내 글", []],
+  [
+    "belongs to several files",
+    "내 글",
+    [memo("a", "장보기", { duplicateId: true }), memo("a", "사본", { revision: "a-2", duplicateId: true })],
+  ],
+])("text that %s is not saved by itself, also not after a restart", async (_, text, memos) => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", text);
+  stored.memos = memos;
+  await focusWindow();
+  await wait(1000);
+  await send("메모 본문", "focusout");
+  expect(editorText()).toContain("저장 안 함");
+  expect(box("메모 본문").value).toBe(text);
+
+  await restart();
+  await wait(1000);
+  expect(writes).toEqual([]);
+  expect(document.body.textContent).toContain("저장 안 함");
+});
+
+test("when stored text cannot be read, a memo is saved only with the button", async () => {
+  const getItem = () => {
+    throw new DOMException("denied", "SecurityError");
+  };
+  vi.stubGlobal("localStorage", { clear: () => {}, getItem });
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  await wait(1000);
+  await send("메모 본문", "focusout");
+  expect(writes).toEqual([]);
+  expect(editorText()).toContain("지금은 자동으로 저장하지 않습니다.");
+
+  const save = () =>
+    act(async () => document.querySelector<HTMLButtonElement>(".editor .primary")!.click());
+  const [before] = stored.memos;
+  stored.memos[0] = memo("a", "남의 글", { revision: "a-7" });
+  await save();
+  expect(writes).toEqual([saveOf("a-1", "내 글")]);
+
+  // The file can take the text again, and still nothing is saved by itself.
+  stored.memos[0] = before;
+  await focusWindow();
+  expect(writes).toHaveLength(1);
+  await save();
+  expect(writes.slice(1)).toEqual([saveOf("a-1", "내 글")]);
+  expect(editorText()).toContain("저장됨");
+});
+
+test("stored text is saved after a restart when its memo did not change", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  await restart();
+
+  expect(writes).toEqual([saveOf("a-1", "내 글")]);
+  expect(document.body.textContent).not.toContain("저장 안 함");
+  await click("내 글");
+  expect(editorText()).toContain("저장됨");
+});
+
+test("a memo with unsaved text is saved and then deleted, so the trash holds the newest text", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "마지막 글");
+  await click("삭제");
+
+  expect(writes).toEqual([saveOf("a-1", "마지막 글"), ["delete_memo", { id: "a", revision: "a-2" }]]);
+  expect(trashed.get("trashed-a-2")!.body).toBe("마지막 글");
+  expect(document.body.textContent).toContain("‘마지막 글’ 메모를 휴지통으로 옮겼습니다.");
+});
+
+test("a delete during a save waits for it and takes the saved version", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "마지막 글");
+  held.write = [];
+  await send("메모 본문", "focusout");
+  await click("삭제");
+  expect(writes).toEqual([saveOf("a-1", "마지막 글")]);
+  expect(box("메모 본문").readOnly).toBe(true);
+
+  await release(held.write);
+  expect(writes.slice(1)).toEqual([["delete_memo", { id: "a", revision: "a-2" }]]);
+});
+
+test("a memo whose text was cleared is not deleted before the user decides", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "");
+  await click("삭제");
+
+  expect(writes).toEqual([]);
+  expect(editorText()).toContain("저장하지 않은 글이 있어 삭제하지 않았습니다.");
+  expect(findButton("내 글 버리기")).toBeDefined();
+});
+
+test("the open memo keeps its place in the list until the user leaves it", async () => {
+  stored.memos = [
+    memo("c", "셋째", { updatedAt: "2026-03-12T00:00:00Z" }),
+    memo("a", "둘째", { updatedAt: "2026-03-11T00:00:00Z" }),
+    memo("b", "첫째", { updatedAt: "2026-03-10T00:00:00Z" }),
+  ];
+  const titles = () => [...document.querySelectorAll(".memo-list .title")].map((title) => title.textContent);
+  await open();
+  await click("둘째");
+  await type("메모 본문", "고친 글");
+  await wait(1000);
+  expect(writes).toHaveLength(1);
+  expect(titles()).toEqual(["셋째", "고친 글", "첫째"]);
+  expect(box("메모 본문").value).toBe("고친 글");
+
+  await click("첫째");
+  expect(titles()).toEqual(["고친 글", "셋째", "첫째"]);
+});
+
+const original = () => memo("a", "장보기\n우유");
+
+test.each<[string, Memo[]]>([
+  ["disappeared", []],
+  ["had a duplicate", [memo("a", "장보기\n우유", { duplicateId: true }), memo("a", "사본", { revision: "a-5", duplicateId: true })]],
+])("text whose file %s is saved when the file is as before again", async (_, memos) => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  stored.memos = memos;
+  await focusWindow();
+  await wait(1000);
+  expect(writes).toEqual([]);
+
+  stored.memos = [original()];
+  await focusWindow();
+  expect(writes).toEqual([saveOf("a-1", "내 글")]);
+  expect(editorText()).toContain("저장됨");
+});
+
+test.each<[string, Memo[]]>([
+  ["disappeared", []],
+  ["got a duplicate", [memo("a", "장보기\n우유", { duplicateId: true }), memo("a", "사본", { revision: "a-5", duplicateId: true })]],
+])("a save that finds out that the file %s is done when the file is as before again", async (_, memos) => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  stored.memos = memos;
+  await wait(1000);
+  expect(writes).toHaveLength(1);
+  expect(editorText()).toContain("저장 안 함");
+
+  stored.memos = [original()];
+  await focusWindow();
+  expect(writes.slice(1)).toEqual([saveOf("a-1", "내 글")]);
+  expect(editorText()).toContain("저장됨");
+});
+
+test("a new list does not save text before its pause, or text whose save failed", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  await focusWindow();
+  expect(writes).toEqual([]);
+
+  failure = "io";
+  await wait(1000);
+  await focusWindow();
+  await focusWindow();
+  expect(writes).toHaveLength(1);
+});
+
+/** Presses a button as WebKit does: the text box loses focus, unless the button prevents it. */
+const pressMouse = (text: string) =>
+  act(async () => {
+    const button = findButton(text)!;
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    if (button.dispatchEvent(down)) (document.activeElement as HTMLElement).blur();
+  });
+
+test.each<[string, () => Promise<unknown>]>([
+  ["the mouse", () => pressMouse("내 글 버리기")],
+  ["the keyboard", () => act(async () => findButton("내 글 버리기")!.focus())],
+])("discarding with %s does not save the text first", async (_, reach) => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "버릴 글");
+  failure = "io";
+  await click("삭제");
+  failure = undefined;
+  box("메모 본문").focus();
+  writes = [];
+  // The pause after the last change ends while the user decides.
+  await wait(1000);
+  await reach();
+  await click("내 글 버리기");
+
+  expect(writes).toEqual([]);
+  expect(box("메모 본문").value).toBe("장보기\n우유");
+});
+
+test("loading the changed version leaves the text box without a save", async () => {
+  await reachConflict();
+  box("메모 본문").focus();
+  await pressMouse("내 글 버리고 바뀐 내용 불러오기");
+  expect(document.activeElement).toBe(box("메모 본문"));
+});
+
+test("the text box stays when the list cannot be read after a save", async () => {
+  await open();
+  await click("장보기");
+  const textBox = box("메모 본문");
+  await type("메모 본문", "내 글");
+  held.write = [];
+  await wait(1000);
+  failure = "list";
+  await release(held.write);
+
+  expect(document.body.textContent).toContain("파일을 읽거나 쓰지 못했습니다.");
+  expect(editorText()).toContain("저장됨");
+  expect(box("메모 본문")).toBe(textBox);
+  expect(document.activeElement).toBe(textBox);
+});
+
+test("a new version with the same text is no conflict, and the text is saved to it", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  stored.memos[0] = { ...original(), title: "정리한 제목", revision: "a-7" };
+  await focusWindow();
+  expect(editorText()).not.toContain("다른 곳에서 바뀌었습니다.");
+
+  await wait(1000);
+  expect(writes).toEqual([saveOf("a-7", "내 글")]);
+});
+
+test("a save that meets a new version with the same text is tried once more", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  stored.memos[0] = { ...original(), title: "정리한 제목", revision: "a-7" };
+  await wait(1000);
+
+  expect(writes).toEqual([saveOf("a-1", "내 글"), saveOf("a-7", "내 글")]);
+  expect(editorText()).toContain("저장됨");
+});
+
+test("a save that conflicts again on the new version waits for the user", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  let number = 1;
+  beforeWrite = () => {
+    number += 10;
+    stored.memos[0] = { ...original(), title: "정리한 제목", revision: `a-${number}` };
+  };
+  await wait(5000);
+  await focusWindow();
+
+  expect(writes).toEqual([saveOf("a-1", "내 글"), saveOf("a-11", "내 글")]);
+  expect(editorText()).toContain("처리하는 동안 파일이 바뀌어 중단했습니다.");
+
+  beforeWrite = undefined;
+  await click("다시 시도");
+  expect(writes.slice(2)).toEqual([saveOf("a-21", "내 글")]);
+  expect(editorText()).toContain("저장됨");
+});
+
+test("a file that was away only during the save can be saved to again", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  const [away] = stored.memos.splice(0, 1);
+  held.list = [];
+  // The file comes back before the list is read.
+  beforeWrite = () => queueMicrotask(() => stored.memos.unshift(away));
+  await wait(1000);
+  beforeWrite = undefined;
+  const queue = held.list;
+  held.list = undefined;
+  while (queue.length) await release(queue);
+  expect(editorText()).toContain("저장 안 함");
+
+  await type("메모 본문", "내 글!");
+  await wait(1000);
+  expect(writes.slice(1)).toEqual([saveOf("a-1", "내 글!")]);
+  expect(editorText()).toContain("저장됨");
+});
+
+test("a conflict on one memo leaves newer text of another memo alone", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  stored.memos[0] = memo("a", "남의 글", { revision: "a-7" });
+  held.list = [];
+  // Leaving the memo saves it, and the list that explains the conflict is slow.
+  await click("회의");
+  const [answer] = held.list.splice(0);
+  held.list = undefined;
+  await type("메모 본문", "회의 새 글");
+  await wait(1000);
+  expect(writes).toHaveLength(2);
+  held.list = [];
+  await act(async () => answer());
+  expect(box("메모 본문").value).toBe("회의 새 글");
+
+  await type("메모 본문", "회의 새 글!");
+  await wait(1000);
+  expect(writes.slice(2)).toEqual([
+    ["save_memo", { id: "b", revision: "b-2", body: "회의 새 글!" }],
+  ]);
+  expect(editorText()).not.toContain("다른 곳에서 바뀌었습니다.");
+});
+
+test("a delete whose save meets a new version with the same text goes on", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  stored.memos[0] = { ...original(), title: "정리한 제목", revision: "a-7" };
+  await click("삭제");
+
+  expect(writes.slice(1)).toEqual([
+    saveOf("a-7", "내 글"),
+    ["delete_memo", { id: "a", revision: "a-8" }],
+  ]);
+});
+
+test("restored text does not claim to be saving while the list cannot be read", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  failure = "list";
+  await restart();
+  await click("장보기");
+
+  expect(box("메모 본문").value).toBe("내 글");
+  expect(editorText()).toContain("저장 안 함");
+  expect(editorText()).not.toContain("저장하는 중");
+});
+
+test("a save that meets a new version with other text is a conflict", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  stored.memos[0] = memo("a", "남의 글", { revision: "a-7" });
+  await wait(5000);
+
+  expect(writes).toEqual([saveOf("a-1", "내 글")]);
+  expect(editorText()).toContain("이 메모가 다른 곳에서 바뀌었습니다.");
+});
+
+test("typing the original text back during a save puts it back into the file", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  held.write = [];
+  await wait(1000);
+  await type("메모 본문", "장보기\n우유");
+  await release(held.write);
+  await wait(1000);
+  await release(held.write);
+
+  expect(writes).toEqual([saveOf("a-1", "내 글"), saveOf("a-2", "장보기\n우유")]);
+  expect(stored.memos[0].body).toBe("장보기\n우유");
+  expect(box("메모 본문").value).toBe("장보기\n우유");
+});
+
+test("a memo is not deleted when newer text arrives during its last save", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "안녀");
+  held.write = [];
+  await click("삭제");
+  // An input method can still commit text to the box.
+  await type("메모 본문", "안녕");
+  await release(held.write);
+
+  expect(writes).toEqual([saveOf("a-1", "안녀")]);
+  expect(box("메모 본문").value).toBe("안녕");
+  expect(editorText()).toContain("저장하지 않은 글이 있어 삭제하지 않았습니다.");
+});
+
+test("a change between the end of a save and the next render builds on the saved version", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "한");
+  held.write = [];
+  await wait(1000);
+  const textBox = box("메모 본문");
+  await act(async () => {
+    held.write!.shift()!();
+    await vi.advanceTimersByTimeAsync(0);
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textBox, "한 번");
+    textBox.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await wait(1000);
+
+  expect(writes).toEqual([saveOf("a-1", "한"), saveOf("a-2", "한 번")]);
+});
+
+test("text that is being saved as a new memo is not also saved to its old file", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  stored.memos = [{ ...original(), duplicateId: true }, memo("a", "사본", { revision: "a-5", duplicateId: true })];
+  await focusWindow();
+  held.write = [];
+  await click("새 메모로 저장");
+  stored.memos = [original()];
+  await focusWindow();
+  await press("메모 본문");
+
+  expect(writes).toEqual([["create_memo", { body: "내 글" }]]);
+});
+
+test("a save that succeeds takes the old error away, also when newer text waits", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  failure = "io";
+  await wait(1000);
+  failure = undefined;
+  held.write = [];
+  await click("다시 시도");
+  await type("메모 본문", "내 글!");
+  await release(held.write);
+
+  expect(editorText()).not.toContain("파일을 읽거나 쓰지 못했습니다.");
+  expect(editorText()).toContain("저장하는 중");
 });

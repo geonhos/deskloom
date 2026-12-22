@@ -10,8 +10,12 @@ export type Draft = {
   memo: Memo;
   text: string;
   sentAsNewAt?: string;
+  /** The text changed, and a save of it will start by itself. */
+  isDue?: boolean;
+  /** What a save is writing to the file. The text can be newer. */
+  saving?: string;
+  /** The user's choice about a conflict is under way, and the text must not change. */
   isBusy?: boolean;
-  isConflict?: boolean;
   error?: unknown;
 };
 
@@ -96,16 +100,34 @@ const wasCreated = (memos: Memo[], text: string, sentAt: string | undefined) =>
   // A file time is rounded to the millisecond.
   memos.some((memo) => memo.body === text && Date.parse(memo.updatedAt) >= Date.parse(sentAt) - 1);
 
-/** Drops the text that the listed files already hold, unless a save of it is still under way. */
+/** The file of `memo`, if it changed since then but still holds the same text. */
+export function sameTextIn(memos: Memo[], memo: Memo): Memo | undefined {
+  const sameId = memos.filter((other) => other.id === memo.id);
+  const isSame = sameId.length === 1 && sameId[0].body === memo.body;
+  return isSame && sameId[0].revision !== memo.revision ? sameId[0] : undefined;
+}
+
+/**
+ * Drops the text that the listed files already hold, and bases the other text on the new version of
+ * a file that still holds the old text. Leaves the text alone while a save of it is under way.
+ */
 export function settle(kept: Kept, memos: Memo[]): Kept {
   const drafts = new Map(kept.drafts);
-  for (const [key, { memo, text, sentAsNewAt, isBusy }] of kept.drafts) {
+  let isRebased = false;
+  for (const [key, draft] of kept.drafts) {
+    const { memo, text, sentAsNewAt, saving, isBusy } = draft;
+    if (isBusy || saving !== undefined) continue;
     const sameId = memos.filter((other) => other.id === memo.id);
     const isSaved = sameId.length === 1 && sameId[0].body === text;
-    if (!isBusy && (isSaved || wasCreated(memos, text, sentAsNewAt))) drafts.delete(key);
+    const current = sameTextIn(memos, memo);
+    if (isSaved || wasCreated(memos, text, sentAsNewAt)) drafts.delete(key);
+    else if (current) {
+      drafts.set(key, { ...draft, memo: current });
+      isRebased = true;
+    }
   }
   const { text, sentAt, isBusy } = kept.quick;
   const quick = !isBusy && wasCreated(memos, text, sentAt) ? { text: "" } : kept.quick;
-  if (quick === kept.quick && drafts.size === kept.drafts.size) return kept;
+  if (quick === kept.quick && !isRebased && drafts.size === kept.drafts.size) return kept;
   return { ...kept, quick, drafts };
 }

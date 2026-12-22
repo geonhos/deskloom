@@ -1,7 +1,22 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 import { errorCode } from "./calendar.ts";
 import { formatUpdated } from "./dates.ts";
-import { loadKept, settle, storeKept, type Draft, type Kept, type Quick } from "./drafts.ts";
+import {
+  loadKept,
+  sameTextIn,
+  settle,
+  storeKept,
+  type Draft,
+  type Kept,
+  type Quick,
+} from "./drafts.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import {
   createMemo,
@@ -15,6 +30,8 @@ import {
 } from "./memos.ts";
 import { Trash } from "./Trash.tsx";
 import { useLoad } from "./useLoad.ts";
+
+const SAVE_DELAY_MS = 1000;
 
 const keyOf = (memo: Memo) => (memo.duplicateId ? `${memo.id} ${memo.revision}` : memo.id);
 
@@ -47,27 +64,103 @@ const withFirst = (memo: Memo) => (list: MemoList | undefined) => ({
   memos: [memo, ...(list?.memos ?? []).filter((other) => other.id !== memo.id)],
 });
 
+/** For the buttons that discard text: pressing one must not leave the text box, which would save it. */
+const discarding = {
+  "data-discards": true,
+  onMouseDown: (event: MouseEvent) => event.preventDefault(),
+};
+
+/** What keeps the text from its file, as far as the list tells. Each save checks the file itself. */
+function obstacleOf({ memo, saving }: Draft, list: MemoList | undefined) {
+  const sameId = list?.memos.filter((other) => other.id === memo.id);
+  if (sameId?.some((other) => other.duplicateId)) return "duplicate";
+  // The list can show what a save wrote before the save has its answer.
+  if (saving !== undefined) return undefined;
+  if (sameId?.length === 0) return "gone";
+  const isChanged = sameId?.some(
+    (other) => other.revision !== memo.revision && other.body !== memo.body,
+  );
+  return isChanged ? "changed" : undefined;
+}
+
+/** Leaves the open memo where it was when it was opened, although each save makes it the newest. */
+function inPlace(memos: Memo[], { key, updatedAt }: { key?: string; updatedAt?: string }) {
+  const open = memos.find((memo) => keyOf(memo) === key);
+  if (!open || updatedAt === undefined || open.updatedAt === updatedAt) return memos;
+  const others = memos.filter((memo) => memo !== open);
+  const older = others.findIndex((memo) => Date.parse(memo.updatedAt) < Date.parse(updatedAt));
+  const index = older === -1 ? others.length : older;
+  return [...others.slice(0, index), open, ...others.slice(index)];
+}
+
 export function Memos({ version }: { version: number }) {
-  const { data, error, reload, update } = useLoad(listMemos, version);
-  const [kept, setKept] = useState(loadKept);
+  const { data, error, reload, update: updateList } = useLoad(listMemos, version);
+  const [kept, renderKept] = useState(loadKept);
+  // What `kept` and `data` are after the changes so far. A save can end between two renders.
+  const latest = useRef(kept);
+  const list = useRef(data);
   const [isStoreFailing, setIsStoreFailing] = useState(false);
   const { quick, drafts, unreadable } = kept;
   const [selected, setSelected] = useState<string>();
+  const [opened, setOpened] = useState<{ key?: string; updatedAt?: string }>({});
   const [deleted, setDeleted] = useState<Deleted>();
   const [deleting, setDeleting] = useState<Deleting>();
   const [isTrashOpen, setIsTrashOpen] = useState(false);
   // One delete or undo at a time: the notice is about one memo.
   const isTrashBusy = useRef(false);
+  /** The last save of each memo. The next one waits for it. */
+  const saves = useRef(new Map<string, Promise<Memo | undefined>>());
+  const saveTimer = useRef<number>(undefined);
+  const openKey = useRef(selected);
+  const editorBox = useRef<HTMLTextAreaElement>(null);
+  const wasHidden = useRef(false);
 
   // A layout effect, so that the text is stored before anything else can happen.
   useLayoutEffect(() => setIsStoreFailing(!storeKept(kept)), [kept]);
 
-  // Drops the text that turns out to be in a file already, as after quitting during a save.
-  useEffect(() => {
-    if (data) setKept((current) => settle(current, data.memos));
+  useLayoutEffect(() => {
+    list.current = data;
   }, [data]);
 
-  const listed = data?.memos ?? [];
+  useEffect(() => {
+    if (!data) return;
+    // Drops the text that turns out to be in a file already, as after quitting during a save.
+    setKept((current) => settle(current, data.memos));
+    if (latest.current.isReadFailed) return;
+    // Text from before a restart, or whose file could not take it until now.
+    for (const [key, { isDue, saving, error }] of latest.current.drafts) {
+      if (!isDue && saving === undefined && error === undefined) void saveNow(key);
+    }
+  }, [data]);
+
+  useEffect(() => {
+    const left = openKey.current;
+    openKey.current = selected;
+    if (left !== selected) autosave(left);
+  }, [selected]);
+
+  useEffect(() => {
+    const onBlur = () => autosave(openKey.current);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      window.clearTimeout(saveTimer.current);
+    };
+  }, []);
+
+  // The trash and the other view hide the text box, which does not always send it a blur event.
+  useEffect(() => {
+    const isHidden = Boolean(editorBox.current?.closest("[hidden]"));
+    if (isHidden && !wasHidden.current) autosave(selected);
+    wasHidden.current = isHidden;
+  });
+
+  if (opened.key !== selected) {
+    const memo = data?.memos.find((memo) => keyOf(memo) === selected);
+    setOpened({ key: selected, updatedAt: memo?.updatedAt });
+  }
+
+  const listed = inPlace(data?.memos ?? [], opened);
   // A draft stays reachable when its memo is gone, or can no longer be told apart by its id.
   const orphans = [...drafts]
     .filter(([key]) => !listed.some((memo) => keyOf(memo) === key))
@@ -79,15 +172,34 @@ export function Memos({ version }: { version: number }) {
   const memo = draft?.memo ?? item;
   const sameId = listed.filter((other) => other.id === memo?.id);
   const isDuplicate = sameId.some((other) => other.duplicateId);
-  const isGone = draft !== undefined && data !== undefined && sameId.length === 0;
-  const isChanged =
-    draft !== undefined &&
-    !isDuplicate &&
-    !isGone &&
-    (draft.isConflict || (item !== undefined && item.revision !== draft.memo.revision));
+  const obstacle = draft && obstacleOf(draft, data);
+  const isGone = obstacle === "gone";
+  const isChanged = obstacle === "changed";
+
+  /** Whether no save of the text is running or about to start. */
+  const isStuck = (draft: Draft) =>
+    draft.saving === undefined &&
+    (!draft.isDue ||
+      kept.isReadFailed ||
+      draft.isBusy ||
+      draft.error !== undefined ||
+      !draft.text.trim() ||
+      obstacleOf(draft, data) !== undefined);
+
+  function setKept(change: (kept: Kept) => Kept) {
+    latest.current = change(latest.current);
+    renderKept(latest.current);
+  }
+
+  function update(change: (list: MemoList | undefined) => MemoList) {
+    list.current = change(list.current);
+    updateList(change);
+  }
+
+  const storedMemo = (key: string) => list.current?.memos.find((memo) => keyOf(memo) === key);
 
   function changeDrafts(change: (drafts: Map<string, Draft>) => void) {
-    setKept((current: Kept) => {
+    setKept((current) => {
       const next = new Map(current.drafts);
       change(next);
       return { ...current, drafts: next };
@@ -109,31 +221,76 @@ export function Memos({ version }: { version: number }) {
   const dismissDeleting = () =>
     setDeleting((current) => (current?.isBusy ? current : undefined));
 
-  function edit(key: string, base: Memo, text: string) {
+  function edit(key: string, shown: Memo, text: string) {
     dismissDeleting();
-    const isUnchanged = text === base.body && item?.revision === base.revision;
-    if (isUnchanged && !draft?.isConflict) discard(key);
+    const current = latest.current.drafts.get(key);
+    const base = current?.memo ?? storedMemo(key) ?? shown;
+    const isUnchanged = text === base.body && storedMemo(key)?.revision === base.revision;
+    if (isUnchanged && current?.saving === undefined) discard(key);
     else {
       // The new text was never sent, so no memo can stand for it.
-      const changes = { memo: base, text, error: undefined, sentAsNewAt: undefined };
-      changeDrafts((all) => all.set(key, { ...all.get(key), ...changes }));
+      const changes = { memo: base, text, isDue: true, sentAsNewAt: undefined };
+      changeDrafts((all) => all.set(key, { ...current, ...changes }));
     }
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
+      // Another save can have taken the text, or failed to, in the meantime.
+      if (latest.current.drafts.get(key)?.isDue) autosave(key);
+    }, SAVE_DELAY_MS);
   }
 
   const setQuick = (quick: Quick) => setKept((current) => ({ ...current, quick }));
 
-  async function save(key: string, { memo, text }: Draft) {
-    dismissDeleting();
-    patch(key, { isBusy: true, error: undefined });
+  /** Saves the open memo without being asked. Everything it uses is current in an old render too. */
+  function autosave(key: string | undefined) {
+    window.clearTimeout(saveTimer.current);
+    const draft = key === undefined ? undefined : latest.current.drafts.get(key);
+    if (key === undefined || !draft) return;
+    if (draft.saving === draft.text) patch(key, { isDue: false });
+    else if (!latest.current.isReadFailed) void saveNow(key);
+  }
+
+  /**
+   * Writes the unsaved text of a memo, if there is any, after the saves that are under way. Resolves
+   * to the memo as its file holds it, or to nothing if some text could not be saved.
+   */
+  function saveNow(key: string) {
+    const save = Promise.resolve(saves.current.get(key)).then(() => write(key));
+    saves.current.set(key, save);
+    return save;
+  }
+
+  /** Only for `saveNow`, which keeps the saves of one memo in order. */
+  async function write(key: string, isRetry = false): Promise<Memo | undefined> {
+    const draft = latest.current.drafts.get(key);
+    if (!draft) return storedMemo(key);
+    if (draft.isBusy || !draft.text.trim() || obstacleOf(draft, list.current)) {
+      patch(key, { isDue: false });
+      return undefined;
+    }
+    const { memo, text } = draft;
+    patch(key, { saving: text, isDue: false });
+    let saved: Memo | undefined;
     try {
-      const saved = await saveMemo(memo.id, memo.revision, text);
+      saved = await saveMemo(memo.id, memo.revision, text);
       update(withFirst(saved));
-      discard(key);
+      if (latest.current.drafts.get(key)?.text === text) discard(key);
+      else patch(key, { memo: saved, saving: undefined, error: undefined });
     } catch (cause) {
-      const isConflict = errorCode(cause) === "conflict";
-      patch(key, { isBusy: false, isConflict, error: isConflict ? undefined : cause });
+      const isInList = ["conflict", "duplicateId"].includes(errorCode(cause) ?? "");
+      // Only to decide what to do next. It can be older than the list on screen by now.
+      const fresh = isInList ? await listMemos().catch(() => undefined) : undefined;
+      const current = fresh && sameTextIn(fresh.memos, memo);
+      if (current && !isRetry) {
+        patch(key, { memo: current, saving: undefined });
+        return write(key, true);
+      }
+      // The list shows an obstacle itself, for as long as there is one.
+      const isListed = obstacleOf({ memo, text }, fresh) !== undefined;
+      patch(key, { saving: undefined, error: isListed ? undefined : cause });
     }
     void reload();
+    return latest.current.drafts.has(key) ? undefined : saved;
   }
 
   async function saveAsNew(key: string, { text }: Draft) {
@@ -149,15 +306,17 @@ export function Memos({ version }: { version: number }) {
     }
   }
 
-  async function remove(key: string, memo: Memo) {
+  async function remove(key: string, shown: Memo) {
     if (isTrashBusy.current) return;
-    // Unsaved text would not reach the trash, so the user decides about it first.
-    if (drafts.has(key)) {
-      setDeleting({ key, isUnsaved: true });
-      return;
-    }
     isTrashBusy.current = true;
     setDeleting({ key, isBusy: true });
+    // The trash gets the newest text, or the user decides about it first.
+    const memo = latest.current.drafts.has(key) ? await saveNow(key) : shown;
+    if (!memo) {
+      setDeleting({ key, isUnsaved: true });
+      isTrashBusy.current = false;
+      return;
+    }
     try {
       const revision = await deleteMemo(memo.id, memo.revision);
       update((list) => ({
@@ -201,6 +360,18 @@ export function Memos({ version }: { version: number }) {
     else patch(key, { isBusy: false });
   }
 
+  /** Text that waits for its save counts as being saved, so that this changes once for each pause. */
+  function status() {
+    if (!draft) return "저장됨";
+    if (draft.saving !== undefined) return "저장하는 중";
+    if (!draft.text.trim()) return "저장 안 함 · 빈 메모는 저장할 수 없습니다.";
+    if (isStuck(draft)) {
+      const isManual = kept.isReadFailed && draft.error === undefined && !obstacle;
+      return isManual ? "저장 안 함 · 지금은 자동으로 저장하지 않습니다." : "저장 안 함";
+    }
+    return "저장하는 중";
+  }
+
   function editor() {
     if (selected === undefined || !memo) return null;
     const key = selected;
@@ -209,11 +380,13 @@ export function Memos({ version }: { version: number }) {
     const isConflict = isChanged || isGone;
     const tried = deleting?.key === key ? deleting : undefined;
     const isBusy = draft?.isBusy || tried?.isBusy;
-    const canSave = draft && !isBusy && !isEmpty && !isConflict && !isDuplicate;
+    const isSaving = draft?.saving !== undefined;
+    const canRetry = !isEmpty && !isConflict && !isDuplicate;
     // Only the version on screen, so that nothing unseen is deleted.
-    const canDelete = item !== undefined && item.revision === memo.revision && !isConflict && !isBusy;
+    const canDelete = item !== undefined && !isConflict && !isBusy;
     const trySave = () => {
-      if (canSave) void save(key, draft);
+      dismissDeleting();
+      void saveNow(key);
     };
     const tryDelete = () => {
       if (canDelete) void remove(key, memo);
@@ -234,6 +407,7 @@ export function Memos({ version }: { version: number }) {
         <textarea
           // A new element for each memo, so that undo does not reach into another one.
           key={key}
+          ref={editorBox}
           aria-label="메모 본문"
           autoFocus
           rows={14}
@@ -241,6 +415,9 @@ export function Memos({ version }: { version: number }) {
           readOnly={isBusy || (isDuplicate && !draft)}
           onChange={(event) => edit(key, memo, event.target.value)}
           onKeyDown={onKey(isSaveKey, trySave)}
+          onBlur={({ relatedTarget }) => {
+            if (!relatedTarget?.matches("[data-discards]")) autosave(key);
+          }}
         />
         {isDuplicate && (
           <p className="notice">
@@ -254,8 +431,9 @@ export function Memos({ version }: { version: number }) {
               : "이 메모가 다른 곳에서 바뀌었습니다. 작성한 글은 그대로 있습니다."}
           </p>
         )}
-        {draft && isEmpty && <p className="notice">빈 메모는 저장할 수 없습니다.</p>}
-        {draft?.error !== undefined && <ErrorNotice error={draft.error} />}
+        {draft?.error !== undefined && (canRetry || errorCode(draft.error) !== "conflict") && (
+          <ErrorNotice error={draft.error} onRetry={canRetry ? trySave : undefined} />
+        )}
         {draft && tried?.isUnsaved && (
           <p className="notice" role="alert">
             저장하지 않은 글이 있어 삭제하지 않았습니다. 저장하거나 버린 뒤 다시 삭제하십시오.
@@ -279,10 +457,15 @@ export function Memos({ version }: { version: number }) {
           >
             {tried?.isBusy ? "삭제하는 중" : "삭제"}
           </button>
+          {/* Not a live region, because a save happens in every pause. */}
+          {(draft || !isDuplicate) && (
+            <span className={draft && isStuck(draft) ? "detail unsaved" : "detail"}>{status()}</span>
+          )}
           {draft && (isGone || isDuplicate || isEmpty || tried?.isUnsaved) && (
             <button
               type="button"
-              disabled={isBusy}
+              {...discarding}
+              disabled={isBusy || isSaving}
               onClick={() => {
                 discard(key);
                 dismissDeleting();
@@ -294,23 +477,34 @@ export function Memos({ version }: { version: number }) {
           {draft && (isConflict || isDuplicate) ? (
             <>
               {isChanged && (
-                <button type="button" disabled={isBusy} onClick={() => loadChanged(key, memo.id)}>
+                <button
+                  type="button"
+                  {...discarding}
+                  disabled={isBusy}
+                  onClick={() => loadChanged(key, memo.id)}
+                >
                   내 글 버리고 바뀐 내용 불러오기
                 </button>
               )}
               <button
                 type="button"
                 className="primary"
-                disabled={isBusy || isEmpty}
+                disabled={isBusy || isSaving || isEmpty}
                 onClick={() => saveAsNew(key, draft)}
               >
                 새 메모로 저장
               </button>
             </>
           ) : (
-            !isDuplicate && (
-              <button type="button" className="primary" disabled={!canSave} onClick={trySave}>
-                {draft?.isBusy ? "저장하는 중" : "저장"}
+            draft &&
+            kept.isReadFailed && (
+              <button
+                type="button"
+                className="primary"
+                disabled={isBusy || isSaving || isEmpty}
+                onClick={trySave}
+              >
+                저장
               </button>
             )
           )}
@@ -416,6 +610,9 @@ export function Memos({ version }: { version: number }) {
             <ul>
               {rows.map((row) => {
                 const key = keyOf(row);
+                const unsaved = drafts.get(key);
+                const isMarked =
+                  unsaved && unsaved.saving === undefined && (key !== selected || isStuck(unsaved));
                 return (
                   <li key={key}>
                     <button
@@ -429,7 +626,7 @@ export function Memos({ version }: { version: number }) {
                       <span className="title">{titleOf(row.title, row.body)}</span>
                       <span className="detail">
                         {formatUpdated(row.updatedAt)}
-                        {drafts.has(key) && <span className="unsaved"> · 저장 안 함</span>}
+                        {isMarked && <span className="unsaved"> · 저장 안 함</span>}
                         {row.duplicateId && " · ID 중복"}
                       </span>
                     </button>
