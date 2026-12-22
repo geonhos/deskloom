@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, FixedOffset};
 use deskloom_core::storage::StorageErrorCode;
-use deskloom_core::todo::{today_list, Day, Todo, TodoError, TodoStore, TrashedTodo};
+use deskloom_core::todo::{agenda, Day, Todo, TodoError, TodoStore, TrashedTodo};
 use serde::Serialize;
 use tauri::{async_runtime::spawn_blocking, State};
 use uuid::Uuid;
@@ -22,7 +22,7 @@ pub async fn list_todos(
     with_store(&store, move |store| {
         let loaded = store.load().map_err(TodoError::from)?;
         Ok(TodoList {
-            todos: today_list(loaded.items, now.to_utc(), now.offset())
+            todos: agenda(loaded.items, now.to_utc(), now.offset())
                 .iter()
                 .map(|todo| TodoView::new(todo, now))
                 .collect(),
@@ -180,7 +180,7 @@ pub struct TodoView {
     done: bool,
     /// The due day has passed and the todo is not done.
     overdue: bool,
-    /// The due day is after today, so today's list leaves the todo out unless it is done.
+    /// The due day is after today.
     later: bool,
 }
 
@@ -350,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn todays_list_marks_overdue_todos_and_leaves_later_ones_out() {
+    fn the_list_marks_overdue_and_later_todos() {
         let root = tempfile::tempdir().unwrap();
         let window = window(root.path());
         let none = add(&window, " 언제든 ", json!(null));
@@ -365,7 +365,7 @@ mod tests {
         assert_eq!(today["later"], false);
         assert_eq!(
             list(&window),
-            json!({ "todos": [overdue, today, none], "unreadable": 0 })
+            json!({ "todos": [overdue, today, none, later], "unreadable": 0 })
         );
     }
 
@@ -389,7 +389,7 @@ mod tests {
         assert_eq!(today["overdue"], false);
         assert_eq!(today["later"], false);
         assert_eq!(tomorrow["later"], true);
-        assert_eq!(list(&window)["todos"], json!([yesterday, today]));
+        assert_eq!(list(&window)["todos"], json!([yesterday, today, tomorrow]));
     }
 
     #[test]

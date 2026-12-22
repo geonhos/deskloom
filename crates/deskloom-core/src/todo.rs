@@ -130,9 +130,10 @@ impl TrashedTodo {
     }
 }
 
-/// Overdue (oldest due day first), due today, no due day, then completed today, where days are
-/// those of `zone`. Ties are ordered by creation (completion for completed todos), then id.
-pub fn today_list<Z: TimeZone>(todos: Vec<Todo>, now: DateTime<Utc>, zone: &Z) -> Vec<Todo> {
+/// Overdue (oldest due day first), due today, no due day, completed today, then due later (next due
+/// day first), where days are those of `zone`. Ties are ordered by creation (completion for completed
+/// todos), then id.
+pub fn agenda<Z: TimeZone>(todos: Vec<Todo>, now: DateTime<Utc>, zone: &Z) -> Vec<Todo> {
     let day = |at: DateTime<Utc>| at.with_timezone(zone).date_naive();
     let today = day(now);
     let mut ranked: Vec<_> = todos
@@ -142,7 +143,7 @@ pub fn today_list<Z: TimeZone>(todos: Vec<Todo>, now: DateTime<Utc>, zone: &Z) -
                 (Some(completed), _) if day(completed) == today => (3, None, completed),
                 (Some(_), _) => return None,
                 (None, None) => (2, None, todo.created_at),
-                (None, Some(due)) if due.0 > today => return None,
+                (None, Some(due)) if due.0 > today => (4, Some(due), todo.created_at),
                 (None, Some(due)) => (u8::from(due.0 == today), Some(due), todo.created_at),
             };
             Some(((group, due, at, todo.id), todo))
@@ -807,7 +808,7 @@ mod tests {
     }
 
     #[test]
-    fn today_list_follows_seoul_days_and_group_order() {
+    fn the_agenda_follows_seoul_days_and_group_order() {
         let seoul = FixedOffset::east_opt(9 * 3600).unwrap();
         // 2026-03-10 00:30 in Seoul is still 2026-03-09 in UTC.
         let now = at("2026-03-09T15:30:00Z");
@@ -823,7 +824,9 @@ mod tests {
         add("due today", Some("2026-03-10"), 0);
         add("overdue yesterday", Some("2026-03-09"), 0);
         add("overdue long ago", Some("2026-01-01"), 9);
-        add("tomorrow", Some("2026-03-11"), 0);
+        add("next week, newer", Some("2026-03-17"), 1);
+        add("next week, older", Some("2026-03-17"), 0);
+        add("tomorrow", Some("2026-03-11"), 5);
         let done = add("done at 00:00", Some("2026-03-11"), 0);
         root.store.complete(done, midnight).unwrap();
         let old = add("done at 23:59 yesterday", None, 0);
@@ -831,7 +834,7 @@ mod tests {
         root.store.complete(old, before).unwrap();
 
         let todos = root.store.load().unwrap().items;
-        let titles: Vec<_> = today_list(todos, now, &seoul)
+        let titles: Vec<_> = agenda(todos, now, &seoul)
             .into_iter()
             .map(|todo| todo.title)
             .collect();
@@ -845,12 +848,15 @@ mod tests {
                 "no due, older",
                 "no due, newer",
                 "done at 00:00",
+                "tomorrow",
+                "next week, older",
+                "next week, newer",
             ]
         );
     }
 
     #[test]
-    fn today_list_breaks_full_ties_by_id() {
+    fn the_agenda_breaks_full_ties_by_id() {
         let todo = |id| Todo {
             id: Uuid::from_u128(id),
             created_at: t0(),
@@ -860,7 +866,7 @@ mod tests {
             source_memo_id: None,
             disk_data: vec![],
         };
-        let sorted = today_list(vec![todo(2), todo(1)], t0(), &Utc);
+        let sorted = agenda(vec![todo(2), todo(1)], t0(), &Utc);
         assert_eq!(sorted, [todo(1), todo(2)]);
     }
 }

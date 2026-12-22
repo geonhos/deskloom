@@ -1,6 +1,11 @@
 import type { CalendarEvent, Due, EventTime, Reminder } from "./calendar.ts";
 
 const dayFormat = new Intl.DateTimeFormat("ko-KR", { month: "long", day: "numeric", weekday: "long" });
+const dueDayFormat = new Intl.DateTimeFormat("ko-KR", {
+  month: "long",
+  day: "numeric",
+  weekday: "short",
+});
 const shortDayFormat = new Intl.DateTimeFormat("ko-KR", { month: "long", day: "numeric" });
 const timeFormat = new Intl.DateTimeFormat("ko-KR", {
   hour: "2-digit",
@@ -63,9 +68,9 @@ export function formatUpdated(at: string): string {
 export const formatDue = (due: Due) =>
   due.kind === "date" ? shortDayFormat.format(parseDay(due.date)) : formatMoment(new Date(due.at));
 
-/** A due day, `YYYY-MM-DD`, with the year only when it is not this year. */
+/** A due day, `YYYY-MM-DD`, with its weekday, and with the year only when it is not this year. */
 export function formatDueDay(date: string): string {
-  const day = formatDue({ kind: "date", date });
+  const day = dueDayFormat.format(parseDay(date));
   const year = Number(date.slice(0, 4));
   return year === new Date().getFullYear() ? day : `${year}년 ${day}`;
 }

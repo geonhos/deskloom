@@ -12,10 +12,11 @@ export type Todo = {
   done: boolean;
   /** The due day has passed and the todo is not done. */
   overdue: boolean;
-  /** The due day is after today, so today's list leaves the todo out unless it is done. */
+  /** The due day is after today. */
   later: boolean;
 };
 
+/** Today's todos, then those due later. */
 export type TodoList = { todos: Todo[]; unreadable: number };
 
 export const listTodos = () => invoke<TodoList>("list_todos");

@@ -51,8 +51,22 @@
   text-decoration: line-through;
 }
 
-.overdue {
+.todo .due {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.todo .overdue {
   color: var(--status-danger);
+}
+
+.todos section {
+  margin-top: 32px;
+}
+
+.todos h2 {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-hairline);
 }
 
 .todo form {
