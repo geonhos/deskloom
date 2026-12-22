@@ -1,0 +1,255 @@
+//! Files under a root folder that the caller supplies. Other devices and editors change them too.
+//! There is no way to delete one.
+
+use std::ffi::OsStr;
+use std::fmt;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use chrono::{DateTime, NaiveDateTime, SecondsFormat, SubsecRound, Utc};
+use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StorageErrorCode {
+    /// The file changed or disappeared on disk after it was loaded.
+    Conflict,
+    NotUtf8,
+    /// The path is a symbolic link or does not belong to the store.
+    OutsideRoot,
+    Io,
+}
+
+/// `message` is for developers. The UI chooses its own text from `code`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageError {
+    pub code: StorageErrorCode,
+    pub path: PathBuf,
+    pub message: String,
+}
+
+impl StorageError {
+    pub(crate) fn new(code: StorageErrorCode, path: &Path, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            path: path.to_owned(),
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn io(path: &Path, error: io::Error) -> Self {
+        Self::new(StorageErrorCode::Io, path, error.to_string())
+    }
+}
+
+impl fmt::Display for StorageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let path = self.path.display();
+        write!(f, "{:?}: {path}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for StorageError {}
+
+/// A file that could not be read. The other files still load.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadFailure {
+    pub path: PathBuf,
+    pub error: StorageError,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loaded<T> {
+    pub items: Vec<T>,
+    pub failures: Vec<LoadFailure>,
+}
+
+/// Reads every visible file with the extension, ordered by file name. A missing folder is empty.
+pub(crate) fn load<T>(
+    folder: &Path,
+    extension: &str,
+    read: impl Fn(&Path) -> Result<T, StorageError>,
+) -> Result<Loaded<T>, StorageError> {
+    reject_symlink(folder)?;
+    let mut loaded = Loaded {
+        items: Vec::new(),
+        failures: Vec::new(),
+    };
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(loaded),
+        Err(error) => return Err(StorageError::io(folder, error)),
+    };
+    let mut paths = entries
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()
+        .map_err(|error| StorageError::io(folder, error))?;
+    paths.retain(|path| {
+        let hidden = path
+            .file_name()
+            .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."));
+        !hidden && path.extension() == Some(OsStr::new(extension))
+    });
+    paths.sort();
+    for path in paths {
+        match read(&path) {
+            Ok(item) => loaded.items.push(item),
+            Err(error) => loaded.failures.push(LoadFailure { path, error }),
+        }
+    }
+    Ok(loaded)
+}
+
+/// The bytes of a file. A symbolic link is refused, because it can lead out of the root.
+pub(crate) fn read(path: &Path) -> Result<Vec<u8>, StorageError> {
+    reject_symlink(path)?;
+    fs::read(path).map_err(|error| StorageError::io(path, error))
+}
+
+/// Atomically creates a file, and fails with a conflict instead of replacing an existing one.
+pub(crate) fn create(path: &Path, data: &[u8]) -> Result<(), StorageError> {
+    let folder = parent(path)?;
+    reject_symlink(folder)?;
+    fs::create_dir_all(folder).map_err(|error| StorageError::io(folder, error))?;
+    let temporary = write_temporary(folder, data).map_err(|error| StorageError::io(path, error))?;
+    temporary.persist_noclobber(path).map_err(|failed| {
+        if failed.error.kind() == io::ErrorKind::AlreadyExists {
+            StorageError::new(StorageErrorCode::Conflict, path, "the file already exists")
+        } else {
+            StorageError::io(path, failed.error)
+        }
+    })?;
+    Ok(())
+}
+
+/// Atomically replaces a file that still holds `expected`.
+///
+/// A program outside this process can still write between the comparison and the rename.
+pub(crate) fn replace(path: &Path, expected: &[u8], data: &[u8]) -> Result<(), StorageError> {
+    // So that two saves in this process cannot both pass the comparison.
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+
+    let conflict = || {
+        let message = "the file changed on disk since it was loaded";
+        StorageError::new(StorageErrorCode::Conflict, path, message)
+    };
+    let folder = parent(path)?;
+    reject_symlink(folder)?;
+    let permissions = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata.permissions(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(conflict()),
+        Err(error) => return Err(StorageError::io(path, error)),
+    };
+    // Written before the comparison, to keep the time between it and the rename short.
+    let temporary = write_temporary(folder, data).map_err(|error| StorageError::io(path, error))?;
+    if read(path)? != expected {
+        return Err(conflict());
+    }
+    temporary
+        .as_file()
+        .set_permissions(permissions)
+        .map_err(|error| StorageError::io(path, error))?;
+    temporary
+        .persist(path)
+        .map_err(|failed| StorageError::io(path, failed.error))?;
+    Ok(())
+}
+
+/// A hidden file that is removed unless it is renamed into place.
+fn write_temporary(folder: &Path, data: &[u8]) -> io::Result<NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".").suffix(".tmp");
+    // The default for temporary files is private to the owner.
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let mut temporary = builder.tempfile_in(folder)?;
+    temporary.write_all(data)?;
+    temporary.as_file().sync_all()?;
+    Ok(temporary)
+}
+
+fn parent(path: &Path) -> Result<&Path, StorageError> {
+    path.parent().ok_or_else(|| {
+        StorageError::new(
+            StorageErrorCode::OutsideRoot,
+            path,
+            "the path has no folder",
+        )
+    })
+}
+
+fn reject_symlink(path: &Path) -> Result<(), StorageError> {
+    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink()) {
+        let message = "symbolic links are not followed";
+        return Err(StorageError::new(
+            StorageErrorCode::OutsideRoot,
+            path,
+            message,
+        ));
+    }
+    Ok(())
+}
+
+/// ISO 8601 UTC with millisecond precision, stable across a round trip.
+pub(crate) fn format_timestamp(at: DateTime<Utc>) -> String {
+    at.round_subsecs(3)
+        .to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// Accepts `Z` and the offsets `+09:00`, `+0900` and `+09`.
+pub(crate) fn parse_timestamp(text: &str) -> Option<DateTime<Utc>> {
+    let format = "%Y-%m-%dT%H:%M:%S%.f%#z";
+    DateTime::parse_from_str(text, format)
+        .ok()
+        .or_else(|| {
+            let local = text.strip_suffix('Z')?;
+            let local = NaiveDateTime::parse_from_str(local, "%Y-%m-%dT%H:%M:%S%.f").ok()?;
+            Some(local.and_utc().fixed_offset())
+        })
+        .map(|at| at.to_utc().round_subsecs(3))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamps_parse_like_the_swift_app() {
+        let cases = [
+            ("2026-03-10T09:00:00Z", Some("2026-03-10T09:00:00.000Z")),
+            (
+                "2026-03-10T09:00:00+09:00",
+                Some("2026-03-10T00:00:00.000Z"),
+            ),
+            ("2026-03-10T09:00:00+0900", Some("2026-03-10T00:00:00.000Z")),
+            ("2026-03-10T09:00:00+09", Some("2026-03-10T00:00:00.000Z")),
+            (
+                "2026-03-10T09:00:00.1236Z",
+                Some("2026-03-10T09:00:00.124Z"),
+            ),
+            ("2026-03-10T09:00:00", None),
+            ("2026-03-10", None),
+        ];
+        for (text, expected) in cases {
+            let parsed = parse_timestamp(text).map(format_timestamp);
+            assert_eq!(parsed.as_deref(), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn create_never_replaces_a_file_and_leaves_no_temporary_one() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("a.md");
+        fs::write(&path, "theirs").unwrap();
+
+        let error = create(&path, b"mine").unwrap_err();
+
+        assert_eq!(error.code, StorageErrorCode::Conflict);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+}
