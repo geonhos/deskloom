@@ -10,11 +10,13 @@ import { Events } from "./Events.tsx";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { Memos } from "./Memos.tsx";
 import { Reminders } from "./Reminders.tsx";
+import { Todos } from "./Todos.tsx";
 import { useLoad } from "./useLoad.ts";
 
 const CHANGE_DELAY_MS = 300;
+const DAY_CHECK_MS = 60_000;
 
-const VIEWS = { memos: "메모", calendar: "일정" };
+const VIEWS = { memos: "메모", calendar: "일정", todos: "오늘 할 일" };
 
 export function App() {
   /** Goes up when access and the lists must be read again. */
@@ -22,6 +24,9 @@ export function App() {
   const refresh = useCallback(() => setVersion((current) => current + 1), []);
   const access = useLoad(getAccess, version);
   const [view, setView] = useState<keyof typeof VIEWS>("memos");
+  // Mounted on the first visit, which puts the focus in its quick add.
+  const [hasShownTodos, setHasShownTodos] = useState(false);
+  if (view === "todos" && !hasShownTodos) setHasShownTodos(true);
 
   // Without the system's keyboard navigation setting, Tab skips buttons on macOS.
   useEffect(() => {
@@ -51,6 +56,18 @@ export function App() {
     };
   }, [refresh]);
 
+  // Compares dates instead of waiting until midnight, because a timer does not run during sleep.
+  useEffect(() => {
+    let day = new Date().toDateString();
+    const timer = window.setInterval(() => {
+      const today = new Date().toDateString();
+      if (today === day) return;
+      day = today;
+      refresh();
+    }, DAY_CHECK_MS);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+
   return (
     <main>
       <nav aria-label="화면">
@@ -66,10 +83,11 @@ export function App() {
           </button>
         ))}
       </nav>
-      {/* Both views stay mounted, so that unsaved text survives a switch. */}
+      {/* Views stay mounted, so that unsaved text survives a switch. */}
       <div hidden={view !== "memos"}>
         <Memos version={version} />
       </div>
+      <div hidden={view !== "todos"}>{hasShownTodos && <Todos version={version} />}</div>
       <div hidden={view !== "calendar"}>
         <h1>일정과 미리 알림</h1>
         {access.error !== undefined && <ErrorNotice error={access.error} onRetry={access.reload} />}
