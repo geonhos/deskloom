@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export type Loaded<T> = { data?: T; error?: unknown; reload: () => void };
+export type Loaded<T> = {
+  data?: T;
+  error?: unknown;
+  /** Resolves to the loaded data, or to nothing if it failed or a later answer counts. */
+  reload: () => Promise<T | undefined>;
+  /** Replaces the data, and drops the answers that are still on the way. */
+  update: (change: (data: T | undefined) => T) => void;
+};
 
 /**
  * Loads on mount and whenever `refreshKey` changes. Passing a different `load` function does not
@@ -18,13 +25,27 @@ export function useLoad<T>(load: () => Promise<T>, refreshKey: number): Loaded<T
 
   const reload = useCallback(() => {
     const call = ++latestCall.current;
-    latestLoad.current().then(
-      (data) => call === latestCall.current && setState({ data }),
-      (error: unknown) => call === latestCall.current && setState({ error }),
+    return latestLoad.current().then(
+      (data) => {
+        if (call !== latestCall.current) return undefined;
+        setState({ data });
+        return data;
+      },
+      (error: unknown) => {
+        if (call === latestCall.current) setState({ error });
+        return undefined;
+      },
     );
   }, []);
 
-  useEffect(reload, [reload, refreshKey]);
+  const update = useCallback((change: (data: T | undefined) => T) => {
+    latestCall.current++;
+    setState(({ data }) => ({ data: change(data) }));
+  }, []);
 
-  return { ...state, reload };
+  useEffect(() => {
+    void reload();
+  }, [reload, refreshKey]);
+
+  return { ...state, reload, update };
 }

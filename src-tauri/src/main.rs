@@ -2,12 +2,16 @@ mod commands;
 
 use std::sync::Arc;
 
+use deskloom_core::memo::MemoStore;
 use deskloom_eventkit::EventKitCalendar;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 fn main() {
     commands::register(tauri::Builder::default(), Arc::new(EventKitCalendar))
         .setup(|app| {
+            // The folder that holds the user's files.
+            let root = app.path().app_data_dir()?;
+            app.manage(MemoStore::new(root));
             let app = app.handle().clone();
             // Off the main thread, because this opens the event store.
             std::thread::spawn(move || {

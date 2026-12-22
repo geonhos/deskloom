@@ -171,6 +171,127 @@ label {
   line-height: 1.4;
 }
 
+nav {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 24px;
+}
+
+nav button {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+nav button[aria-current] {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.quick,
+.unreadable {
+  margin-bottom: 24px;
+}
+
+.quick .error {
+  margin-top: 8px;
+}
+
+textarea {
+  display: block;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: 400 14px/1.6 var(--font-sans);
+  resize: vertical;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.notice {
+  margin: 8px 0;
+}
+
+p.notice[role="alert"],
+.unsaved {
+  color: var(--status-danger);
+}
+
+.memos {
+  display: grid;
+  gap: 32px;
+  align-items: start;
+}
+
+.memos > * {
+  min-width: 0;
+}
+
+.memo-list li {
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.memo-list button {
+  display: grid;
+  width: 100%;
+  height: auto;
+  padding: 8px;
+  border: 0;
+  background: transparent;
+  line-height: 1.6;
+  text-align: left;
+}
+
+.memo-list button[aria-current] {
+  background: var(--bg-subtle);
+}
+
+/* The secondary text colour keeps its contrast on the selected row; the muted one does not. */
+.memo-list button[aria-current] .detail {
+  color: var(--text-secondary);
+}
+
+.memo-list .title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editor > header h2 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editor > header {
+  align-items: center;
+}
+
+@media (min-width: 760px) {
+  .memos.editing {
+    grid-template-columns: 2fr 3fr;
+  }
+}
+
+/* A narrow window shows the open memo in place of the list. */
+@media (max-width: 759px) {
+  .memos.editing .memo-list {
+    display: none;
+  }
+}
+
 input,
 button {
   height: 32px;

@@ -16,4 +16,5 @@ tauri = { version = "2.13.1", features = [] }
 
 [dev-dependencies]
 serde_json.workspace = true
+tempfile.workspace = true
 tauri = { version = "2.13.1", features = ["test"] }
