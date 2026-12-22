@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # tauri::generate_context! needs the built front end.
+      - run: mkdir -p dist && touch dist/index.html
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - run: npm install --global "pnpm@$PNPM_VERSION"
+        env:
+          PNPM_VERSION: 12.9.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test
+
+  swift:
+    runs-on: macos-26
+    defaults:
+      run:
+        working-directory: swift/DeskloomEventKit
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: swift test -q
+      - name: Build for iOS
+        run: xcodebuild build -quiet -scheme DeskloomEventKit -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
