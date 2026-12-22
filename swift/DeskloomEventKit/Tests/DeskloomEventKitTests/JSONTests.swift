@@ -48,6 +48,23 @@ private func at(_ text: String) -> Date {
     #expect(timed.due == .dateTime(at: at("2026-03-10T00:00:00Z"), timeZone: "Asia/Seoul"))
 }
 
+@Test func aReminderSentBackUnchangedFitsWhatItWasReadFrom() throws {
+    let components = DateComponents(
+        timeZone: TimeZone(identifier: "Asia/Seoul"),
+        year: 2026, month: 3, day: 10, hour: 9, minute: 0, second: 30, nanosecond: 500_000_000)
+    let dues: [Due?] = [
+        nil, .date(CalendarDay("2026-03-10")!), Due(components, local: .gmt),
+    ]
+    for due in dues {
+        let current = ReminderItem(
+            id: "1", externalId: "a", title: "우유", listName: "집", due: due, isRecurring: true)
+        let reply = JSON.reply { current }
+        let seen = reply.dropFirst(#"{"ok":"#.count).dropLast()
+        let change: CompletionChange = try JSON.decode(#"{"seen":\#(seen),"completed":true}"#)
+        #expect(change.fits(current, isCompleted: false), "\(reply)")
+    }
+}
+
 @Test(arguments: [
     "", "{}", #"{"title":"우유","due":{"kind":"date","date":"2026-02-30"}}"#,
     #"{"title":"우유","due":{"kind":"someday"}}"#,

@@ -12,6 +12,13 @@ pub trait CalendarProvider: Send + Sync {
     fn events(&self, range: &EventRange) -> Result<Vec<Event>, CalendarError>;
     fn incomplete_reminders(&self) -> Result<Vec<Reminder>, CalendarError>;
     fn add_reminder(&self, reminder: &NewReminder) -> Result<Reminder, CalendarError>;
+    /// Fails with [`ErrorCode::Conflict`] and changes nothing if the reminder with the id of `seen`
+    /// is gone, does not look like `seen` any more, or already is `completed`. An `external_id` that
+    /// changed does not matter, because a sync can set a new one.
+    ///
+    /// Completing a recurring reminder makes its next occurrence appear.
+    fn set_reminder_completed(&self, seen: &Reminder, completed: bool)
+        -> Result<(), CalendarError>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,10 +168,13 @@ pub enum Moment {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reminder {
+    /// `calendarItemIdentifier`. Unique on this device, but a full sync can replace it.
+    pub id: String,
     pub external_id: Option<String>,
     pub title: String,
     pub list_name: String,
     pub due: Option<Due>,
+    pub is_recurring: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,6 +266,8 @@ pub enum ErrorCode {
     NotAuthorized,
     /// There is no default list to add a reminder to.
     NoReminderList,
+    /// The item is gone or is not as the user saw it.
+    Conflict,
     TimedOut,
     EventKit,
     Internal,

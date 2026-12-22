@@ -83,10 +83,23 @@ extension NewReminder {
     }
 }
 
+extension CompletionChange {
+    /// Whether the reminder still is as the user saw it and is not `completed` yet. The external
+    /// identifier does not count, because a sync can set a new one.
+    func fits(_ current: ReminderItem, isCompleted: Bool) -> Bool {
+        isCompleted != completed && current.id == seen.id && current.title == seen.title
+            && current.listName == seen.listName && current.due == seen.due
+            && current.isRecurring == seen.isRecurring
+    }
+}
+
 extension Due {
     /// Returns nil when the components do not form a date.
     init?(_ components: DateComponents, local: TimeZone) {
         let calendar = Calendar.gregorian(in: components.timeZone ?? local)
+        // The JSON has whole seconds, and what comes back must be equal.
+        var components = components
+        components.nanosecond = nil
         guard components.year != nil, components.month != nil, components.day != nil,
             let date = calendar.date(from: components)
         else { return nil }

@@ -17,6 +17,7 @@ swift!(fn deskloom_request_access(kind: &SRString) -> SRString);
 swift!(fn deskloom_events(range: &SRString) -> SRString);
 swift!(fn deskloom_incomplete_reminders() -> SRString);
 swift!(fn deskloom_add_reminder(reminder: &SRString) -> SRString);
+swift!(fn deskloom_set_reminder_completed(change: &SRString) -> SRString);
 
 extern "C" {
     fn deskloom_observe_changes(callback: extern "C" fn());
@@ -44,6 +45,23 @@ impl CalendarProvider for EventKitCalendar {
     fn add_reminder(&self, reminder: &NewReminder) -> Result<Reminder, CalendarError> {
         call_with(reminder, |json| unsafe { deskloom_add_reminder(json) })
     }
+
+    fn set_reminder_completed(
+        &self,
+        seen: &Reminder,
+        completed: bool,
+    ) -> Result<(), CalendarError> {
+        let change = CompletionChange { seen, completed };
+        call_with(&change, |json| unsafe {
+            deskloom_set_reminder_completed(json)
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct CompletionChange<'a> {
+    seen: &'a Reminder,
+    completed: bool,
 }
 
 static ON_CHANGE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
@@ -169,12 +187,14 @@ mod tests {
     fn decodes_reminders_with_each_kind_of_due_date() {
         let reminders: Vec<Reminder> = decode(
             r#"{"ok":[
-                {"externalId":"a","title":"가","listName":"할 일","due":null},
-                {"externalId":"b","title":"나","listName":"할 일","due":{"kind":"date","date":"2026-03-10"}},
-                {"externalId":"c","title":"다","listName":"할 일","due":{"kind":"dateTime","at":"2026-03-10T00:00:00Z","timeZone":"Asia/Seoul"}}
+                {"id":"1","externalId":"a","title":"가","listName":"할 일","due":null,"isRecurring":false},
+                {"id":"2","externalId":"b","title":"나","listName":"할 일","due":{"kind":"date","date":"2026-03-10"},"isRecurring":true},
+                {"id":"3","externalId":"c","title":"다","listName":"할 일","due":{"kind":"dateTime","at":"2026-03-10T00:00:00Z","timeZone":"Asia/Seoul"},"isRecurring":false}
             ]}"#,
         )
         .unwrap();
+        assert_eq!(reminders[1].id, "2");
+        assert!(reminders[1].is_recurring);
         let dues: Vec<_> = reminders.into_iter().map(|r| r.due).collect();
         assert_eq!(
             dues,
@@ -232,6 +252,22 @@ mod tests {
             serde_json::to_string(&AccessKind::Reminders).unwrap(),
             r#""reminders""#
         );
+        let seen = Reminder {
+            id: "1".into(),
+            external_id: None,
+            title: "우유".into(),
+            list_name: "집".into(),
+            due: None,
+            is_recurring: true,
+        };
+        let change = CompletionChange {
+            seen: &seen,
+            completed: true,
+        };
+        assert_eq!(
+            serde_json::to_string(&change).unwrap(),
+            r#"{"seen":{"id":"1","externalId":null,"title":"우유","listName":"집","due":null,"isRecurring":true},"completed":true}"#
+        );
     }
 
     /// Goes through the real Swift library. The request is unreadable, so EventKit is not reached.
@@ -239,6 +275,11 @@ mod tests {
     fn swift_answers_an_unreadable_request_with_a_typed_error() {
         let error = call_with::<Vec<Event>>(&"읽을 수 없음", |json| unsafe {
             deskloom_events(json)
+        })
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        let error = call_with::<()>(&"읽을 수 없음", |json| unsafe {
+            deskloom_set_reminder_completed(json)
         })
         .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidInput);

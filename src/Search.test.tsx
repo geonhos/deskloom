@@ -307,6 +307,12 @@ test.each([
     "일정과 미리 알림",
   ],
   ["미리 알림", "reminders", { title: "우유", listName: "집", due: null }, "일정과 미리 알림"],
+  [
+    "마감일 있는 미리 알림",
+    "reminders",
+    { title: "우유", listName: "집", due: { kind: "date", date: "2026-12-24" } },
+    "오늘 할 일",
+  ],
 ])("a found item of %s shows its screen", async (_, kind, found, heading) => {
   files = () => ({ ...noFiles, ...(kind === "todos" && { todos: group(found) }) });
   calendar = () => ({ ...noCalendar, ...(kind !== "todos" && { [kind]: group(found) }) });

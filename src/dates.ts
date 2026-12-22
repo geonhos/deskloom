@@ -75,6 +75,20 @@ export function formatDueDay(date: string): string {
   return year === new Date().getFullYear() ? day : `${year}년 ${day}`;
 }
 
+/** The day in the local time zone, `YYYY-MM-DD`. */
+export function localDay(date: Date): string {
+  const pad = (value: number, length: number) => String(value).padStart(length, "0");
+  return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1, 2)}-${pad(date.getDate(), 2)}`;
+}
+
+export const formatTime = (at: string) => timeFormat.format(new Date(at));
+
+/** What a row says about its due day. */
+export function dueLabel({ overdue, later, done }: Record<"overdue" | "later" | "done", boolean>) {
+  if (overdue) return "기한 지남";
+  return later || done ? "마감" : "오늘 마감";
+}
+
 /** Builds a due date from the values of a date input and a time input. */
 export function dueFromInput(date: string, time: string): Due | null {
   if (!date) return null;

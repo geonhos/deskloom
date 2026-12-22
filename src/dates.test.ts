@@ -53,7 +53,14 @@ test("the form makes no due date, a date, or a local time", () => {
 });
 
 test("reminders are sorted by due date, with undated ones last", () => {
-  const reminder = (title: string, due: Due | null) => ({ externalId: title, title, listName: "", due });
+  const reminder = (title: string, due: Due | null) => ({
+    id: title,
+    externalId: title,
+    title,
+    listName: "",
+    due,
+    isRecurring: false,
+  });
   const sorted = sortByDue([
     reminder("없음", null),
     reminder("아침", { kind: "dateTime", at: "2026-03-10T00:00:00Z", timeZone: "Asia/Seoul" }),
