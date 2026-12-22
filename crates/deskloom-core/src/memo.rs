@@ -226,6 +226,14 @@ impl MemoStore {
         Ok(memo)
     }
 
+    /// The memo as its file holds it, without unsaved changes. A conflict if the file changed after
+    /// `memo` was loaded.
+    pub(crate) fn saved(&self, memo: &Memo) -> Result<Memo, StorageError> {
+        check_owner(memo, &self.folder)?;
+        storage::check_unchanged(&memo.path, &memo.disk_data)?;
+        Memo::parse(&memo.path, memo.disk_data.clone())
+    }
+
     /// Reads every file in the trash except those that Finder or the app makes. One that is not a
     /// visible memo file is a failure, so that it is reported.
     pub fn load_trash(&self) -> Result<Loaded<TrashedMemo>, StorageError> {

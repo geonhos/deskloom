@@ -1,5 +1,7 @@
 //! Files under a root folder that the caller supplies. Other devices and editors change them too.
 //! A file is never erased. It can only move to a free name, or to a trash that the caller supplies.
+//! The one exception is undoing a tidy, which erases two kinds of file that the app itself made: the
+//! tidy record, and an added todo whose file still holds exactly the bytes the tidy wrote.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -209,7 +211,7 @@ pub(crate) fn relocate(
     Err(StorageError::new(StorageErrorCode::Conflict, path, message))
 }
 
-fn check_unchanged(path: &Path, expected: &[u8]) -> Result<(), StorageError> {
+pub(crate) fn check_unchanged(path: &Path, expected: &[u8]) -> Result<(), StorageError> {
     reject_symlink(parent(path)?)?;
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Err(changed(path)),
@@ -218,7 +220,26 @@ fn check_unchanged(path: &Path, expected: &[u8]) -> Result<(), StorageError> {
     }
 }
 
-fn changed(path: &Path) -> StorageError {
+/// Erases a file that still holds `expected`. Only for the files named at the top of this module.
+///
+/// Returns false and leaves the file if it holds anything else or cannot be read. A file that is
+/// already gone counts as erased. A program outside this process can still write between the
+/// comparison and the removal.
+pub(crate) fn erase(path: &Path, expected: &[u8]) -> Result<bool, StorageError> {
+    let _guard = lock();
+    reject_symlink(parent(path)?)?;
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        _ if read(path).ok().as_deref() != Some(expected) => return Ok(false),
+        _ => {}
+    }
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(StorageError::io(path, error)),
+        _ => Ok(true),
+    }
+}
+
+pub(crate) fn changed(path: &Path) -> StorageError {
     let message = "the file changed on disk since it was loaded";
     StorageError::new(StorageErrorCode::Conflict, path, message)
 }
@@ -252,7 +273,7 @@ fn parent(path: &Path) -> Result<&Path, StorageError> {
     })
 }
 
-fn reject_symlink(path: &Path) -> Result<(), StorageError> {
+pub(crate) fn reject_symlink(path: &Path) -> Result<(), StorageError> {
     if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink()) {
         let message = "symbolic links are not followed";
         return Err(StorageError::new(
