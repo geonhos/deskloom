@@ -127,8 +127,8 @@ export function Memos({ version, opened: asked, onTidied }: MemosProps) {
   const editorBox = useRef<HTMLTextAreaElement>(null);
   const wasHidden = useRef(false);
   const wantsFocus = useRef(false);
-  /** The list is being read for the memo that search asked to open. */
-  const [isOpening, setIsOpening] = useState(false);
+  /** What search asked to open, if no file has it any more. */
+  const [missing, setMissing] = useState<typeof asked>();
 
   // A layout effect, so that the text is stored before anything else can happen.
   useLayoutEffect(() => setIsStoreFailing(!storeKept(kept)), [kept]);
@@ -178,9 +178,16 @@ export function Memos({ version, opened: asked, onTidied }: MemosProps) {
     // A new text box takes the focus by itself.
     wantsFocus.current = key === selected;
     setSelected(key);
+    setMissing(undefined);
     // The list can be older than what was found.
-    setIsOpening(true);
-    void reload().then(() => setIsOpening(false));
+    void reload();
+    // Its own list, because `reload` does not tell an answer that failed or that a later one replaced.
+    listMemos().then(
+      ({ memos }) => {
+        if (!memos.some((memo) => keyOf(memo) === key)) setMissing(asked);
+      },
+      () => {},
+    );
   }, [asked]);
 
   // Not before the trash is closed, because a hidden text box takes no focus.
@@ -205,8 +212,7 @@ export function Memos({ version, opened: asked, onTidied }: MemosProps) {
   const draft = selected === undefined ? undefined : drafts.get(selected);
   const item = listed.find((memo) => keyOf(memo) === selected);
   const memo = draft?.memo ?? item;
-  const isMissing =
-    asked !== undefined && selected === keyOf(asked) && data !== undefined && !memo && !isOpening;
+  const isMissing = missing !== undefined && missing === asked && selected === keyOf(missing) && !memo;
   const sameId = listed.filter((other) => other.id === memo?.id);
   const isDuplicate = sameId.some((other) => other.duplicateId);
   const obstacle = draft && obstacleOf(draft, data);
@@ -691,9 +697,14 @@ export function Memos({ version, opened: asked, onTidied }: MemosProps) {
       )}
       {error !== undefined && <ErrorNotice error={error} onRetry={reload} />}
       {isMissing && (
-        <p className="notice" role="alert">
-          검색한 메모를 찾을 수 없습니다. 그사이 삭제되었거나 바뀌었을 수 있습니다.
-        </p>
+        <div className="deleted">
+          <p role="alert">검색한 메모를 찾을 수 없습니다. 그사이 삭제되었거나 바뀌었을 수 있습니다.</p>
+          <div className="actions">
+            <button type="button" onClick={() => setSelected(undefined)}>
+              알림 닫기
+            </button>
+          </div>
+        </div>
       )}
       {data !== undefined && data.unreadable > 0 && (
         <p className="notice" role="status">

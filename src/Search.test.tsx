@@ -23,6 +23,8 @@ let root: Root;
 /** What each search command answers to a query. */
 let files: (query: string) => unknown;
 let calendar: (query: string) => unknown;
+/** What `list_memos` answers. */
+let list: () => unknown;
 
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -31,13 +33,14 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   files = () => noFiles;
   calendar = () => noCalendar;
+  const memos = [memo("a", "장보기"), memo("b", "치과 예약")];
+  list = () => ({ memos, unreadable: 0 });
   mockIPC(
     (command, args) => {
       const { query } = args as { query: string };
       if (command === "search_files") return files(query);
       if (command === "search_calendar") return calendar(query);
-      if (command === "list_memos")
-        return { memos: [memo("a", "장보기"), memo("b", "치과 예약")], unreadable: 0 };
+      if (command === "list_memos") return list();
       if (command === "list_todos") return { todos: [], unreadable: 0 };
       if (command === "calendar_access") return { events: "denied", reminders: "denied" };
       if (command === "tidy_state") return { consent: true };
@@ -239,8 +242,27 @@ test("a found memo that is gone by now is said to be missing", async () => {
   await press("Enter");
   expect(document.body.textContent).toContain("검색한 메모를 찾을 수 없습니다.");
 
-  await click(button("치과 예약"));
+  await click(button("알림 닫기"));
   expect(document.body.textContent).not.toContain("검색한 메모를 찾을 수 없습니다.");
+});
+
+test("a found memo is not said to be missing when the list cannot be read or is late", async () => {
+  files = () => ({ ...noFiles, memos: group(hit("new", "새 메모")) });
+  await search("새");
+  list = () => Promise.reject({ code: "io", message: "" });
+  await press("Enter");
+  expect(document.body.textContent).not.toContain("검색한 메모를 찾을 수 없습니다.");
+
+  const answers: ((value: unknown) => void)[] = [];
+  list = () => new Promise((resolve) => answers.push(resolve));
+  await search("새");
+  await press("Enter");
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  for (const answer of answers) {
+    expect(document.body.textContent).not.toContain("검색한 메모를 찾을 수 없습니다.");
+    await act(async () => answer({ memos: [memo("new", "새 메모")], unreadable: 0 }));
+  }
+  expect(editor()!.value).toBe("새 메모");
 });
 
 test("Cmd+F during a search puts the focus back into the box", async () => {
