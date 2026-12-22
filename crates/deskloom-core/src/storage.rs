@@ -6,7 +6,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Datelike, NaiveDateTime, SecondsFormat, SubsecRound, Timelike, Utc};
 use serde::{Deserialize, Serialize};
@@ -129,10 +129,30 @@ pub(crate) fn create(path: &Path, data: &[u8]) -> Result<(), StorageError> {
 ///
 /// A program outside this process can still write between the comparison and the rename.
 pub(crate) fn replace(path: &Path, expected: &[u8], data: &[u8]) -> Result<(), StorageError> {
-    // So that two saves in this process cannot both pass the comparison.
-    static LOCK: Mutex<()> = Mutex::new(());
-    let _guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _guard = lock();
+    replace_locked(path, expected, data)
+}
 
+/// Replaces a file with what `change` makes of its current bytes. Other changes in this process
+/// wait, so none of them is lost.
+pub(crate) fn update<T, E: From<StorageError>>(
+    path: &Path,
+    change: impl FnOnce(&[u8]) -> Result<(Vec<u8>, T), E>,
+) -> Result<T, E> {
+    let _guard = lock();
+    let current = read(path)?;
+    let (data, value) = change(&current)?;
+    replace_locked(path, &current, &data)?;
+    Ok(value)
+}
+
+/// So that two writes in this process cannot both pass the comparison.
+fn lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn replace_locked(path: &Path, expected: &[u8], data: &[u8]) -> Result<(), StorageError> {
     let conflict = || {
         let message = "the file changed on disk since it was loaded";
         StorageError::new(StorageErrorCode::Conflict, path, message)
