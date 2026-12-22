@@ -185,7 +185,6 @@ test("a second press while a tidy runs sends nothing", async () => {
   await click("정리");
   expect(shown()).toContain("Claude가 정리하는 중입니다.");
   await click("정리하는 중");
-  await act(async () => checkbox().click());
   expect(calls).toHaveLength(1);
   await act(async () => held!.shift()!());
   expect(shown()).toContain("정리했습니다.");
@@ -264,6 +263,47 @@ test("the consent can be withdrawn during the first tidy, which then shows no re
   expect(alerts()).toEqual([]);
   expect(shown()).not.toContain("정리했습니다.");
   expect(findButton("정리")!.getAttribute("aria-disabled")).not.toBe("true");
+});
+
+test.each(["excluded", "conflict"])(
+  "an exclusion during a tidy reaches the parent, and the tidy it stops (%s) shows nothing",
+  async (code) => {
+    held = [];
+    await open();
+    await click("정리");
+    await act(async () => checkbox().click());
+    expect(calls.at(-1)).toEqual(["set_excluded_from_ai", { id, revision: "saved", excluded: true }]);
+    expect(changes).toEqual([{ from: "saved", memo: text(id, "marked") }]);
+    expect(checkbox().checked).toBe(true);
+
+    failure = { command: "tidy_memo", code };
+    await act(async () => held!.shift()!());
+    expect(changes).toEqual([{ from: "saved", memo: text(id, "marked") }, undefined]);
+    expect(shown()).toContain("이제 이 메모를 보내지 않으며, 끝나지 않은 정리는 중단합니다.");
+    expect(alerts()).toEqual([]);
+    expect(shown()).not.toContain("정리했습니다.");
+    expect(shown()).not.toContain("정리하는 중");
+  },
+);
+
+test("an exclusion that fails, which is told, or is cancelled does not stop the tidy", async () => {
+  held = [];
+  await open();
+  await click("정리");
+  save = async () => undefined;
+  await act(async () => checkbox().click());
+  expect(calls).toHaveLength(1);
+  expect(shown()).not.toContain("이제 이 메모를 보내지 않으며");
+
+  save = async () => text(id, "saved");
+  failure = { command: "set_excluded_from_ai", code: "io" };
+  await act(async () => checkbox().click());
+  expect(alerts()).toEqual([expect.stringContaining("파일을 읽거나 쓰지 못했습니다.")]);
+  expect(shown()).not.toContain("이제 이 메모를 보내지 않으며");
+  expect(checkbox().checked).toBe(false);
+  expect(shown()).toContain("Claude가 정리하는 중입니다.");
+  await act(async () => held!.shift()!());
+  expect(shown()).toContain("정리했습니다.");
 });
 
 test("a withdrawal that fails is told, and can be tried again", async () => {

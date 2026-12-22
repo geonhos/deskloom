@@ -3,12 +3,17 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use crate::ai::{AiError, Permission};
 use crate::memo::{Memo, MemoStore};
 use crate::settings::SettingsStore;
 use crate::storage::StorageError;
+
+/// How long a change waits for the calls that it stopped. They need far less, unless the system is
+/// very busy.
+const END_LIMIT: Duration = Duration::from_secs(2);
 
 /// Clones share their calls. Use one per root. It blocks on file access, so never use it on the UI
 /// thread.
@@ -17,6 +22,9 @@ pub struct AiGate {
     memos: MemoStore,
     settings: SettingsStore,
     calls: Arc<Mutex<Calls>>,
+    /// Signalled when a call ends.
+    ended: Arc<Condvar>,
+    end_limit: Duration,
 }
 
 /// The ids of the memos that have a call, and why it must stop.
@@ -28,6 +36,8 @@ impl AiGate {
             memos: MemoStore::new(&root),
             settings: SettingsStore::new(&root),
             calls: Arc::default(),
+            ended: Arc::default(),
+            end_limit: END_LIMIT,
         }
     }
 
@@ -35,8 +45,9 @@ impl AiGate {
         self.settings.has_ai_consent()
     }
 
-    /// Once a withdrawal returns, no memo is sent any more. The running calls stop, and nothing of
-    /// them is applied, even if the user agrees again.
+    /// A withdrawal stops the running calls, and nothing of them is applied, even if the user agrees
+    /// again. It returns once they have ended, so no memo is sent after that. The exception is a call
+    /// that takes longer than `END_LIMIT` to end, which can still be sending its memo.
     pub fn set_consent(&self, consent: bool) -> Result<(), StorageError> {
         let mut calls = self.lock();
         if !consent {
@@ -45,12 +56,16 @@ impl AiGate {
                 stop.get_or_insert(AiError::NoConsent);
             }
         }
-        self.settings.set_ai_consent(consent)
+        self.settings.set_ai_consent(consent)?;
+        if !consent {
+            self.wait_for_end(calls, |calls| calls.values().any(Option::is_some));
+        }
+        Ok(())
     }
 
     /// Excludes the memo from AI or includes it, and leaves its text and updated time. Unsaved
-    /// changes in `memo` are ignored. Once an exclusion returns, the memo is not sent any more, and
-    /// a call that has it stops.
+    /// changes in `memo` are ignored. An exclusion stops the call that has the memo and returns once
+    /// it has ended, with the same exception as a withdrawal.
     pub fn set_excluded(&self, memo: &Memo, excluded: bool) -> Result<Memo, StorageError> {
         let mut calls = self.lock();
         let mut memo = self.memos.saved(memo)?;
@@ -60,8 +75,18 @@ impl AiGate {
         }
         if let Some(stop) = calls.get_mut(memo.id()).filter(|_| excluded) {
             stop.get_or_insert(AiError::ExcludedFromAi);
+            self.wait_for_end(calls, |calls| matches!(calls.get(memo.id()), Some(Some(_))));
         }
         Ok(memo)
+    }
+
+    /// Waits while `is_ending` holds, up to the limit. The lock is free meanwhile, because the calls
+    /// need it to end.
+    fn wait_for_end(&self, calls: MutexGuard<'_, Calls>, is_ending: impl Fn(&Calls) -> bool) {
+        let waited = self
+            .ended
+            .wait_timeout_while(calls, self.end_limit, |calls| is_ending(calls));
+        drop(waited);
     }
 
     /// The call for `memo`, which must be asked before anything is sent. `None` if the memo has one
@@ -126,6 +151,7 @@ impl Permission for AiCall<'_> {
 impl Drop for AiCall<'_> {
     fn drop(&mut self) {
         self.gate.lock().remove(self.memo.id());
+        self.gate.ended.notify_all();
     }
 }
 
@@ -141,7 +167,9 @@ mod tests {
 
     fn gate() -> (TempDir, AiGate, Memo) {
         let root = tempfile::tempdir().unwrap();
-        let gate = AiGate::new(root.path());
+        let mut gate = AiGate::new(root.path());
+        // Some tests keep a stopped call.
+        gate.end_limit = Duration::from_millis(50);
         gate.set_consent(true).unwrap();
         let now = "2026-03-10T00:00:00Z".parse().unwrap();
         let memo = gate.memos.create("a", now).unwrap();
@@ -158,6 +186,34 @@ mod tests {
         assert_eq!(call.while_allowed(|| 1), Err(AiError::NoConsent));
         drop(call);
         assert_eq!(gate.start(&memo).unwrap().while_allowed(|| 1), Ok(1));
+    }
+
+    #[test]
+    fn a_withdrawal_and_an_exclusion_return_when_the_call_has_ended() {
+        let (_root, mut gate, memo) = gate();
+        gate.end_limit = Duration::from_secs(60);
+        let changes: [&(dyn Fn() + Sync); 2] = [&|| gate.set_consent(false).unwrap(), &|| {
+            drop(gate.set_excluded(&memo, true).unwrap())
+        }];
+        for change in changes {
+            gate.set_consent(true).unwrap();
+            let call = gate.start(&memo).unwrap();
+            let (sender, receiver) = mpsc::channel();
+            thread::scope(|scope| {
+                scope.spawn(move || {
+                    change();
+                    sender.send(()).unwrap();
+                });
+                // The call can still use the gate while the change waits.
+                while call.check().is_ok() {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                let early = receiver.recv_timeout(Duration::from_millis(100));
+                assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
+                drop(call);
+                receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+            });
+        }
     }
 
     #[test]
