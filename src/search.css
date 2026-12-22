@@ -1,0 +1,54 @@
+nav .search-open {
+  margin-left: auto;
+}
+
+.search > input {
+  margin-bottom: 16px;
+}
+
+.search > section {
+  margin-top: 24px;
+}
+
+.search h2 {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.search li {
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.search li button {
+  display: grid;
+  width: 100%;
+  height: auto;
+  padding: 8px;
+  border: 0;
+  background: transparent;
+  line-height: 1.6;
+  text-align: left;
+}
+
+.search li button:hover {
+  background: var(--bg-subtle);
+}
+
+/* The secondary text colour keeps its contrast on the hovered row; the muted one does not. */
+.search li button:hover .detail {
+  color: var(--text-secondary);
+}
+
+.search .snippet {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.search section > p {
+  margin-top: 8px;
+}
