@@ -310,6 +310,10 @@ p.notice[role="alert"],
   align-items: center;
 }
 
+.editor > header button {
+  flex: none;
+}
+
 @media (min-width: 760px) {
   .memos.editing {
     grid-template-columns: 2fr 3fr;

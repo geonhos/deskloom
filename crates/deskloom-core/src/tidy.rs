@@ -906,6 +906,35 @@ mod tests {
     }
 
     #[test]
+    fn undo_leaves_a_deleted_todo_in_the_trash() {
+        let root = Root::new();
+        root.write("memos/a.md", MEMO);
+        let applied = root.tidy.apply(&ai_result(), &root.memo("a.md"), t0());
+        let (_, record) = applied.unwrap();
+        let [one, two, three] = record.todos() else {
+            panic!("{record:?}");
+        };
+        let edited = root.todos.edit(one.id(), "one, edited", None).unwrap();
+        let edited = root.todos.trash(&edited, later()).unwrap();
+        let unchanged = root.todos.trash(two, later()).unwrap();
+        // This one is back before the undo.
+        let restored = root.todos.trash(three, later()).unwrap();
+        root.todos.restore(&restored).unwrap();
+
+        let outcome = root.tidy.undo(record.id()).unwrap();
+
+        assert!(outcome.kept_todo_ids.is_empty());
+        assert_eq!(metadata(&root.memo("a.md")), [Some("mine"), None, None]);
+        assert_eq!(root.todo_titles(), [""; 0]);
+        assert!(root.record_ids("a").is_empty());
+        assert_eq!(root.todos.load_trash().unwrap().items.len(), 2);
+        // They come back only when the user asks for them.
+        root.todos.restore(&edited).unwrap();
+        root.todos.restore(&unchanged).unwrap();
+        assert_eq!(root.todo_titles(), ["one, edited", "two"]);
+    }
+
+    #[test]
     fn undo_fails_and_keeps_the_record_while_the_memo_cannot_be_read() {
         // Under its own name or a new one, with or without a readable copy that has the same id.
         for (file, copy) in [("a.md", true), ("renamed.md", true), ("renamed.md", false)] {

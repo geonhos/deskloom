@@ -5,12 +5,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
 import type { Todo, TodoList } from "./todos.ts";
+import type { Trashed } from "./trash.ts";
 
 let root: Root;
 /** What `list_todos` answers. */
 let stored: TodoList;
 /** The todo writes the UI asked for. */
 let writes: [string, unknown][];
+/** The todos in the trash, by the revision they have there. */
+let trashed: Map<string, Todo>;
+/** What `list_trash` answers besides them. */
+let otherTrash: Trashed[];
 /** When set, every todo command, or only `list_todos`, fails with this code. */
 let failure: { code: string; of: "writes" | "list" } | undefined;
 /** When set, writes answer only when the test runs what is pushed here. */
@@ -18,6 +23,7 @@ let held: (() => void)[] | undefined;
 
 const todo = (id: string, title: string, more: Partial<Todo> = {}): Todo => ({
   id,
+  revision: `${id}-1`,
   title,
   due: null,
   done: false,
@@ -38,6 +44,8 @@ beforeEach(() => {
     unreadable: 0,
   };
   writes = [];
+  trashed = new Map();
+  otherTrash = [];
   failure = undefined;
   held = undefined;
   localStorage.clear();
@@ -49,19 +57,51 @@ beforeEach(() => {
         if (failure?.of === "list") return Promise.reject({ code: failure.code, message: "" });
         return structuredClone(stored);
       }
+      if (command === "list_trash") {
+        const items = [...trashed].map(
+          ([revision, { title, due, done }]): Trashed => ({
+            kind: "todo",
+            revision,
+            title,
+            due,
+            done,
+            deletedAt: "2026-03-10T03:00:00Z",
+          }),
+        );
+        return { items: [...items, ...otherTrash], unreadable: 0 };
+      }
       writes.push([command, args]);
       if (failure?.of === "writes") return Promise.reject({ code: failure.code, message: "" });
+      const answer = <T,>(value: T) =>
+        held ? new Promise<T>((resolve) => held!.push(() => resolve(value))) : value;
+      const { revision } = args as { revision?: string };
+      if (command === "delete_todo") {
+        const wanted = stored.todos.find((other) => other.revision === revision);
+        if (!wanted) return Promise.reject({ code: "conflict", message: "" });
+        stored.todos = stored.todos.filter((other) => other !== wanted);
+        trashed.set(`trashed-${revision}`, wanted);
+        return answer(`trashed-${revision}`);
+      }
+      if (command === "restore_todo" || command === "discard_todo") {
+        const taken = trashed.get(revision!);
+        if (!taken) return Promise.reject({ code: "conflict", message: "" });
+        trashed.delete(revision!);
+        if (command === "discard_todo") return answer(null);
+        stored.todos = [taken, ...stored.todos];
+        return answer(taken);
+      }
       const { id = "new", title, due } = args as { id?: string; title?: string; due?: string | null };
       const old = stored.todos.find((other) => other.id === id) ?? todo(id, "");
       const saved: Todo = {
         ...old,
+        revision: old.revision.replace(/\d+$/, (number) => `${Number(number) + 1}`),
         ...(command === "add_todo" || command === "edit_todo"
           ? { title: title!, due: due!, later: due! > "2026-03-10", overdue: false }
           : { done: command === "complete_todo" }),
       };
       stored.todos = stored.todos.filter((other) => other.id !== id);
       if (!saved.later || saved.done) stored.todos.push(saved);
-      return held ? new Promise((resolve) => held!.push(() => resolve(saved))) : saved;
+      return answer(saved);
     },
     { shouldMockEvents: true },
   );
@@ -80,7 +120,9 @@ const click = (element: HTMLElement) => act(async () => element.click());
 
 const button = (name: string) =>
   [...document.querySelectorAll("button")].find(
-    (button) => (button.getAttribute("aria-label") ?? button.textContent) === name,
+    (button) =>
+      (button.getAttribute("aria-label") ?? button.textContent) === name &&
+      !button.closest("[hidden]"),
   )!;
 
 async function open() {
@@ -118,7 +160,7 @@ const newDue = () => field("할 일 추가", "마감일 (선택)");
 test("the list shows overdue and done todos", async () => {
   await open();
 
-  expect(rows()).toEqual(["보고서기한 지남 · 3월 8일수정", "우유수정", "운동수정"]);
+  expect(rows()).toEqual(["보고서기한 지남 · 3월 8일수정삭제", "우유수정삭제", "운동수정삭제"]);
   expect([0, 1, 2].map((index) => checkbox(index).checked)).toEqual([false, false, true]);
   expect(document.querySelectorAll(".todo")[2].className).toBe("todo done");
 });
@@ -142,7 +184,7 @@ test("Enter adds a todo and clears the input", async () => {
 
   expect(writes).toEqual([["add_todo", { title: "빨래", due: null }]]);
   expect(newTitle().value).toBe("");
-  expect(rows().at(-1)).toBe("빨래수정");
+  expect(rows().at(-1)).toBe("빨래수정삭제");
 });
 
 test.each([
@@ -245,7 +287,7 @@ test("the list is read again when the window gets focus", async () => {
 
   await focusWindow();
 
-  expect(rows()).toEqual(["청소수정"]);
+  expect(rows()).toEqual(["청소수정삭제"]);
 });
 
 test("readable todos are shown next to the unreadable count", async () => {
@@ -280,7 +322,7 @@ test("a checkbox keeps the focus while it is saved and after its row moves", asy
   expect(box.getAttribute("aria-disabled")).toBe("true");
 
   await release();
-  expect(rows().at(-1)).toBe("우유수정");
+  expect(rows().at(-1)).toBe("우유수정삭제");
   expect(checkbox(2)).toBe(box);
   expect(document.activeElement).toBe(box);
 });
@@ -288,7 +330,7 @@ test("a checkbox keeps the focus while it is saved and after its row moves", asy
 test("a due day of another year is shown with the year", async () => {
   stored.todos = [todo("a", "보고서", { due: "2025-12-30", overdue: true })];
   await open();
-  expect(rows()).toEqual(["보고서기한 지남 · 2025년 12월 30일수정"]);
+  expect(rows()).toEqual(["보고서기한 지남 · 2025년 12월 30일수정삭제"]);
 
   await type(newTitle(), "여행");
   await type(newDue(), "2027-01-05");
@@ -410,5 +452,187 @@ test("the list is read again after the day changes, also after sleep", async () 
   vi.setSystemTime(new Date("2026-03-11T08:00:00+09:00"));
   await act(() => vi.advanceTimersByTimeAsync(60_000));
 
-  expect(rows()).toEqual(["청소수정"]);
+  expect(rows()).toEqual(["청소수정삭제"]);
+});
+
+const DELETED = "‘우유’ 할 일을 휴지통으로 옮겼습니다.";
+const trashRow = (title: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>(".memo-list button")].find(
+    (row) => !row.closest("[hidden]") && row.querySelector(".title")?.textContent === title,
+  )!;
+
+test("a deleted todo leaves the list and comes back with undo", async () => {
+  await open();
+  button("우유 삭제").focus();
+  await click(button("우유 삭제"));
+
+  expect(writes).toEqual([["delete_todo", { id: "b", revision: "b-1" }]]);
+  expect(rows()).toHaveLength(2);
+  expect(text()).toContain(DELETED);
+  expect(document.activeElement).toBe(button("되돌리기"));
+
+  await click(button("되돌리기"));
+  expect(writes[1]).toEqual(["restore_todo", { revision: "trashed-b-1" }]);
+  expect(rows()).toHaveLength(3);
+  expect(text()).not.toContain(DELETED);
+  expect(document.activeElement).toBe(button("우유 수정"));
+});
+
+test("undo takes the focus when a click left it in the quick add", async () => {
+  await open();
+  newTitle().focus();
+  await click(button("우유 삭제"));
+
+  expect(document.activeElement).toBe(button("되돌리기"));
+});
+
+test("a finished delete leaves the focus where the user went", async () => {
+  await open();
+  held = [];
+  button("우유 삭제").focus();
+  await click(button("우유 삭제"));
+  newTitle().focus();
+  await release();
+
+  expect(text()).toContain(DELETED);
+  expect(document.activeElement).toBe(newTitle());
+});
+
+test("a todo is deleted in the version that the last change made", async () => {
+  await open();
+  await click(checkbox(1));
+  await click(button("우유 삭제"));
+
+  expect(writes.at(-1)).toEqual(["delete_todo", { id: "b", revision: "b-2" }]);
+  expect(rows()).toHaveLength(2);
+});
+
+test("a todo that changed elsewhere is not deleted, and its new version is shown", async () => {
+  await open();
+  stored.todos[1] = todo("b", "두유", { revision: "b-9" });
+  await click(button("우유 삭제"));
+
+  expect(text()).toContain("‘우유’ 할 일이 다른 곳에서 바뀌었거나 없어져 삭제하지 않았습니다.");
+  expect(rows()[1]).toBe("두유수정삭제");
+
+  await click(button("두유 삭제"));
+  expect(rows()).toHaveLength(2);
+  expect(text()).not.toContain("삭제하지 않았습니다.");
+});
+
+test("Cmd+Shift+Delete deletes the todo whose row has the focus, but not one that is being edited", async () => {
+  const keys = { key: "Backspace", metaKey: true, shiftKey: true };
+  await open();
+  await press(checkbox(1), { ...keys, shiftKey: false });
+  await press(checkbox(1), { ...keys, repeat: true });
+  await press(newTitle(), keys);
+  await click(button("보고서 수정"));
+  await press(field("할 일 수정", "할 일"), keys);
+  expect(writes).toEqual([]);
+
+  // The first checkbox, because the row of the edit has none.
+  await press(checkbox(0), keys);
+  expect(writes).toEqual([["delete_todo", { id: "b", revision: "b-1" }]]);
+});
+
+test("a second press during a delete or an undo asks for nothing", async () => {
+  await open();
+  held = [];
+  const remove = button("우유 삭제");
+  await click(remove);
+  await act(async () => checkbox(1).click());
+  await click(remove);
+  expect(writes).toHaveLength(1);
+  await release();
+
+  const undo = button("되돌리기");
+  await click(undo);
+  await click(undo);
+  expect(writes).toHaveLength(2);
+});
+
+test.each([
+  ["conflict", "휴지통의 할 일이 바뀌었거나 없어져 되돌리지 않았습니다."],
+  ["alreadyExists", "같은 할 일 파일이 이미 있어 되돌리지 않았습니다."],
+])("an undo that fails with %s says why and keeps the notice", async (code, message) => {
+  await open();
+  await click(button("우유 삭제"));
+  failure = { code, of: "writes" };
+  await click(button("되돌리기"));
+
+  expect(text()).toContain(message);
+  expect(text()).toContain(DELETED);
+  expect(rows()).toHaveLength(2);
+});
+
+test("the trash shows memos and todos, and a todo can be restored from it", async () => {
+  trashed.set("trashed-d-1", todo("d", "청소", { due: "2026-03-20", done: true }));
+  const deletedAt = "2026-03-09T03:00:00Z";
+  otherTrash = [{ kind: "memo", revision: "c", title: null, body: "옛 메모", deletedAt }];
+  await open();
+  await click(button("휴지통"));
+
+  expect(trashRow("청소").textContent).toBe("청소할 일 · 3월 10일 12:00 삭제");
+  expect(trashRow("옛 메모").textContent).toBe("옛 메모메모 · 3월 9일 12:00 삭제");
+  await click(trashRow("청소"));
+  expect(document.querySelector(".editor")!.textContent).toContain("마감 · 3월 20일 · 완료함");
+
+  await click(button("되돌리기"));
+  expect(writes).toEqual([["restore_todo", { revision: "trashed-d-1" }]]);
+  expect(text()).toContain("‘청소’ 할 일을 되돌렸습니다.");
+  await click(button("할 일로 돌아가기"));
+  expect(rows()).toHaveLength(4);
+});
+
+test("a todo can be moved from the trash to the trash of the Mac, and then has no undo", async () => {
+  await open();
+  await click(button("우유 삭제"));
+  await click(button("휴지통"));
+  await click(trashRow("우유"));
+  await click(button("Mac 휴지통으로 옮기기"));
+
+  expect(writes.at(-1)).toEqual(["discard_todo", { revision: "trashed-b-1" }]);
+  expect(text()).toContain("‘우유’ 할 일을 Mac 휴지통으로 옮겼습니다.");
+  await click(button("할 일로 돌아가기"));
+  expect(button("되돌리기")).toBeUndefined();
+});
+
+test.each([
+  ["conflict", "휴지통의 할 일이 바뀌었거나 없어져 옮기지 않았습니다."],
+  ["io", "할 일 파일을 읽거나 쓰지 못했습니다."],
+])("a todo that cannot be taken from the trash (%s) stays there", async (code, message) => {
+  trashed.set("trashed-d-1", todo("d", "청소"));
+  await open();
+  await click(button("휴지통"));
+  await click(trashRow("청소"));
+  failure = { code, of: "writes" };
+  await click(button("되돌리기"));
+
+  expect(text()).toContain(message);
+  expect(trashRow("청소")).toBeDefined();
+});
+
+test("the trash of the memo view and the today screen follow each other", async () => {
+  await open();
+  await click(button("메모"));
+  await click(button("휴지통"));
+  await click(button("오늘 할 일"));
+  await click(button("우유 삭제"));
+
+  await click(button("메모"));
+  await click(trashRow("우유"));
+  await click(button("되돌리기"));
+  await click(button("오늘 할 일"));
+
+  expect(rows()).toHaveLength(3);
+});
+
+test("an open edit stays while the trash is open", async () => {
+  await open();
+  await click(button("우유 수정"));
+  await type(field("할 일 수정", "할 일"), "두유");
+  await click(button("휴지통"));
+  await click(button("할 일로 돌아가기"));
+
+  expect(field("할 일 수정", "할 일").value).toBe("두유");
 });

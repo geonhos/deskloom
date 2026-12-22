@@ -12,6 +12,7 @@ use deskloom_core::calendar::{
 };
 use deskloom_core::memo::{Memo, MemoStore, TrashedMemo};
 use deskloom_core::storage::{StorageError, StorageErrorCode};
+use deskloom_core::todo::{TodoStore, TrashedTodo};
 use serde::{Deserialize, Serialize};
 use tauri::{
     async_runtime::spawn_blocking,
@@ -26,8 +27,8 @@ type Provider = Arc<dyn CalendarProvider>;
 /// Moves a file to the system trash.
 pub type MoveToTrash = fn(&Path) -> io::Result<()>;
 
-/// The memo commands also need a managed [`MemoStore`] and [`MoveToTrash`]. The caller adds the store
-/// once it knows the folder.
+/// The memo commands also need a managed [`MemoStore`], [`TodoStore`] and [`MoveToTrash`]. The caller
+/// adds the stores once it knows the folder.
 pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<R> {
     builder
         .manage(provider)
@@ -53,7 +54,10 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             todo_commands::add_todo,
             todo_commands::edit_todo,
             todo_commands::complete_todo,
-            todo_commands::uncomplete_todo
+            todo_commands::uncomplete_todo,
+            todo_commands::delete_todo,
+            todo_commands::restore_todo,
+            todo_commands::discard_todo
         ])
 }
 
@@ -208,15 +212,22 @@ async fn restore_memo(
     .await
 }
 
+/// Lists the memos and the todos in the app's trash together.
 #[tauri::command]
-async fn list_trash(store: State<'_, MemoStore>) -> Result<TrashList, MemoError> {
-    with_store(&store, |store| {
-        let loaded = store.load_trash()?;
-        let mut memos: Vec<_> = loaded.items.iter().map(TrashedView::new).collect();
-        memos.sort_by_key(|memo| Reverse(memo.deleted_at));
+async fn list_trash(
+    store: State<'_, MemoStore>,
+    todos: State<'_, TodoStore>,
+) -> Result<TrashList, MemoError> {
+    let todos = todos.inner().clone();
+    with_store(&store, move |store| {
+        let (memos, todos) = (store.load_trash()?, todos.load_trash()?);
+        let memo_views = memos.items.iter().map(TrashedView::of_memo);
+        let todo_views = todos.items.iter().map(TrashedView::of_todo);
+        let mut items: Vec<_> = memo_views.chain(todo_views).collect();
+        items.sort_by_key(|item| Reverse(item.deleted_at));
         Ok(TrashList {
-            memos,
-            unreadable: loaded.failures.len(),
+            items,
+            unreadable: memos.failures.len() + todos.failures.len(),
         })
     })
     .await
@@ -283,8 +294,8 @@ impl MemoView {
 
 #[derive(Debug, Serialize)]
 struct TrashList {
-    memos: Vec<TrashedView>,
-    /// How many files in the trash could not be read or are not memos.
+    items: Vec<TrashedView>,
+    /// How many files in the trash could not be read or are neither memos nor todos.
     unreadable: usize,
 }
 
@@ -292,19 +303,48 @@ struct TrashList {
 #[serde(rename_all = "camelCase")]
 struct TrashedView {
     revision: String,
-    title: Option<String>,
-    body: String,
     deleted_at: Option<DateTime<Utc>>,
+    #[serde(flatten)]
+    content: TrashedContent,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum TrashedContent {
+    Memo {
+        title: Option<String>,
+        body: String,
+    },
+    Todo {
+        title: String,
+        due: Option<String>,
+        done: bool,
+    },
 }
 
 impl TrashedView {
-    fn new(trashed: &TrashedMemo) -> Self {
+    fn of_memo(trashed: &TrashedMemo) -> Self {
         let memo = trashed.memo();
         Self {
             revision: memo.revision(),
-            title: memo.title.clone(),
-            body: memo.body.replace("\r\n", "\n"),
             deleted_at: trashed.deleted_at(),
+            content: TrashedContent::Memo {
+                title: memo.title.clone(),
+                body: memo.body.replace("\r\n", "\n"),
+            },
+        }
+    }
+
+    fn of_todo(trashed: &TrashedTodo) -> Self {
+        let todo = trashed.todo();
+        Self {
+            revision: trashed.revision(),
+            deleted_at: trashed.deleted_at(),
+            content: TrashedContent::Todo {
+                title: todo.title.clone(),
+                due: todo.due.map(|due| due.to_string()),
+                done: todo.completed_at.is_some(),
+            },
         }
     }
 }
@@ -537,6 +577,7 @@ mod tests {
     fn memo_window(root: &Path) -> WebviewWindow<MockRuntime> {
         let window = window(vec![]);
         window.manage(MemoStore::new(root));
+        window.manage(TodoStore::new(root));
         window.manage::<MoveToTrash>(|path| {
             let trash = path.ancestors().nth(2).unwrap().join("system-trash");
             fs::create_dir_all(&trash)?;
@@ -634,41 +675,49 @@ mod tests {
     }
 
     #[test]
-    fn the_trash_is_listed_newest_first_and_one_memo_can_be_discarded() {
+    fn the_trash_lists_memos_and_todos_newest_first_and_one_memo_can_be_discarded() {
         let root = tempfile::tempdir().unwrap();
         let window = memo_window(root.path());
         let trash = root.path().join("trash");
         let list_trash = || invoke(&window, "list_trash", json!({})).unwrap();
-        assert_eq!(list_trash(), json!({ "memos": [], "unreadable": 0 }));
+        assert_eq!(list_trash(), json!({ "items": [], "unreadable": 0 }));
         fs::create_dir(&trash).unwrap();
         for (name, content) in [
             ("20260310T000000000Z-old.md", b"old\r\ntext".as_slice()),
             ("20261222T121226123Z-new.md", b"---\ntitle: New\n---\nnew"),
             ("moved by hand.md", b"by hand"),
+            (
+                "20260601T000000000Z-0B8E6C1A-3D52-4F0B-9C77-5A1E2F4D8B90.json",
+                br#"{"id":"0B8E6C1A-3D52-4F0B-9C77-5A1E2F4D8B90","title":"Todo","createdAt":"2026-03-10T00:00:00Z","due":"2026-03-11"}"#,
+            ),
             ("bad.md", &[0xff, 0xfe]),
+            ("bad.json", b"{"),
+            (".hidden.json", b"{}"),
+            ("notes.txt", b"text"),
         ] {
             fs::write(trash.join(name), content).unwrap();
         }
 
         let listed = list_trash();
-        assert_eq!(listed["unreadable"], 1);
-        let mut memos = listed["memos"].as_array().unwrap().clone();
-        let revisions: Vec<_> = memos
+        assert_eq!(listed["unreadable"], 4);
+        let mut items = listed["items"].as_array().unwrap().clone();
+        let revisions: Vec<_> = items
             .iter_mut()
-            .map(|memo| memo.as_object_mut().unwrap().remove("revision").unwrap())
+            .map(|item| item.as_object_mut().unwrap().remove("revision").unwrap())
             .collect();
         assert_eq!(
-            memos,
+            items,
             [
-                json!({ "title": "New", "body": "new", "deletedAt": "2026-12-22T12:12:26.123Z" }),
-                json!({ "title": null, "body": "old\ntext", "deletedAt": "2026-03-10T00:00:00Z" }),
-                json!({ "title": null, "body": "by hand", "deletedAt": null }),
+                json!({ "kind": "memo", "title": "New", "body": "new", "deletedAt": "2026-12-22T12:12:26.123Z" }),
+                json!({ "kind": "todo", "title": "Todo", "due": "2026-03-11", "done": false, "deletedAt": "2026-06-01T00:00:00Z" }),
+                json!({ "kind": "memo", "title": null, "body": "old\ntext", "deletedAt": "2026-03-10T00:00:00Z" }),
+                json!({ "kind": "memo", "title": null, "body": "by hand", "deletedAt": null }),
             ]
         );
 
-        let discard = || invoke(&window, "discard_memo", json!({ "revision": revisions[1] }));
+        let discard = || invoke(&window, "discard_memo", json!({ "revision": revisions[2] }));
         discard().unwrap();
-        assert_eq!(list_trash()["memos"].as_array().unwrap().len(), 2);
+        assert_eq!(list_trash()["items"].as_array().unwrap().len(), 3);
         let discarded = root.path().join("system-trash/20260310T000000000Z-old.md");
         assert_eq!(fs::read(discarded).unwrap(), b"old\r\ntext");
         assert_eq!(discard().unwrap_err()["code"], "conflict");

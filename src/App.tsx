@@ -22,7 +22,7 @@ export function App() {
   /** Goes up when access and the lists must be read again. */
   const [version, setVersion] = useState(0);
   const refresh = useCallback(() => setVersion((current) => current + 1), []);
-  /** Goes up when a tidy or its undo can have changed the todos. */
+  /** Goes up when the memo view can have changed the todos or the trash. */
   const [tidyCount, setTidyCount] = useState(0);
   const access = useLoad(getAccess, version);
   const [view, setView] = useState<keyof typeof VIEWS>("memos");
@@ -87,9 +87,11 @@ export function App() {
       </nav>
       {/* Views stay mounted, so that unsaved text survives a switch. */}
       <div hidden={view !== "memos"}>
-        <Memos version={version} onTidied={() => setTidyCount((current) => current + 1)} />
+        <Memos version={version} onChange={() => setTidyCount((current) => current + 1)} />
       </div>
-      <div hidden={view !== "todos"}>{hasShownTodos && <Todos version={version + tidyCount} />}</div>
+      <div hidden={view !== "todos"}>
+        {hasShownTodos && <Todos version={version + tidyCount} onChange={refresh} />}
+      </div>
       <div hidden={view !== "calendar"}>
         <h1>일정과 미리 알림</h1>
         {access.error !== undefined && <ErrorNotice error={access.error} onRetry={access.reload} />}
