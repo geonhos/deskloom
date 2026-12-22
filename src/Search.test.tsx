@@ -332,6 +332,16 @@ test("the arrow keys move between the search box and the results", async () => {
   expect(document.activeElement).toBe(searchBox());
 });
 
+test("a found todo shows the list of todos, also when its trash was open", async () => {
+  await click(button("오늘 할 일"));
+  await click(button("휴지통"));
+  files = () => ({ ...noFiles, todos: group({ id: "t", title: "우유", due: null, done: false }) });
+  await search("우유");
+  await press("Enter");
+
+  expect(document.querySelector(".todos")!.closest("[hidden]")).toBeNull();
+});
+
 test("Cmd+2 leaves search for that screen", async () => {
   await search("우유");
 

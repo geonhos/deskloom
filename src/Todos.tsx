@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
 import { errorCode } from "./calendar.ts";
 import { formatDueDay } from "./dates.ts";
 import { isDeleteKey, onKey } from "./keys.ts";
@@ -59,6 +59,8 @@ type Deleting = { todo: Todo; isBusy?: boolean; error?: unknown };
 
 type TodosProps = {
   version: number;
+  /** Each change shows the list instead of the trash. */
+  asked: number;
   /** The memos or the trash can be different now. */
   onChange: () => void;
   /** The revision of the item that was last taken out of the trash, in either view. */
@@ -66,7 +68,7 @@ type TodosProps = {
   onTaken: (revision: string) => void;
 };
 
-export function Todos({ version, onChange, taken, onTaken }: TodosProps) {
+export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) {
   const { data, error, reload, update } = useLoad(listTodos, version);
   const [drafts, setDrafts] = useState(new Map<string, Draft>());
   /** The todos that are being checked or deleted. */
@@ -86,6 +88,8 @@ export function Todos({ version, onChange, taken, onTaken }: TodosProps) {
   const deletedNotice = useRef<HTMLDivElement>(null);
   const addInput = useRef<HTMLInputElement>(null);
   const rowElements = useRef(new Map<string, HTMLLIElement>());
+
+  useEffect(() => setIsTrashOpen(false), [asked]);
 
   const listed = data?.todos ?? [];
   // An edit stays on screen when its todo leaves the list.

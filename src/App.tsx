@@ -36,6 +36,8 @@ export function App() {
   const { isSearching, close: closeSearch } = search;
   /** The memo that search asked to open. */
   const [openedMemo, setOpenedMemo] = useState<MemoHit>();
+  /** How often search asked for the list of todos. */
+  const [todosAsked, setTodosAsked] = useState(0);
 
   function show(name: keyof typeof VIEWS) {
     closeSearch();
@@ -117,7 +119,10 @@ export function App() {
             show("memos");
             setOpenedMemo({ ...memo });
           }}
-          onOpenTodos={() => show("todos")}
+          onOpenTodos={() => {
+            show("todos");
+            setTodosAsked((current) => current + 1);
+          }}
           onOpenCalendar={() => show("calendar")}
         />
       )}
@@ -135,6 +140,7 @@ export function App() {
         {hasShownTodos && (
           <Todos
             version={version + tidyCount}
+            asked={todosAsked}
             onChange={refresh}
             taken={taken}
             onTaken={setTaken}
