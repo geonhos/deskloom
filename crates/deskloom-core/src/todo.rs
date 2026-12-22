@@ -125,7 +125,7 @@ impl TodoStore {
 
     /// Reads every `.json` file, ordered by file name. Never writes.
     pub fn load(&self) -> Result<Loaded<Todo>, StorageError> {
-        storage::load(&self.folder, "json", |path| {
+        storage::load(&self.folder, Some("json"), |path| {
             Ok(parse(path, &storage::read(path)?)?.0)
         })
     }

@@ -9,15 +9,14 @@ import {
   listMemos,
   restoreMemo,
   saveMemo,
+  titleOf,
   type Memo,
   type MemoList,
 } from "./memos.ts";
+import { Trash } from "./Trash.tsx";
 import { useLoad } from "./useLoad.ts";
 
 const keyOf = (memo: Memo) => (memo.duplicateId ? `${memo.id} ${memo.revision}` : memo.id);
-
-const titleOf = (title: string | null, body: string) =>
-  title || body.split("\n").find((line) => line.trim())?.trim() || "내용 없음";
 
 /** Runs `action` on the key, except while the Korean input method is still composing a syllable. */
 function onKey(isKey: (event: KeyboardEvent) => boolean, action: () => void) {
@@ -37,8 +36,8 @@ const isSaveKey = (event: KeyboardEvent) => event.key === "Enter" && event.metaK
 const isDeleteKey = (event: KeyboardEvent) =>
   event.key === "Backspace" && event.metaKey && event.shiftKey;
 
-/** The memo that was deleted last. */
-type Deleted = { key: string; memo: Memo; isBusy?: boolean; error?: unknown };
+/** The memo that was deleted last. `revision` is the one it has in the trash. */
+type Deleted = { key: string; memo: Memo; revision: string; isBusy?: boolean; error?: unknown };
 
 /** A delete that is under way, or why it did not happen. */
 type Deleting = { key: string; isBusy?: boolean; isUnsaved?: boolean; error?: unknown };
@@ -56,7 +55,8 @@ export function Memos({ version }: { version: number }) {
   const [selected, setSelected] = useState<string>();
   const [deleted, setDeleted] = useState<Deleted>();
   const [deleting, setDeleting] = useState<Deleting>();
-  // One delete or undo at a time: only the last delete can be undone.
+  const [isTrashOpen, setIsTrashOpen] = useState(false);
+  // One delete or undo at a time: the notice is about one memo.
   const isTrashBusy = useRef(false);
 
   // A layout effect, so that the text is stored before anything else can happen.
@@ -159,12 +159,12 @@ export function Memos({ version }: { version: number }) {
     isTrashBusy.current = true;
     setDeleting({ key, isBusy: true });
     try {
-      await deleteMemo(memo.id, memo.revision);
+      const revision = await deleteMemo(memo.id, memo.revision);
       update((list) => ({
         unreadable: list?.unreadable ?? 0,
         memos: (list?.memos ?? []).filter((other) => other.revision !== memo.revision),
       }));
-      setDeleted({ key, memo });
+      setDeleted({ key, memo, revision });
       setDeleting(undefined);
       setSelected((current) => (current === key ? undefined : current));
     } catch (cause) {
@@ -179,10 +179,13 @@ export function Memos({ version }: { version: number }) {
     isTrashBusy.current = true;
     setDeleted({ ...last, isBusy: true, error: undefined });
     try {
-      await restoreMemo(last.memo.revision);
-      await reload();
+      const revision = await restoreMemo(last.revision);
+      const fresh = await reload();
       setDeleted(undefined);
-      setSelected(last.key);
+      // Its id can be new, if its old file name was taken.
+      const restored = fresh?.memos.find((memo) => memo.revision === revision);
+      // Without the list, the old key could open another memo.
+      setSelected(restored && keyOf(restored));
     } catch (cause) {
       setDeleted({ ...last, isBusy: false, error: cause });
     }
@@ -318,9 +321,19 @@ export function Memos({ version }: { version: number }) {
 
   const openEditor = editor();
 
-  return (
-    <>
-      <h1>메모</h1>
+  // Stays mounted behind the trash, so that the open memo is as it was.
+  const memos = (
+    <div hidden={isTrashOpen}>
+      <div className="title-bar">
+        <h1>메모</h1>
+        <button
+          type="button"
+          disabled={deleting?.isBusy || deleted?.isBusy}
+          onClick={() => setIsTrashOpen(true)}
+        >
+          휴지통
+        </button>
+      </div>
       {isStoreFailing && (
         <p className="notice" role="alert">
           {kept.isReadFailed
@@ -380,7 +393,7 @@ export function Memos({ version }: { version: number }) {
           {deleted.error !== undefined &&
             (errorCode(deleted.error) === "conflict" ? (
               <p className="notice" role="alert">
-                같은 이름의 메모 파일이 이미 있어 되돌리지 않았습니다.
+                휴지통의 메모가 바뀌었거나 없어져 되돌리지 않았습니다. 휴지통을 확인하십시오.
               </p>
             ) : (
               <ErrorNotice error={deleted.error} />
@@ -428,6 +441,23 @@ export function Memos({ version }: { version: number }) {
         </div>
         {openEditor}
       </div>
+    </div>
+  );
+
+  return (
+    <>
+      {memos}
+      {isTrashOpen && (
+        <Trash
+          version={version}
+          onClose={() => setIsTrashOpen(false)}
+          onTaken={(revision) => {
+            // Undo has nothing left to restore.
+            setDeleted((current) => (current?.revision === revision ? undefined : current));
+            void reload();
+          }}
+        />
+      )}
     </>
   );
 }
