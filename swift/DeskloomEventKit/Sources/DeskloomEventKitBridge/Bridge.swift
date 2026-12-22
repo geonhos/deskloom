@@ -1,0 +1,40 @@
+import DeskloomEventKit
+import SwiftRs
+
+// The C functions that crates/deskloom-eventkit calls. JSON strings in, JSON strings out.
+
+private let calendar = EventKitCalendar()
+
+@_cdecl("deskloom_access")
+public func access() -> SRString {
+    reply { calendar.access() }
+}
+
+@_cdecl("deskloom_request_access")
+public func requestAccess(kind: SRString) -> SRString {
+    reply { try calendar.requestAccess(to: JSON.decode(kind.toString())) }
+}
+
+@_cdecl("deskloom_events")
+public func events(range: SRString) -> SRString {
+    reply { try calendar.events(in: JSON.decode(range.toString())) }
+}
+
+@_cdecl("deskloom_incomplete_reminders")
+public func incompleteReminders() -> SRString {
+    reply { try calendar.incompleteReminders() }
+}
+
+@_cdecl("deskloom_add_reminder")
+public func addReminder(reminder: SRString) -> SRString {
+    reply { try calendar.add(JSON.decode(reminder.toString())) }
+}
+
+@_cdecl("deskloom_observe_changes")
+public func observeChanges(callback: @escaping @convention(c) @Sendable () -> Void) {
+    calendar.observeChanges { callback() }
+}
+
+private func reply(_ body: () throws -> some Encodable) -> SRString {
+    SRString(JSON.reply(body))
+}

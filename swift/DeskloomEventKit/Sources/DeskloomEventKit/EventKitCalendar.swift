@@ -1,0 +1,174 @@
+import EventKit
+
+/// Reads and writes through one long-lived event store. Calls block, so make them off the main
+/// thread. No EventKit object leaves this class.
+public final class EventKitCalendar: @unchecked Sendable {
+    // `lock` guards the store and `staleKinds`.
+    private let lock = NSLock()
+    private let store = EKEventStore()
+    /// Kinds that had no access when last checked. A store does not reliably show data that
+    /// became available after it was created, so it is reset once when access appears.
+    private var staleKinds: Set<AccessKind>
+
+    /// Does not prompt.
+    public init() {
+        staleKinds = Set(AccessKind.allCases.filter { Self.status(of: $0) != .fullAccess })
+    }
+
+    public func access() -> Access {
+        Access(events: Self.status(of: .events), reminders: Self.status(of: .reminders))
+    }
+
+    /// Blocks until the user answers the system prompt, if there is one.
+    public func requestAccess(to kind: AccessKind) throws -> AccessStatus {
+        // Not under `lock`: the answer can take minutes, and other calls must keep working.
+        let error: (any Error)? = try waitForCallback { done in
+            switch kind {
+            case .events: store.requestFullAccessToEvents { _, error in done { error } }
+            case .reminders: store.requestFullAccessToReminders { _, error in done { error } }
+            }
+        }
+        let status = Self.status(of: kind)
+        if let error, status == .notDetermined {
+            throw error
+        }
+        return status
+    }
+
+    /// Events that overlap the range, with recurrences expanded, ordered by start.
+    public func events(in range: EventRange) throws -> [CalendarEvent] {
+        try range.validate()
+        return try withStore(for: .events) { store in
+            let predicate = store.predicateForEvents(withStart: range.start, end: range.end, calendars: nil)
+            return store.events(matching: predicate)
+                .sorted { $0.startDate < $1.startDate }
+                .map { CalendarEvent($0, series: seriesTiming(of: $0, in: store), local: .current) }
+        }
+    }
+
+    public func incompleteReminders() throws -> [ReminderItem] {
+        try withStore(for: .reminders) { store in
+            let predicate = store.predicateForIncompleteReminders(
+                withDueDateStarting: nil, ending: nil, calendars: nil)
+            var request: Any?
+            // The callback runs on a thread of EventKit's and never takes `lock`. It reads the
+            // reminders inside `done`, so only while this thread waits here and holds `lock`.
+            let items: [ReminderItem]? = try waitForCallback(
+                timeout: .seconds(30),
+                onTimeout: { request.map(store.cancelFetchRequest) }
+            ) { done in
+                request = store.fetchReminders(matching: predicate) { reminders in
+                    done { reminders?.map { ReminderItem($0, local: .current) } }
+                }
+            }
+            guard let items else {
+                throw CalendarError(.eventKit, "EventKit returned no reminder list")
+            }
+            return items
+        }
+    }
+
+    public func add(_ new: NewReminder) throws -> ReminderItem {
+        let (title, due) = try new.validated(local: .current)
+        return try withStore(for: .reminders) { store in
+            guard let list = store.defaultCalendarForNewReminders() else {
+                throw CalendarError(.noReminderList, "there is no default reminder list")
+            }
+            let reminder = EKReminder(eventStore: store)
+            reminder.title = title
+            reminder.calendar = list
+            if let due {
+                #if os(iOS)
+                    // iOS refuses a due date without a start date (EKErrorNoStartDate).
+                    reminder.startDateComponents = due
+                #endif
+                reminder.dueDateComponents = due
+            }
+            do {
+                try store.save(reminder, commit: true)
+            } catch {
+                // Otherwise the next save could commit this reminder too.
+                store.reset()
+                throw error
+            }
+            return ReminderItem(reminder, local: .current)
+        }
+    }
+
+    /// Calls `handler` when the store changes, on whichever thread EventKit uses.
+    public func observeChanges(_ handler: @escaping @Sendable () -> Void) {
+        NotificationCenter.default.addObserver(
+            forName: .EKEventStoreChanged, object: store, queue: nil
+        ) { _ in handler() }
+    }
+
+    private func withStore<Value>(for kind: AccessKind, _ body: (EKEventStore) throws -> Value) throws -> Value {
+        try lock.withLock {
+            guard Self.status(of: kind) == .fullAccess else {
+                staleKinds.insert(kind)
+                throw CalendarError(.notAuthorized, "no full access to \(kind.rawValue)")
+            }
+            if staleKinds.remove(kind) != nil {
+                store.reset()
+            }
+            return try body(store)
+        }
+    }
+
+    /// The timing of the series that a detached occurrence comes from, if EventKit still has an
+    /// unchanged occurrence to read it from.
+    private func seriesTiming(of event: EKEvent, in store: EKEventStore) -> Timing? {
+        guard event.isDetached, let identifier = event.calendarItemExternalIdentifier else { return nil }
+        // The same event can also be in other calendars.
+        return store.calendarItems(withExternalIdentifier: identifier).lazy
+            .compactMap { $0 as? EKEvent }
+            .first {
+                !$0.isDetached
+                    && $0.calendar?.calendarIdentifier == event.calendar?.calendarIdentifier
+            }
+            .map(Timing.init)
+    }
+
+    private static func status(of kind: AccessKind) -> AccessStatus {
+        switch EKEventStore.authorizationStatus(for: kind == .events ? .event : .reminder) {
+        case .notDetermined: .notDetermined
+        case .restricted: .restricted
+        case .denied: .denied
+        case .writeOnly: .writeOnly
+        case .fullAccess: .fullAccess
+        @unknown default: .denied
+        }
+    }
+}
+
+extension Timing {
+    init(_ event: EKEvent) {
+        self.init(isAllDay: event.isAllDay, timeZone: event.timeZone)
+    }
+}
+
+extension CalendarEvent {
+    init(_ event: EKEvent, series: Timing?, local: TimeZone) {
+        externalId = event.calendarItemExternalIdentifier
+        title = event.title ?? ""
+        calendarName = event.calendar?.title ?? ""
+        time = EventTime(
+            start: event.startDate, end: event.endDate, isAllDay: event.isAllDay,
+            timeZone: event.timeZone, local: local)
+        occurrenceDate = Moment(
+            occurrence: event.occurrenceDate ?? event.startDate, of: Timing(event),
+            isDetached: event.isDetached, series: series, local: local)
+        isDetached = event.isDetached
+        // A detached occurrence has no rules of its own but still belongs to a series.
+        isRecurring = event.hasRecurrenceRules || event.isDetached
+    }
+}
+
+extension ReminderItem {
+    init(_ reminder: EKReminder, local: TimeZone) {
+        externalId = reminder.calendarItemExternalIdentifier
+        title = reminder.title ?? ""
+        listName = reminder.calendar?.title ?? ""
+        due = reminder.dueDateComponents.flatMap { Due($0, local: local) }
+    }
+}

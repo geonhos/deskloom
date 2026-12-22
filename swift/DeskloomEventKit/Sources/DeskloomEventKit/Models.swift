@@ -1,0 +1,128 @@
+import Foundation
+
+public enum AccessKind: String, Codable, CaseIterable, Sendable {
+    case events, reminders
+}
+
+public enum AccessStatus: String, Codable, Sendable {
+    case notDetermined, restricted, denied, writeOnly, fullAccess
+}
+
+public struct Access: Encodable, Sendable {
+    public let events: AccessStatus
+    public let reminders: AccessStatus
+}
+
+public struct EventRange: Decodable, Sendable {
+    public let start: Date
+    public let end: Date
+
+    public init(start: Date, end: Date) {
+        self.start = start
+        self.end = end
+    }
+}
+
+public struct CalendarEvent: Encodable, Sendable {
+    /// Shared by all occurrences of a recurring event. Together with `occurrenceDate` it
+    /// identifies one occurrence. `OccurrenceId` in crates/deskloom-core lists the limits.
+    public let externalId: String?
+    public let title: String
+    public let calendarName: String
+    public let time: EventTime
+    public let occurrenceDate: Moment
+    public let isDetached: Bool
+    public let isRecurring: Bool
+}
+
+public enum EventTime: Equatable, Sendable {
+    case timed(start: Date, end: Date, timeZone: TimeZoneName?)
+    /// `lastDay` is part of the event.
+    case allDay(firstDay: CalendarDay, lastDay: CalendarDay)
+}
+
+/// The name of a time zone, exactly as EventKit gives it. Nil in its place means floating: the same
+/// clock time everywhere.
+///
+/// Loaded data usually has an IANA name (`Asia/Seoul`), but can have a fixed offset (`GMT+0900`) or
+/// another name. `NewReminder` accepts only the IANA names `Area/Location`, `UTC` and `GMT`.
+public typealias TimeZoneName = String
+
+/// The original place of an occurrence, in the form that does not depend on the device's time zone.
+public enum Moment: Equatable, Sendable {
+    /// For a series with a time zone.
+    case instant(Date)
+    /// For a floating series: the clock time, written as `YYYY-MM-DDTHH:MM:SS`.
+    case floating(String)
+    /// For an all-day series.
+    case day(CalendarDay)
+}
+
+public struct ReminderItem: Encodable, Sendable {
+    public let externalId: String?
+    public let title: String
+    public let listName: String
+    public let due: Due?
+}
+
+public struct NewReminder: Decodable, Sendable {
+    public let title: String
+    public let due: Due?
+
+    public init(title: String, due: Due?) {
+        self.title = title
+        self.due = due
+    }
+}
+
+public enum Due: Equatable, Sendable {
+    case date(CalendarDay)
+    case dateTime(at: Date, timeZone: TimeZoneName?)
+}
+
+/// A Gregorian date without a time or a time zone, written as `YYYY-MM-DD`.
+public struct CalendarDay: Hashable, Sendable {
+    public let year: Int
+    public let month: Int
+    public let day: Int
+
+    /// Returns nil for text in another format and for dates that do not exist.
+    public init?(_ text: String) {
+        guard let match = text.wholeMatch(of: /([0-9]{4})-([0-9]{2})-([0-9]{2})/),
+            let year = Int(match.1), let month = Int(match.2), let day = Int(match.3),
+            year > 0,
+            DateComponents(calendar: .gregorian, year: year, month: month, day: day).isValidDate
+        else { return nil }
+        (self.year, self.month, self.day) = (year, month, day)
+    }
+
+    init(containing date: Date, in timeZone: TimeZone) {
+        let parts = Calendar.gregorian(in: timeZone).dateComponents([.year, .month, .day], from: date)
+        (year, month, day) = (parts.year!, parts.month!, parts.day!)
+    }
+}
+
+public struct CalendarError: Error, Codable, Equatable, Sendable {
+    public enum Code: String, Codable, Sendable {
+        case invalidRange, rangeTooLong, invalidInput, notAuthorized, noReminderList, timedOut
+        case eventKit, `internal`
+    }
+
+    public let code: Code
+    public let message: String
+
+    public init(_ code: Code, _ message: String) {
+        self.code = code
+        self.message = message
+    }
+}
+
+extension Calendar {
+    static let gregorian = Calendar(identifier: .gregorian)
+
+    static func gregorian(in timeZone: TimeZone) -> Calendar {
+        var calendar = Calendar.gregorian
+        calendar.timeZone = timeZone
+        return calendar
+    }
+}

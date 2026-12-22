@@ -5,3 +5,8 @@ DerivedData/
 xcuserdata/
 *.xcuserstate
 .env
+target/
+node_modules/
+dist/
+*.tsbuildinfo
+src-tauri/gen/
