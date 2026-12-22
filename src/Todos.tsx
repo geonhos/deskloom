@@ -52,9 +52,12 @@ type TodosProps = {
   version: number;
   /** The memos or the trash can be different now. */
   onChange: () => void;
+  /** The revision of the item that was last taken out of the trash, in either view. */
+  taken: string | undefined;
+  onTaken: (revision: string) => void;
 };
 
-export function Todos({ version, onChange }: TodosProps) {
+export function Todos({ version, onChange, taken, onTaken }: TodosProps) {
   const { data, error, reload, update } = useLoad(listTodos, version);
   const [drafts, setDrafts] = useState(new Map<string, Draft>());
   /** The todos that are being checked or deleted. */
@@ -64,7 +67,9 @@ export function Todos({ version, onChange }: TodosProps) {
   const [toggleError, setToggleError] = useState<unknown>();
   /** The todo that was last saved to a later day. */
   const [moved, setMoved] = useState<Todo>();
-  const [deleted, setDeleted] = useState<Deleted>();
+  const [lastDeleted, setDeleted] = useState<Deleted>();
+  // Without a notice when undo has nothing left to restore.
+  const deleted = lastDeleted?.revision === taken ? undefined : lastDeleted;
   const [deleting, setDeleting] = useState<Deleting>();
   const [isTrashOpen, setIsTrashOpen] = useState(false);
   // One delete or undo at a time: the notice is about one todo.
@@ -288,7 +293,8 @@ export function Todos({ version, onChange }: TodosProps) {
               key={deleted.revision}
               type="button"
               autoFocus={deleted.takesFocus}
-              disabled={deleted.isBusy}
+              // Not `disabled`, which would drop the focus in WebKit.
+              aria-disabled={deleted.isBusy}
               onClick={() => undoDelete(deleted)}
             >
               되돌리기
@@ -383,7 +389,7 @@ export function Todos({ version, onChange }: TodosProps) {
                       type="button"
                       aria-label={`${todo.title} 삭제`}
                       title="⌘⇧⌫"
-                      disabled={busy.has(todo.id) || deleting?.isBusy || deleted?.isBusy}
+                      aria-disabled={busy.has(todo.id) || deleting?.isBusy || deleted?.isBusy}
                       onClick={() => remove(todo)}
                     >
                       삭제
@@ -407,8 +413,7 @@ export function Todos({ version, onChange }: TodosProps) {
           closeLabel="할 일로 돌아가기"
           onClose={() => setIsTrashOpen(false)}
           onTaken={(revision) => {
-            // Undo has nothing left to restore.
-            setDeleted((current) => (current?.revision === revision ? undefined : current));
+            onTaken(revision);
             void reload();
             onChange();
           }}

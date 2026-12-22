@@ -364,8 +364,13 @@ button:hover:enabled {
 }
 
 button:disabled,
-input:disabled {
+input:disabled,
+[aria-disabled="true"] {
   opacity: 0.5;
+}
+
+button[aria-disabled="true"]:hover {
+  background: var(--bg-surface);
 }
 
 :focus-visible {
