@@ -53,6 +53,39 @@ pub struct Todo {
 }
 
 impl Todo {
+    pub(crate) fn new(
+        title: &str,
+        due: Option<Day>,
+        source_memo_id: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Self, TodoError> {
+        Ok(Self {
+            id: Uuid::new_v4(),
+            created_at: now.round_subsecs(3),
+            title: trimmed(title)?,
+            due,
+            completed_at: None,
+            source_memo_id: source_memo_id.map(str::to_owned),
+        })
+    }
+
+    /// What a new file of this todo holds.
+    pub(crate) fn to_json(&self) -> Vec<u8> {
+        render(self, BTreeMap::new())
+    }
+
+    /// Reads what `to_json` wrote. `path` is only for the error.
+    pub(crate) fn from_json(path: &Path, json: &str) -> Result<Self, StorageError> {
+        let invalid = |message: String| StorageError::new(StorageErrorCode::Io, path, message);
+        let fields: Fields =
+            serde_json::from_str(json).map_err(|error| invalid(error.to_string()))?;
+        let id: String = required(&fields, "id").map_err(invalid)?;
+        let name = format!("{id}.json");
+        let (todo, _) = parse(Path::new(&name), json.as_bytes())
+            .map_err(|error| invalid(format!("todo {id}: {}", error.message)))?;
+        Ok(todo)
+    }
+
     pub fn id(&self) -> Uuid {
         self.id
     }
@@ -137,16 +170,19 @@ impl TodoStore {
         source_memo_id: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<Todo, TodoError> {
-        let todo = Todo {
-            id: Uuid::new_v4(),
-            created_at: now.round_subsecs(3),
-            title: trimmed(title)?,
-            due,
-            completed_at: None,
-            source_memo_id: source_memo_id.map(str::to_owned),
-        };
-        storage::create(&self.path(todo.id), &render(&todo, BTreeMap::new()))?;
+        let todo = Todo::new(title, due, source_memo_id, now)?;
+        self.create(&todo)?;
         Ok(todo)
+    }
+
+    pub(crate) fn create(&self, todo: &Todo) -> Result<(), StorageError> {
+        storage::create(&self.path(todo.id), &todo.to_json())
+    }
+
+    /// Erases a todo whose file still holds exactly what `create` wrote. Returns false if it does
+    /// not or cannot be read. Only for undoing a tidy.
+    pub(crate) fn erase(&self, todo: &Todo) -> Result<bool, StorageError> {
+        storage::erase(&self.path(todo.id), &todo.to_json())
     }
 
     pub fn edit(&self, id: Uuid, title: &str, due: Option<Day>) -> Result<Todo, TodoError> {
@@ -186,7 +222,7 @@ impl TodoStore {
     }
 }
 
-fn file_name(id: Uuid) -> String {
+pub(crate) fn file_name(id: Uuid) -> String {
     let mut name = id.hyphenated().to_string().to_uppercase();
     name.push_str(".json");
     name

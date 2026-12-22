@@ -189,6 +189,19 @@ impl MemoStore {
         Ok(memo)
     }
 
+    /// The memo as its file holds it, without unsaved changes. A conflict if the file changed after
+    /// `memo` was loaded.
+    pub(crate) fn saved(&self, memo: &Memo) -> Result<Memo, StorageError> {
+        self.check_owner(memo)?;
+        match fs::symlink_metadata(&memo.path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Err(storage::changed(&memo.path))
+            }
+            _ if storage::read(&memo.path)? != memo.disk_data => Err(storage::changed(&memo.path)),
+            _ => Memo::parse(&memo.path, memo.disk_data.clone()),
+        }
+    }
+
     /// Moves the memo's file to the trash, unless it changed after it was loaded. Only for a
     /// request by the user, never for the AI.
     pub fn trash(
