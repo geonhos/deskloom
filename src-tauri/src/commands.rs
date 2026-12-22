@@ -19,6 +19,8 @@ use tauri::{
     Builder, Runtime, State,
 };
 
+use crate::todo_commands;
+
 type Provider = Arc<dyn CalendarProvider>;
 
 /// Moves a file to the system trash.
@@ -44,7 +46,12 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             create_memo,
             save_memo,
             delete_memo,
-            restore_memo
+            restore_memo,
+            todo_commands::list_todos,
+            todo_commands::add_todo,
+            todo_commands::edit_todo,
+            todo_commands::complete_todo,
+            todo_commands::uncomplete_todo
         ])
 }
 
@@ -292,9 +299,9 @@ fn non_empty(body: String) -> Result<String, MemoError> {
 
 /// A command argument that the command itself unwraps. Tauri would answer an unreadable one with a
 /// plain string, and the UI expects a typed error.
-struct Arg<T>(Result<T, BadArgument>);
+pub(crate) struct Arg<T>(pub(crate) Result<T, BadArgument>);
 
-struct BadArgument(String);
+pub(crate) struct BadArgument(pub(crate) String);
 
 impl From<BadArgument> for CalendarError {
     fn from(error: BadArgument) -> Self {
