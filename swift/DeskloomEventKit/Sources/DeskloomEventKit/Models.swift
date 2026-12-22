@@ -58,11 +58,20 @@ public enum Moment: Equatable, Sendable {
     case day(CalendarDay)
 }
 
-public struct ReminderItem: Encodable, Sendable {
+public struct ReminderItem: Codable, Sendable {
+    /// Unique on this device, but a full sync can replace it.
+    public let id: String
     public let externalId: String?
     public let title: String
     public let listName: String
     public let due: Due?
+    public let isRecurring: Bool
+}
+
+/// Asks to complete a reminder, or to make it incomplete again, if it still is as the user saw it.
+public struct CompletionChange: Decodable, Sendable {
+    public let seen: ReminderItem
+    public let completed: Bool
 }
 
 public struct NewReminder: Decodable, Sendable {
@@ -104,7 +113,7 @@ public struct CalendarDay: Hashable, Sendable {
 
 public struct CalendarError: Error, Codable, Equatable, Sendable {
     public enum Code: String, Codable, Sendable {
-        case invalidRange, rangeTooLong, invalidInput, notAuthorized, noReminderList, timedOut
+        case invalidRange, rangeTooLong, invalidInput, notAuthorized, noReminderList, conflict, timedOut
         case eventKit, `internal`
     }
 

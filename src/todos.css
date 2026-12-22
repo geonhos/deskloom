@@ -2,6 +2,10 @@
   max-width: 640px;
 }
 
+.todos > .error {
+  margin-bottom: 16px;
+}
+
 .todo-form {
   grid-template-columns: minmax(0, 1fr) auto auto;
 }
@@ -52,6 +56,16 @@
   font-size: 13px;
 }
 
+.todo .source,
+.connect {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.connect {
+  margin-top: 24px;
+}
+
 .todo .overdue {
   color: var(--status-danger);
 }
@@ -60,6 +74,13 @@
   margin-top: 32px;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--border-hairline);
+}
+
+.todos .undated {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .todo form {

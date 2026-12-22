@@ -84,14 +84,32 @@ public final class EventKitCalendar: @unchecked Sendable {
                 #endif
                 reminder.dueDateComponents = due
             }
-            do {
-                try store.save(reminder, commit: true)
-            } catch {
-                // Otherwise the next save could commit this reminder too.
-                store.reset()
-                throw error
-            }
+            try save(reminder, in: store)
             return ReminderItem(reminder, local: .current)
+        }
+    }
+
+    public func apply(_ change: CompletionChange) throws {
+        try withStore(for: .reminders) { store in
+            // `refresh` reads the latest values, and is false if the reminder was deleted.
+            guard let reminder = store.calendarItem(withIdentifier: change.seen.id) as? EKReminder,
+                reminder.refresh(),
+                change.fits(ReminderItem(reminder, local: .current), isCompleted: reminder.isCompleted)
+            else {
+                throw CalendarError(.conflict, "the reminder changed or disappeared since it was read")
+            }
+            reminder.isCompleted = change.completed
+            try save(reminder, in: store)
+        }
+    }
+
+    private func save(_ reminder: EKReminder, in store: EKEventStore) throws {
+        do {
+            try store.save(reminder, commit: true)
+        } catch {
+            // Otherwise the next save could commit this change too.
+            store.reset()
+            throw error
         }
     }
 
@@ -166,9 +184,11 @@ extension CalendarEvent {
 
 extension ReminderItem {
     init(_ reminder: EKReminder, local: TimeZone) {
+        id = reminder.calendarItemIdentifier
         externalId = reminder.calendarItemExternalIdentifier
         title = reminder.title ?? ""
         listName = reminder.calendar?.title ?? ""
         due = reminder.dueDateComponents.flatMap { Due($0, local: local) }
+        isRecurring = reminder.hasRecurrenceRules
     }
 }

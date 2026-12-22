@@ -13,7 +13,8 @@ use crate::calendar::{
 pub struct FakeCalendar {
     events: Vec<Event>,
     access: Mutex<Access>,
-    reminders: Mutex<Vec<Reminder>>,
+    /// Each with whether it is completed.
+    reminders: Mutex<Vec<(Reminder, bool)>>,
 }
 
 impl FakeCalendar {
@@ -23,6 +24,11 @@ impl FakeCalendar {
             access: Mutex::new(access),
             reminders: Mutex::default(),
         }
+    }
+
+    /// Replaces all reminders, as another app could.
+    pub fn set_reminders(&self, reminders: Vec<(Reminder, bool)>) {
+        *self.reminders.lock().unwrap() = reminders;
     }
 
     fn require(&self, kind: AccessKind) -> Result<(), CalendarError> {
@@ -73,20 +79,43 @@ impl CalendarProvider for FakeCalendar {
 
     fn incomplete_reminders(&self) -> Result<Vec<Reminder>, CalendarError> {
         self.require(AccessKind::Reminders)?;
-        Ok(self.reminders.lock().unwrap().clone())
+        let reminders = self.reminders.lock().unwrap();
+        let incomplete = reminders.iter().filter(|(_, completed)| !completed);
+        Ok(incomplete.map(|(reminder, _)| reminder.clone()).collect())
     }
 
     fn add_reminder(&self, new: &NewReminder) -> Result<Reminder, CalendarError> {
         self.require(AccessKind::Reminders)?;
         let mut reminders = self.reminders.lock().unwrap();
+        let id = format!("fake-{}", reminders.len() + 1);
         let reminder = Reminder {
-            external_id: Some(format!("fake-{}", reminders.len() + 1)),
+            id: id.clone(),
+            external_id: Some(id),
             title: new.title().to_owned(),
             list_name: "미리 알림".to_owned(),
             due: new.due().cloned(),
+            is_recurring: false,
         };
-        reminders.push(reminder.clone());
+        reminders.push((reminder.clone(), false));
         Ok(reminder)
+    }
+
+    /// Does not make a next occurrence.
+    fn set_reminder_completed(
+        &self,
+        seen: &Reminder,
+        completed: bool,
+    ) -> Result<(), CalendarError> {
+        self.require(AccessKind::Reminders)?;
+        let mut reminders = self.reminders.lock().unwrap();
+        let found = reminders
+            .iter_mut()
+            .find(|(reminder, is_completed)| reminder == seen && *is_completed != completed);
+        let Some((_, is_completed)) = found else {
+            return Err(CalendarError::new(ErrorCode::Conflict, "changed or gone"));
+        };
+        *is_completed = completed;
+        Ok(())
     }
 }
 

@@ -1,7 +1,22 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
-import { errorCode } from "./calendar.ts";
-import { formatDueDay } from "./dates.ts";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { errorCode, type TodayReminder } from "./calendar.ts";
+import { dueLabel, formatDueDay } from "./dates.ts";
 import { isDeleteKey, onKey } from "./keys.ts";
+import {
+  ReminderNotices,
+  ReminderRow,
+  reminderKey,
+  useTodayReminders,
+} from "./TodayReminders.tsx";
 import { TodoError } from "./TodoError.tsx";
 import {
   addTodo,
@@ -33,13 +48,42 @@ function submitOnEnter(event: KeyboardEvent<HTMLInputElement>) {
 const mayMoveFocus = (part: Element | null | undefined) =>
   document.activeElement === document.body || !!part?.contains(document.activeElement);
 
-/** Whether a todo is below today's. One that is done is among today's. */
-const isUpcoming = (todo: Todo) => todo.later && !todo.done;
+/**
+ * Cancels the second click of a double click. A row moves away once it is checked or deleted, and that
+ * click would then check or delete the row that took its place. In the fields of an edit form it
+ * selects a word.
+ */
+function ignoreSecondClick(event: MouseEvent<HTMLElement>) {
+  if (event.detail < 2 || (event.target as Element).matches("form input")) return;
+  event.preventDefault();
+  event.stopPropagation();
+}
 
-/** What the row says about the due day. */
-function dueLabel(todo: Todo) {
-  if (todo.overdue) return "기한 지남";
-  return todo.later || todo.done ? "마감" : "오늘 마감";
+/** What decides the place of a todo or a reminder. */
+type Placed = Pick<Todo, "done" | "overdue" | "later"> & { day: string | null };
+
+/** Whether an item is below today's. One that is done is among today's. */
+const isUpcoming = (item: Placed) => item.later && !item.done;
+
+/** The order of `agenda` in crates/deskloom-core/src/todo.rs, for todos and reminders together. */
+function byDue(a: Placed, b: Placed) {
+  const group = ({ done, overdue, later, day }: Placed) =>
+    done ? 3 : overdue ? 0 : later ? 4 : day ? 1 : 2;
+  if (group(a) !== group(b)) return group(a) - group(b);
+  // `YYYY-MM-DD` sorts as text. Those that are done stay in the order they were done.
+  if (a.done || a.day === b.day) return 0;
+  return a.day! < b.day! ? -1 : 1;
+}
+
+/** Puts each reminder below the todos that come before it. The todos keep their order. */
+function merge<T extends Placed>(todos: T[], reminders: T[]): T[] {
+  const items = [...todos];
+  for (const reminder of [...reminders].sort(byDue)) {
+    let index = items.length;
+    while (index > 0 && byDue(items[index - 1], reminder) > 0) index--;
+    items.splice(index, 0, reminder);
+  }
+  return items;
 }
 
 /** An edit that is not saved yet. */
@@ -70,6 +114,8 @@ type TodosProps = {
 
 export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) {
   const { data, error, reload, update } = useLoad(listTodos, version);
+  const apple = useTodayReminders(version);
+  const [isUndatedOpen, setIsUndatedOpen] = useState(false);
   const [drafts, setDrafts] = useState(new Map<string, Draft>());
   /** The todos that are being checked or deleted. */
   const [busy, setBusy] = useState(new Set<string>());
@@ -96,8 +142,17 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
   const orphans = [...drafts.values()]
     .map((draft) => draft.todo)
     .filter((todo) => !listed.some((other) => other.id === todo.id));
-  const today = [...orphans, ...listed.filter((todo) => !isUpcoming(todo))];
-  const upcoming = listed.filter(isUpcoming);
+  /** Kept out of today's, because a user can have hundreds of them. */
+  const isUndated = (reminder: TodayReminder) => !reminder.day && !reminder.done;
+  const undated = apple.reminders.filter(isUndated);
+  const items = merge<Placed & { row: () => ReactNode }>(
+    listed.map((todo) => ({ ...todo, day: todo.due, row: () => row(todo) })),
+    apple.reminders
+      .filter((reminder) => !isUndated(reminder))
+      .map((reminder) => ({ ...reminder, row: () => reminderRow(reminder) })),
+  );
+  const today = items.filter((item) => !isUpcoming(item));
+  const upcoming = items.filter(isUpcoming);
 
   function setDraft(id: string, draft: Draft | undefined) {
     setDrafts((all) => {
@@ -332,9 +387,26 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
     );
   }
 
+  function reminderRow(reminder: TodayReminder) {
+    const key = reminderKey(reminder);
+    return (
+      <ReminderRow
+        key={key}
+        reminder={reminder}
+        isBusy={apple.busy.has(key)}
+        onToggle={() => {
+          // It goes back there, and keeps the focus only if it is shown.
+          if (reminder.done && !reminder.day) setIsUndatedOpen(true);
+          void apple.toggle(reminder);
+        }}
+      />
+    );
+  }
+
   // One array, so that a row that moves between the parts stays the same element, with its focus.
   const rows = [
-    ...today.map(row),
+    ...orphans.map(row),
+    ...today.map((item) => item.row()),
     ...(upcoming.length > 0
       ? [
           <li key="upcoming" className="part">
@@ -342,7 +414,23 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
           </li>,
         ]
       : []),
-    ...upcoming.map(row),
+    ...upcoming.map((item) => item.row()),
+    ...(undated.length > 0
+      ? [
+          <li key="undated" className="part undated">
+            <h2>마감일 없는 미리 알림 {undated.length}개</h2>
+            <button
+              type="button"
+              aria-label={`마감일 없는 미리 알림 ${isUndatedOpen ? "접기" : "펼치기"}`}
+              aria-expanded={isUndatedOpen}
+              onClick={() => setIsUndatedOpen(!isUndatedOpen)}
+            >
+              {isUndatedOpen ? "접기" : "펼치기"}
+            </button>
+          </li>,
+        ]
+      : []),
+    ...(isUndatedOpen ? undated.map(reminderRow) : []),
   ];
 
   // Stays mounted behind the trash, so that an open edit is as it was.
@@ -399,6 +487,7 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
         ))}
       {toggleError !== undefined && <TodoError error={toggleError} />}
       {error !== undefined && <TodoError error={error} onRetry={reload} />}
+      <ReminderNotices {...apple} />
       {data !== undefined && data.unreadable > 0 && (
         <p className="notice" role="status">
           할 일 파일 {data.unreadable}개를 읽지 못했습니다. 나머지 할 일은 정상으로 표시됩니다.
@@ -407,10 +496,23 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
       {!data && error === undefined ? (
         <p role="status">할 일을 불러오는 중입니다.</p>
       ) : (
-        today.length === 0 &&
-        data?.unreadable === 0 && <p>오늘 할 일이 없습니다. 위 칸에 할 일을 적어 보십시오.</p>
+        orphans.length + today.length === 0 &&
+        data?.unreadable === 0 &&
+        // After a failed read, it is not known whether there is something to do.
+        apple.error === undefined &&
+        (apple.isLoading ? (
+          <p role="status">미리 알림을 불러오는 중입니다.</p>
+        ) : (
+          <p>오늘 할 일이 없습니다. 위 칸에 할 일을 적어 보십시오.</p>
+        ))
       )}
-      {rows.length > 0 && <ul>{rows}</ul>}
+      {rows.length > 0 && <ul onClickCapture={ignoreSecondClick}>{rows}</ul>}
+      {/* Nothing to connect on a Mac that forbids it. */}
+      {apple.access && !["fullAccess", "restricted"].includes(apple.access) && (
+        <p className="connect">
+          Apple 미리 알림도 여기서 보려면 ‘일정’ 화면에서 연결하십시오.
+        </p>
+      )}
     </div>
   );
 

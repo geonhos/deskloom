@@ -295,7 +295,12 @@ export function Search({ version, onClose, onOpenMemo, onOpenTodos, onOpenCalend
           </>
         )}
       </Results>
-      <Results kind="reminders" group={calendar.results?.reminders} onOpen={onOpenCalendar}>
+      <Results
+        kind="reminders"
+        group={calendar.results?.reminders}
+        // The today screen folds away those without a due date.
+        onOpen={({ due }) => (due ? onOpenTodos() : onOpenCalendar())}
+      >
         {({ title, due, listName }) => (
           <>
             <span className="title">{title || "제목 없음"}</span>

@@ -166,3 +166,29 @@ func dueYearMustBeFrom1To9999InItsTimeZone(time: String, zone: String, expected:
 func datesThatDoNotExistAreRejected(text: String) {
     #expect(CalendarDay(text) == nil)
 }
+
+@Test func onlyTheReminderTheUserSawFits() {
+    func item(
+        id: String = "1", externalId: String? = nil, title: String = "우유", listName: String = "집",
+        due: Due? = nil, isRecurring: Bool = false
+    ) -> ReminderItem {
+        ReminderItem(
+            id: id, externalId: externalId, title: title, listName: listName, due: due,
+            isRecurring: isRecurring)
+    }
+    let complete = CompletionChange(seen: item(), completed: true)
+    #expect(complete.fits(item(), isCompleted: false))
+    // Completed elsewhere.
+    #expect(!complete.fits(item(), isCompleted: true))
+    #expect(CompletionChange(seen: item(), completed: false).fits(item(), isCompleted: true))
+    // The first sync of a new reminder can set this.
+    #expect(complete.fits(item(externalId: "a"), isCompleted: false))
+
+    let changed = [
+        item(id: "2"), item(title: "빵"), item(listName: "회사"),
+        item(due: .date(CalendarDay("2026-03-10")!)), item(isRecurring: true),
+    ]
+    for current in changed {
+        #expect(!complete.fits(current, isCompleted: false), "\(current)")
+    }
+}

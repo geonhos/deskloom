@@ -11,6 +11,7 @@ use deskloom_core::calendar::{
     EventRange, NewReminder, Reminder,
 };
 use deskloom_core::memo::{Memo, MemoStore, TrashedMemo};
+use deskloom_core::reminders::TodayReminders;
 use deskloom_core::storage::{StorageError, StorageErrorCode};
 use deskloom_core::todo::{TodoStore, TrashedTodo};
 use serde::{Deserialize, Serialize};
@@ -20,9 +21,9 @@ use tauri::{
     Builder, Runtime, State,
 };
 
-use crate::{search_commands, tidy_commands, todo_commands};
+use crate::{reminder_commands, search_commands, tidy_commands, todo_commands};
 
-type Provider = Arc<dyn CalendarProvider>;
+pub(crate) type Provider = Arc<dyn CalendarProvider>;
 
 /// Moves a file to the system trash.
 pub type MoveToTrash = fn(&Path) -> io::Result<()>;
@@ -32,12 +33,16 @@ pub type MoveToTrash = fn(&Path) -> io::Result<()>;
 pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<R> {
     builder
         .manage(provider)
+        .manage(Arc::new(TodayReminders::default()))
         .invoke_handler(tauri::generate_handler![
             calendar_access,
             request_calendar_access,
             list_events,
             list_reminders,
             add_reminder,
+            reminder_commands::list_today_reminders,
+            reminder_commands::complete_reminder,
+            reminder_commands::uncomplete_reminder,
             list_memos,
             create_memo,
             save_memo,
@@ -427,7 +432,7 @@ impl<'de, T: Deserialize<'de>, R: Runtime> CommandArg<'de, R> for Arg<T> {
 }
 
 /// Provider calls block, so they run on a thread that is neither the main one nor an async worker.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     provider: &Provider,
     call: impl FnOnce(&dyn CalendarProvider) -> Result<T, CalendarError> + Send + 'static,
 ) -> Result<T, CalendarError> {
@@ -517,7 +522,7 @@ mod tests {
         assert_eq!(
             invoke(&window, "list_reminders", json!({})),
             Ok(
-                json!([{ "externalId": "fake-1", "title": "우유", "listName": "미리 알림", "due": due }])
+                json!([{ "id": "fake-1", "externalId": "fake-1", "title": "우유", "listName": "미리 알림", "due": due, "isRecurring": false }])
             )
         );
     }

@@ -30,6 +30,14 @@ public func addReminder(reminder: SRString) -> SRString {
     reply { try calendar.add(JSON.decode(reminder.toString())) }
 }
 
+@_cdecl("deskloom_set_reminder_completed")
+public func setReminderCompleted(change: SRString) -> SRString {
+    reply { () throws -> Bool? in
+        try calendar.apply(JSON.decode(change.toString()))
+        return nil
+    }
+}
+
 @_cdecl("deskloom_observe_changes")
 public func observeChanges(callback: @escaping @convention(c) @Sendable () -> Void) {
     calendar.observeChanges { callback() }

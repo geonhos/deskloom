@@ -29,11 +29,27 @@ export type Due =
   | { kind: "dateTime"; at: string; timeZone: string | null };
 
 export type Reminder = {
+  id: string;
   externalId: string | null;
   title: string;
   listName: string;
   due: Due | null;
+  isRecurring: boolean;
 };
+
+/** A reminder on the today screen. Mirrors crates/deskloom-core/src/reminders.rs. */
+export type TodayReminder = Reminder & {
+  /** The local due day, `YYYY-MM-DD`. */
+  day: string | null;
+  /** Completed here today. */
+  done: boolean;
+  overdue: boolean;
+  /** The due day is after today. */
+  later: boolean;
+};
+
+/** Without full access there are no reminders. */
+export type TodayReminders = { access: AccessStatus; reminders: TodayReminder[] };
 
 export const getAccess = () => invoke<Access>("calendar_access");
 
@@ -47,6 +63,16 @@ export const listReminders = () => invoke<Reminder[]>("list_reminders");
 
 export const addReminder = (title: string, due: Due | null) =>
   invoke<Reminder>("add_reminder", { title, due });
+
+export const listTodayReminders = () => invoke<TodayReminders>("list_today_reminders");
+
+/** Fails with `conflict` if the reminder is not as it is here any more. */
+export const completeReminder = (reminder: Reminder) =>
+  invoke<null>("complete_reminder", { reminder });
+
+/** Like `completeReminder`. A recurring reminder is refused. */
+export const uncompleteReminder = (reminder: Reminder) =>
+  invoke<null>("uncomplete_reminder", { reminder });
 
 export const onCalendarChange = (handler: () => void) => listen("calendar-changed", handler);
 
