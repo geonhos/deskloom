@@ -1,11 +1,14 @@
 //! Memos as Markdown files in the `memos` folder of the root. The files are the source of truth.
+//! A deleted memo's file moves to the `trash` folder of the root, and stays there until the user
+//! restores or discards it.
 
-use std::fs::{self, Permissions};
+use std::ffi::{OsStr, OsString};
+use std::fs;
 use std::io;
+use std::iter;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
-use chrono::{DateTime, SubsecRound, Utc};
+use chrono::{DateTime, NaiveDateTime, SubsecRound, TimeDelta, Utc};
 use uuid::Uuid;
 
 use crate::frontmatter::Frontmatter;
@@ -127,17 +130,49 @@ impl Memo {
     }
 }
 
-/// What a trashed memo file held, so that it can be written again.
-#[derive(Debug, Clone)]
-pub struct TrashedMemo {
-    memo: Memo,
-    permissions: Permissions,
-    modified: SystemTime,
-}
+/// When a memo was deleted, in front of the old name of its file: `20261222T121226123Z-a.md`.
+const DELETED_AT: &str = "%Y%m%dT%H%M%S%3fZ";
+
+/// A memo whose file is in the `trash` folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashedMemo(Memo);
 
 impl TrashedMemo {
-    pub fn revision(&self) -> String {
-        self.memo.revision()
+    /// Its path and revision are those of the file in the trash.
+    pub fn memo(&self) -> &Memo {
+        &self.0
+    }
+
+    /// Unknown for a file that something else put into the folder.
+    pub fn deleted_at(&self) -> Option<DateTime<Utc>> {
+        self.split_name().map(|(at, _)| at)
+    }
+
+    fn old_name(&self) -> &OsStr {
+        let name = self.0.path.file_name().unwrap_or_default();
+        self.split_name().map_or(name, |(_, old)| OsStr::new(old))
+    }
+
+    fn split_name(&self) -> Option<(DateTime<Utc>, &str)> {
+        let (time, old) = self.0.path.file_name()?.to_str()?.split_once('-')?;
+        let at = NaiveDateTime::parse_from_str(time, DELETED_AT).ok()?;
+        // Restoring a hidden name would lose sight of the memo.
+        let is_ours = at.format(DELETED_AT).to_string() == time && !old.starts_with('.');
+        is_ours.then_some((at.and_utc(), old))
+    }
+
+    fn read(path: &Path) -> Result<Self, StorageError> {
+        let name = path.file_name().unwrap_or_default().as_encoded_bytes();
+        // A hidden file would stay out of sight after a restore.
+        if name.starts_with(b".") || path.extension() != Some(OsStr::new("md")) {
+            let message = "only visible memo files belong in the trash";
+            return Err(StorageError::new(
+                StorageErrorCode::OutsideRoot,
+                path,
+                message,
+            ));
+        }
+        Memo::read(path).map(Self)
     }
 }
 
@@ -150,18 +185,20 @@ fn is_excluded(value: Option<String>) -> bool {
 #[derive(Debug, Clone)]
 pub struct MemoStore {
     folder: PathBuf,
+    trash: PathBuf,
 }
 
 impl MemoStore {
     pub fn new(root: impl AsRef<Path>) -> Self {
         Self {
             folder: root.as_ref().join("memos"),
+            trash: root.as_ref().join("trash"),
         }
     }
 
     /// Reads every `.md` file, ordered by file name. Never writes.
     pub fn load(&self) -> Result<Loaded<Memo>, StorageError> {
-        storage::load(&self.folder, "md", Memo::read)
+        storage::load(&self.folder, Some("md"), Memo::read)
     }
 
     pub fn create(&self, body: &str, now: DateTime<Utc>) -> Result<Memo, StorageError> {
@@ -180,7 +217,7 @@ impl MemoStore {
     /// Saves the user's changes and sets the updated time. Continue with the returned memo; saving
     /// the old value again is a conflict.
     pub fn save(&self, memo: &Memo, now: DateTime<Utc>) -> Result<Memo, StorageError> {
-        self.check_owner(memo)?;
+        check_owner(memo, &self.folder)?;
         let mut memo = memo.clone();
         memo.updated_at = now.round_subsecs(3);
         let data = memo.serialize();
@@ -192,67 +229,94 @@ impl MemoStore {
     /// The memo as its file holds it, without unsaved changes. A conflict if the file changed after
     /// `memo` was loaded.
     pub(crate) fn saved(&self, memo: &Memo) -> Result<Memo, StorageError> {
-        self.check_owner(memo)?;
-        match fs::symlink_metadata(&memo.path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                Err(storage::changed(&memo.path))
-            }
-            _ if storage::read(&memo.path)? != memo.disk_data => Err(storage::changed(&memo.path)),
-            _ => Memo::parse(&memo.path, memo.disk_data.clone()),
-        }
-    }
-
-    /// Moves the memo's file to the trash, unless it changed after it was loaded. Only for a
-    /// request by the user, never for the AI.
-    pub fn trash(
-        &self,
-        memo: &Memo,
-        move_to_trash: impl FnOnce(&Path) -> io::Result<()>,
-    ) -> Result<TrashedMemo, StorageError> {
-        self.check_owner(memo)?;
-        // Read before the file is gone, but a failure to trash it is reported first.
-        let metadata = fs::symlink_metadata(&memo.path);
-        storage::trash(&memo.path, &memo.disk_data, move_to_trash)?;
-        let metadata = metadata.map_err(|error| StorageError::io(&memo.path, error))?;
-        Ok(TrashedMemo {
-            memo: memo.clone(),
-            permissions: metadata.permissions(),
-            modified: metadata.modified().unwrap_or(memo.updated_at.into()),
-        })
-    }
-
-    /// Writes the file again under its old name. The one in the trash stays there, because an app
-    /// may not be allowed to read the trash.
-    pub fn restore(&self, trashed: &TrashedMemo) -> Result<Memo, StorageError> {
-        let TrashedMemo {
-            memo,
-            permissions,
-            modified,
-        } = trashed;
-        self.check_owner(memo)?;
-        storage::create(&memo.path, &memo.disk_data)?;
-        // The text is back already, so a failure here is not one of the restore.
-        let _ = fs::File::options()
-            .write(true)
-            .open(&memo.path)
-            .and_then(|file| {
-                file.set_modified(*modified)?;
-                file.set_permissions(permissions.clone())
-            });
+        check_owner(memo, &self.folder)?;
+        storage::check_unchanged(&memo.path, &memo.disk_data)?;
         Memo::parse(&memo.path, memo.disk_data.clone())
     }
 
-    fn check_owner(&self, memo: &Memo) -> Result<(), StorageError> {
-        if memo.path.parent() == Some(self.folder.as_path()) {
-            return Ok(());
-        }
-        let message = "the memo belongs to another store";
-        Err(StorageError::new(
-            StorageErrorCode::OutsideRoot,
-            &memo.path,
-            message,
-        ))
+    /// Reads every file in the trash except those that Finder or the app makes. One that is not a
+    /// visible memo file is a failure, so that it is reported.
+    pub fn load_trash(&self) -> Result<Loaded<TrashedMemo>, StorageError> {
+        storage::load(&self.trash, None, TrashedMemo::read)
     }
+
+    /// Moves the memo's file to the `trash` folder, unless it changed after it was loaded. Only for
+    /// a request by the user, never for the AI.
+    pub fn trash(&self, memo: &Memo, now: DateTime<Utc>) -> Result<TrashedMemo, StorageError> {
+        check_owner(memo, &self.folder)?;
+        let old_name = memo.path.file_name().unwrap_or_default();
+        let time_length = now.format(DELETED_AT).to_string().len() + 1;
+        let old_name = shortened(old_name, time_length);
+        // A later time in the unlikely case that the name is taken.
+        let names = (0..).map(|delay| {
+            let at = now + TimeDelta::milliseconds(delay);
+            let mut name = OsString::from(format!("{}-", at.format(DELETED_AT)));
+            name.push(&old_name);
+            name
+        });
+        let path = storage::relocate(&memo.path, &memo.disk_data, &self.trash, names)?;
+        let memo = memo.clone();
+        Ok(TrashedMemo(Memo { path, ..memo }))
+    }
+
+    /// Moves the file back to its old name, or to a free one like it if that is taken.
+    pub fn restore(&self, trashed: &TrashedMemo) -> Result<Memo, StorageError> {
+        let memo = &trashed.0;
+        check_owner(memo, &self.trash)?;
+        let old_name = trashed.old_name();
+        let names = iter::once(old_name.to_owned()).chain((2..).map(|number| {
+            let suffix = format!("-{number}.md");
+            let old_name = shortened(old_name, suffix.len());
+            let stem = Path::new(&old_name).file_stem().unwrap_or_default();
+            let mut name = stem.to_owned();
+            name.push(suffix);
+            name
+        }));
+        let path = storage::relocate(&memo.path, &memo.disk_data, &self.folder, names)?;
+        Memo::parse(&path, memo.disk_data.clone())
+    }
+
+    /// Hands one file in the trash to the system trash. Only for a request by the user, never for
+    /// the AI.
+    pub fn discard(
+        &self,
+        trashed: &TrashedMemo,
+        move_to_trash: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<(), StorageError> {
+        let memo = &trashed.0;
+        check_owner(memo, &self.trash)?;
+        storage::trash(&memo.path, &memo.disk_data, move_to_trash)
+    }
+}
+
+/// The name of a memo file, with its stem cut if `extra` more bytes would not fit in a file name.
+fn shortened(name: &OsStr, extra: usize) -> OsString {
+    // APFS counts UTF-16 units, and Linux counts bytes.
+    let length = |text: &str| match cfg!(target_vendor = "apple") {
+        true => text.encode_utf16().count(),
+        false => text.len(),
+    };
+    let limit = 255 - extra;
+    let Some(text) = name.to_str().filter(|text| length(text) > limit) else {
+        return name.to_owned();
+    };
+    let mut stem = text.strip_suffix(".md").unwrap_or(text).to_owned();
+    while length(&stem) + ".md".len() > limit {
+        stem.pop();
+    }
+    OsString::from(stem + ".md")
+}
+
+fn check_owner(memo: &Memo, folder: &Path) -> Result<(), StorageError> {
+    if memo.path.parent() == Some(folder) {
+        return Ok(());
+    }
+    let message = "the memo belongs to another store";
+    Err(StorageError::new(
+        StorageErrorCode::OutsideRoot,
+        &memo.path,
+        message,
+    ))
 }
 
 #[cfg(test)]
@@ -286,6 +350,10 @@ mod tests {
             let path = self.folder.path().join("memos").join(name);
             fs::write(&path, content).unwrap();
             path
+        }
+
+        fn trash(&self) -> PathBuf {
+            self.folder.path().join("trash")
         }
 
         fn only_memo(&self) -> Memo {
@@ -471,13 +539,6 @@ mod tests {
         assert_eq!(loaded.failures[0].error.code, StorageErrorCode::NotUtf8);
     }
 
-    /// Stands in for the system trash: a folder next to `memos`.
-    fn move_aside(path: &Path) -> io::Result<()> {
-        let trash = path.ancestors().nth(2).unwrap().join("trash");
-        fs::create_dir_all(&trash)?;
-        fs::rename(path, trash.join(path.file_name().unwrap()))
-    }
-
     #[test]
     fn a_trashed_memo_can_be_restored_exactly_as_it_was() {
         let root = Root::new();
@@ -490,22 +551,28 @@ mod tests {
         file.set_permissions(permissions.clone()).unwrap();
         let memo = root.store.load().unwrap().items.remove(0);
 
-        let trashed = root.store.trash(&memo, move_aside).unwrap();
+        let deleted_at = at("2026-12-22T12:12:26.123Z");
+        root.store.trash(&memo, deleted_at).unwrap();
         assert_eq!(root.store.load().unwrap().items, []);
-        assert_eq!(text(&root.folder.path().join("trash/a.md")), "우유\r\n");
+        let trashed = root.store.load_trash().unwrap().items.remove(0);
+        assert_eq!(trashed.deleted_at(), Some(deleted_at));
+        let file = root.trash().join("20261222T121226123Z-a.md");
+        assert_eq!(trashed.memo().path(), file);
+        assert_eq!(text(&file), "우유\r\n");
 
         let restored = root.store.restore(&trashed).unwrap();
         assert_eq!(text(&path), "우유\r\n");
         assert_eq!(restored.updated_at(), t0());
         assert_eq!(fs::metadata(&path).unwrap().permissions(), permissions);
         assert_eq!(restored.revision(), memo.revision());
+        assert_eq!(root.store.load_trash().unwrap().items, []);
     }
 
     #[test]
     fn a_memo_that_changed_or_disappeared_is_not_trashed() {
         let root = Root::new();
         let memo = root.store.create("mine", t0()).unwrap();
-        let trash = || root.store.trash(&memo, |_| panic!("must not be trashed"));
+        let trash = || root.store.trash(&memo, t0());
 
         fs::write(memo.path(), "theirs").unwrap();
         assert_eq!(trash().unwrap_err().code, StorageErrorCode::Conflict);
@@ -513,19 +580,113 @@ mod tests {
 
         fs::remove_file(memo.path()).unwrap();
         assert_eq!(trash().unwrap_err().code, StorageErrorCode::Conflict);
+        assert_eq!(root.store.load_trash().unwrap().items, []);
+    }
+
+    #[test]
+    fn memos_deleted_under_the_same_name_at_the_same_time_are_both_kept() {
+        let root = Root::new();
+        for content in ["one", "two"] {
+            root.write("a.md", content);
+            root.store.trash(&root.only_memo(), t0()).unwrap();
+        }
+
+        assert_eq!(text(&root.trash().join("20260310T000000000Z-a.md")), "one");
+        assert_eq!(text(&root.trash().join("20260310T000000001Z-a.md")), "two");
+    }
+
+    #[test]
+    fn trash_files_with_another_name_are_listed_or_reported() {
+        let root = Root::new();
+        fs::create_dir(root.trash()).unwrap();
+        // The second would be hidden under its old name, and the third has no real date.
+        let names = [
+            "2026-a.md",
+            "20261222T121226123Z-.b.md",
+            "20261322T121226123Z-c.md",
+        ];
+        for name in names.iter().chain(&["notes.txt", ".a.md", ".DS_Store"]) {
+            fs::write(root.trash().join(name), "text").unwrap();
+        }
+
+        let loaded = root.store.load_trash().unwrap();
+
+        assert_eq!(loaded.failures.len(), 2);
+        assert!(loaded.failures[0].path.ends_with(".a.md"));
+        assert!(loaded.failures[1].path.ends_with("notes.txt"));
+        assert_eq!(loaded.items.len(), 3);
+        for trashed in &loaded.items {
+            assert_eq!(trashed.deleted_at(), None);
+            root.store.restore(trashed).unwrap();
+        }
+        assert_eq!(root.file_names(), names);
+    }
+
+    #[test]
+    fn only_an_unchanged_memo_in_the_trash_is_discarded() {
+        let root = Root::new();
+        let memo = root.store.create("mine", t0()).unwrap();
+        let trashed = root.store.trash(&memo, t0()).unwrap();
+        let path = trashed.memo().path();
+        let outside = tempfile::tempdir().unwrap();
+        let system_trash = outside.path().join("a.md");
+
+        fs::write(path, "theirs").unwrap();
+        let error = root
+            .store
+            .discard(&trashed, |_| panic!("must not be moved"))
+            .unwrap_err();
+        assert_eq!(error.code, StorageErrorCode::Conflict);
+        assert_eq!(text(path), "theirs");
+
+        let trashed = root.store.load_trash().unwrap().items.remove(0);
+        let discard = |path: &Path| fs::rename(path, &system_trash);
+        root.store.discard(&trashed, discard).unwrap();
+        assert_eq!(root.store.load_trash().unwrap().items, []);
+        assert_eq!(text(&system_trash), "theirs");
     }
 
     #[test]
     fn a_restore_never_replaces_a_file() {
         let root = Root::new();
-        let memo = root.store.create("mine", t0()).unwrap();
-        let trashed = root.store.trash(&memo, move_aside).unwrap();
-        fs::write(memo.path(), "theirs").unwrap();
+        root.write("a.md", "mine");
+        let trashed = root.store.trash(&root.only_memo(), t0()).unwrap();
+        root.write("a.md", "theirs");
+        root.write("a-2.md", "theirs too");
 
-        let error = root.store.restore(&trashed).unwrap_err();
+        let restored = root.store.restore(&trashed).unwrap();
 
-        assert_eq!(error.code, StorageErrorCode::Conflict);
-        assert_eq!(text(memo.path()), "theirs");
+        assert!(restored.path().ends_with("memos/a-3.md"));
+        assert_eq!(text(restored.path()), "mine");
+        assert_eq!(root.file_names(), ["a-2.md", "a-3.md", "a.md"]);
+        assert_eq!(text(&root.folder.path().join("memos/a.md")), "theirs");
+    }
+
+    #[test]
+    fn a_memo_whose_file_name_is_as_long_as_can_be_is_trashed_and_restored() {
+        // 252 UTF-16 units on macOS and 252 bytes elsewhere, before the extension.
+        let decomposed = "\u{1112}\u{1161}\u{11ab}";
+        let stems = match cfg!(target_vendor = "apple") {
+            true => ["a".repeat(252), "한".repeat(252), decomposed.repeat(84)],
+            false => ["a".repeat(252), "한".repeat(84), decomposed.repeat(28)],
+        };
+        for stem in stems {
+            let root = Root::new();
+            root.write(&format!("{stem}.md"), "mine");
+
+            let trashed = root.store.trash(&root.only_memo(), t0()).unwrap();
+            assert_eq!(trashed.deleted_at(), Some(t0()));
+            root.store.restore(&trashed).unwrap();
+            assert_eq!(root.only_memo().body, "mine");
+
+            // The restored name can be taken too.
+            let trashed = root.store.trash(&root.only_memo(), t0()).unwrap();
+            let name = trashed.old_name().to_str().unwrap().to_owned();
+            root.write(&name, "theirs");
+            let restored = root.store.restore(&trashed).unwrap();
+            assert_eq!(text(restored.path()), "mine");
+            assert_eq!(root.file_names().len(), 2);
+        }
     }
 
     #[test]
@@ -537,7 +698,7 @@ mod tests {
         let error = mine.store.save(&memo, t0()).unwrap_err();
 
         assert_eq!(error.code, StorageErrorCode::OutsideRoot);
-        let error = mine.store.trash(&memo, move_aside).unwrap_err();
+        let error = mine.store.trash(&memo, t0()).unwrap_err();
         assert_eq!(error.code, StorageErrorCode::OutsideRoot);
         assert_eq!(text(memo.path()), before);
     }
@@ -561,7 +722,7 @@ mod tests {
         assert_eq!(loaded.failures[0].error.code, StorageErrorCode::OutsideRoot);
         let error = root.store.save(&memo, t0()).unwrap_err();
         assert_eq!(error.code, StorageErrorCode::OutsideRoot);
-        let error = root.store.trash(&memo, move_aside).unwrap_err();
+        let error = root.store.trash(&memo, t0()).unwrap_err();
         assert_eq!(error.code, StorageErrorCode::OutsideRoot);
 
         // A memos folder that is a link.
@@ -572,6 +733,16 @@ mod tests {
         assert_eq!(loading.code, StorageErrorCode::OutsideRoot);
         let creating = store.create("new", t0()).unwrap_err();
         assert_eq!(creating.code, StorageErrorCode::OutsideRoot);
+
+        // A trash folder that is a link.
+        let root = Root::new();
+        let memo = root.store.create("mine", t0()).unwrap();
+        symlink(outside.path(), root.trash()).unwrap();
+        let loading = root.store.load_trash().unwrap_err();
+        assert_eq!(loading.code, StorageErrorCode::OutsideRoot);
+        let trashing = root.store.trash(&memo, t0()).unwrap_err();
+        assert_eq!(trashing.code, StorageErrorCode::OutsideRoot);
+        assert!(memo.path().exists());
 
         assert_eq!(text(&secret), "secret");
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);

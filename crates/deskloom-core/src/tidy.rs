@@ -284,7 +284,7 @@ impl TidyStore {
     /// The applied tidies of a memo, oldest first. The failures are those of all records, because
     /// the memo of an unreadable one is unknown.
     pub fn records(&self, memo_id: &str) -> Result<Loaded<TidyRecord>, StorageError> {
-        let mut loaded = storage::load(&self.folder, "json", |path| {
+        let mut loaded = storage::load(&self.folder, Some("json"), |path| {
             TidyRecord::parse(path, &storage::read(path)?)
         })?;
         loaded.items.retain(|record| record.memo_id == memo_id);
@@ -838,6 +838,25 @@ mod tests {
 
         fs::write(&path, tidied).unwrap();
         root.tidy.undo(id).unwrap();
+        assert_eq!(metadata(&root.memo("a.md")), [Some("mine"), None, None]);
+        assert_eq!(root.todo_titles(), [""; 0]);
+    }
+
+    #[test]
+    fn a_tidy_can_be_undone_after_the_memo_comes_back_from_the_trash() {
+        let root = Root::new();
+        root.write("memos/a.md", "---\nid: a\ntitle: mine\n---\nraw");
+        let (tidied, record) = root
+            .tidy
+            .apply(&ai_result(), &root.memo("a.md"), t0())
+            .unwrap();
+
+        let trashed = root.memos.trash(&tidied, later()).unwrap();
+        let refused = root.tidy.undo(record.id());
+        assert_eq!(refused, Err(TidyError::MemoMissing));
+        root.memos.restore(&trashed).unwrap();
+        root.tidy.undo(record.id()).unwrap();
+
         assert_eq!(metadata(&root.memo("a.md")), [Some("mine"), None, None]);
         assert_eq!(root.todo_titles(), [""; 0]);
     }

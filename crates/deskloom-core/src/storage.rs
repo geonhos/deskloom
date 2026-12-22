@@ -1,9 +1,9 @@
 //! Files under a root folder that the caller supplies. Other devices and editors change them too.
-//! A file is never erased. It can only move to a trash that the caller supplies. The one exception
-//! is undoing a tidy, which erases two kinds of file that the app itself made: the tidy record, and
-//! an added todo whose file still holds exactly the bytes the tidy wrote.
+//! A file is never erased. It can only move to a free name, or to a trash that the caller supplies.
+//! The one exception is undoing a tidy, which erases two kinds of file that the app itself made: the
+//! tidy record, and an added todo whose file still holds exactly the bytes the tidy wrote.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Datelike, NaiveDateTime, SecondsFormat, SubsecRound, Timelike, Utc};
+use rustix::fs::{renameat_with, RenameFlags, CWD};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
@@ -69,10 +71,11 @@ pub struct Loaded<T> {
     pub failures: Vec<LoadFailure>,
 }
 
-/// Reads every visible file with the extension, ordered by file name. A missing folder is empty.
+/// Reads the visible files with the extension, ordered by file name. Without an extension, reads
+/// every file but those that Finder or this module makes. A missing folder is empty.
 pub(crate) fn load<T>(
     folder: &Path,
-    extension: &str,
+    extension: Option<&str>,
     read: impl Fn(&Path) -> Result<T, StorageError>,
 ) -> Result<Loaded<T>, StorageError> {
     reject_symlink(folder)?;
@@ -90,10 +93,12 @@ pub(crate) fn load<T>(
         .collect::<io::Result<Vec<_>>>()
         .map_err(|error| StorageError::io(folder, error))?;
     paths.retain(|path| {
-        let hidden = path
-            .file_name()
-            .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."));
-        !hidden && path.extension() == Some(OsStr::new(extension))
+        let name = path.file_name().unwrap_or_default().as_encoded_bytes();
+        let is_hidden = name.starts_with(b".");
+        match extension {
+            Some(extension) => !is_hidden && path.extension() == Some(OsStr::new(extension)),
+            None => name != b".DS_Store" && !(is_hidden && name.ends_with(b".tmp")),
+        }
     });
     paths.sort();
     for path in paths {
@@ -178,13 +183,41 @@ pub(crate) fn trash(
     move_to_trash: impl FnOnce(&Path) -> io::Result<()>,
 ) -> Result<(), StorageError> {
     let _guard = lock();
+    check_unchanged(path, expected)?;
+    move_to_trash(path).map_err(|error| StorageError::io(path, error))
+}
+
+/// Moves a file that still holds `expected` into `folder`, under the first of `names` that is free,
+/// and returns its new path. The rename itself refuses to replace a file.
+pub(crate) fn relocate(
+    path: &Path,
+    expected: &[u8],
+    folder: &Path,
+    names: impl IntoIterator<Item = OsString>,
+) -> Result<PathBuf, StorageError> {
+    let _guard = lock();
+    check_unchanged(path, expected)?;
+    reject_symlink(folder)?;
+    fs::create_dir_all(folder).map_err(|error| StorageError::io(folder, error))?;
+    for name in names {
+        let target = folder.join(name);
+        match renameat_with(CWD, path, CWD, &target, RenameFlags::NOREPLACE) {
+            Ok(()) => return Ok(target),
+            Err(Errno::EXIST) => {}
+            Err(error) => return Err(StorageError::io(path, error.into())),
+        }
+    }
+    let message = "every name for the file is taken";
+    Err(StorageError::new(StorageErrorCode::Conflict, path, message))
+}
+
+pub(crate) fn check_unchanged(path: &Path, expected: &[u8]) -> Result<(), StorageError> {
     reject_symlink(parent(path)?)?;
     match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(changed(path)),
-        _ if read(path)? != expected => return Err(changed(path)),
-        _ => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(changed(path)),
+        _ if read(path)? != expected => Err(changed(path)),
+        _ => Ok(()),
     }
-    move_to_trash(path).map_err(|error| StorageError::io(path, error))
 }
 
 /// Erases a file that still holds `expected`. Only for the files named at the top of this module.
