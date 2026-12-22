@@ -24,8 +24,8 @@ let failure: string | undefined;
 /** Changes the files before each write, as another program would. */
 let beforeWrite: (() => void) | undefined;
 /** When set, writes and lists answer only when the test runs what is pushed here. A tidy or its undo
- * stops twice: before it changes the file, and before it answers. */
-let held: { write?: (() => void)[]; list?: (() => void)[]; tidy?: (() => void)[] };
+ * stops twice: before it changes the file, and before it answers. An exclusion only does the last. */
+let held: Partial<Record<"write" | "list" | "tidy" | "exclude", (() => void)[]>>;
 
 const memo = (id: string, body: string, more: Partial<Memo> = {}): Memo => ({
   id,
@@ -163,6 +163,7 @@ async function changeByTidy(
   stored.memos[index] = changed;
   if (excluded !== undefined) {
     tidyStates.set(id, { excluded });
+    if (held.exclude) await new Promise<void>((resolve) => held.exclude!.push(resolve));
     return changed;
   }
   tidyStates.set(id, { canUndo: isTidy, category: isTidy ? "집안일" : null });
@@ -1911,4 +1912,55 @@ test("a save that a tidy made fail is done with its answer when the list shows i
   expect(writes.slice(1)).toEqual([saveOf("a-1", "더 쓴 글")]);
   await release(held.tidy!);
   expect(writes.slice(2)).toEqual([saveOf("a-2", "더 쓴 글")]);
+});
+
+const excludeOf = (revision: string) => [
+  "set_excluded_from_ai",
+  { id: "a", revision, excluded: true },
+];
+
+test.each([
+  ["before the tidy that it stops", "exclude", "tidy", false],
+  ["after the tidy that it stops", "tidy", "exclude", false],
+  ["before the tidy that it stops, and the text is saved meanwhile", "exclude", "tidy", true],
+  ["after the tidy that it stops, and the text is saved meanwhile", "tidy", "exclude", true],
+] as const)("typed text is kept when an exclusion answers %s", async (_, first, second, savesFirst) => {
+  await open();
+  await click("장보기");
+  held.tidy = [];
+  held.exclude = [];
+  await click("정리");
+  await type("메모 본문", "하나");
+  await act(async () => panel()!.querySelector("input")!.click());
+  expect(writes).toEqual([tidyOf("a-1"), saveOf("a-1", "하나"), excludeOf("a-2")]);
+
+  await type("메모 본문", "하나 둘");
+  if (savesFirst) await wait(1000);
+  await release(held[first]!);
+  await release(held[second]!);
+  expect(editorText()).not.toContain(CONFLICT);
+  await wait(1000);
+  expect(stored.memos[0]).toMatchObject({ revision: "a-4", body: "하나 둘" });
+  expect(document.querySelectorAll("[role=alert]")).toHaveLength(0);
+
+  await type("메모 본문", "하나 둘 셋");
+  await wait(1000);
+  expect(writes.at(-1)).toEqual(saveOf("a-4", "하나 둘 셋"));
+  expect(editorText()).toContain("저장됨");
+  expect(panel()!.querySelector("input")!.checked).toBe(true);
+});
+
+test("a memo can be excluded while the text is saved for its tidy", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "하나");
+  held.write = [];
+  held.tidy = [];
+  await click("정리");
+  await act(async () => panel()!.querySelector("input")!.click());
+  await release(held.write);
+  expect(writes).toEqual([saveOf("a-1", "하나"), tidyOf("a-2"), excludeOf("a-2")]);
+  await release(held.tidy);
+  expect(document.querySelectorAll("[role=alert]")).toHaveLength(0);
+  expect(editorText()).toContain("저장됨");
 });
