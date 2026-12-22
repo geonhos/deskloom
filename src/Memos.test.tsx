@@ -867,6 +867,18 @@ test("undo opens the restored memo when it got another id", async () => {
   expect(box("메모 본문").value).toBe("장보기\n우유");
 });
 
+test("undo opens the restored memo also when the list is read again meanwhile", async () => {
+  await open();
+  await click("장보기");
+  await click("삭제");
+  held.list = [];
+  await click("되돌리기");
+  await focusWindow();
+  while (held.list.length) await release(held.list);
+
+  expect(box("메모 본문").value).toBe("장보기\n우유");
+});
+
 test("undo opens no other memo when the list cannot be read right after it", async () => {
   await open();
   await click("장보기");
@@ -1030,6 +1042,55 @@ test("text typed during a save survives a quit before the answer", async () => {
   await click("한");
 
   expect(box("메모 본문").value).toBe("한 번 더");
+});
+
+test("a save that reached the file before a quit is no conflict for the newer text", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "한");
+  held.write = [];
+  await wait(1000);
+  await type("메모 본문", "한 번 더");
+  await restart();
+
+  expect(writes).toEqual([saveOf("a-1", "한"), saveOf("a-2", "한 번 더")]);
+  expect(document.body.textContent).not.toContain("저장 안 함");
+});
+
+test("a save that reaches the file after a reload of the UI is no conflict either", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "한");
+  const [before] = stored.memos;
+  held.write = [];
+  await wait(1000);
+  await type("메모 본문", "한 번 더");
+  const [written] = stored.memos;
+  stored.memos[0] = before;
+  beforeWrite = () => {
+    beforeWrite = undefined;
+    stored.memos[0] = written;
+  };
+  await restart();
+
+  expect(writes.slice(1)).toEqual([saveOf("a-1", "한 번 더"), saveOf("a-2", "한 번 더")]);
+  expect(document.body.textContent).not.toContain("저장 안 함");
+});
+
+test("other text in the file after a quit during a save is a conflict", async () => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "한");
+  held.write = [];
+  await wait(1000);
+  await type("메모 본문", "한 번 더");
+  stored.memos[0] = memo("a", "남의 글", { revision: "a-7" });
+  await restart();
+
+  expect(writes).toHaveLength(1);
+  await click("남의 글");
+  expect(box("메모 본문").value).toBe("한 번 더");
+  expect(editorText()).toContain("이 메모가 다른 곳에서 바뀌었습니다.");
 });
 
 test("a pause in an open composition saves the text, and never writes to the text box", async () => {

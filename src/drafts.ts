@@ -14,6 +14,8 @@ export type Draft = {
   isDue?: boolean;
   /** What a save is writing to the file. The text can be newer. */
   saving?: string;
+  /** What a save was writing when the app quit. The file can hold it. */
+  unanswered?: string;
   /** The user's choice about a conflict is under way, and the text must not change. */
   isBusy?: boolean;
   error?: unknown;
@@ -34,7 +36,7 @@ type Fields = Record<string, unknown>;
 
 const isObject = (value: unknown): value is Fields => typeof value === "object" && value !== null;
 const isString = (value: unknown) => typeof value === "string";
-const isTime = (value: unknown) => value === undefined || isString(value);
+const isOptional = (value: unknown) => value === undefined || isString(value);
 
 const isMemo = (value: unknown) =>
   isObject(value) &&
@@ -56,13 +58,18 @@ export function loadKept(): Kept {
     let isWhole = version === 1;
     if (Array.isArray(unreadable)) kept.unreadable = unreadable.filter(isString) as string[];
     if (!Array.isArray(unreadable) || !unreadable.every(isString)) isWhole = false;
-    if (isObject(quick) && isString(quick.text) && isTime(quick.sentAt)) {
+    if (isObject(quick) && isString(quick.text) && isOptional(quick.sentAt)) {
       kept.quick = { text: quick.text, sentAt: quick.sentAt } as Quick;
     } else isWhole = false;
     for (const draft of Array.isArray(drafts) ? drafts : [undefined]) {
-      if (isObject(draft) && isMemo(draft.memo) && isString(draft.text) && isTime(draft.sentAsNewAt)) {
-        const { memo, text, sentAsNewAt } = draft as Draft;
-        kept.drafts.set(memo.id, { memo, text, sentAsNewAt });
+      if (
+        isObject(draft) &&
+        isMemo(draft.memo) &&
+        isString(draft.text) &&
+        [draft.sentAsNewAt, draft.unanswered].every(isOptional)
+      ) {
+        const { memo, text, sentAsNewAt, unanswered } = draft as Draft;
+        kept.drafts.set(memo.id, { memo, text, sentAsNewAt, unanswered });
       } else isWhole = false;
     }
     if (!isWhole) kept.unreadable.push(raw);
@@ -79,11 +86,16 @@ export function storeKept({ quick, drafts, unreadable, isReadFailed }: Kept): bo
     if (!quick.text && drafts.size === 0 && unreadable.length === 0) {
       localStorage.removeItem(STORAGE_KEY);
     } else {
-      // What a save is doing is not stored: after a restart nothing is busy.
+      // After a restart nothing is busy, but a save that was on its way can have reached the file.
       const data = {
         version: 1,
         quick: { text: quick.text, sentAt: quick.sentAt },
-        drafts: [...drafts.values()].map(({ memo, text, sentAsNewAt }) => ({ memo, text, sentAsNewAt })),
+        drafts: [...drafts.values()].map(({ memo, text, sentAsNewAt, saving, unanswered }) => ({
+          memo,
+          text,
+          sentAsNewAt,
+          unanswered: saving ?? unanswered,
+        })),
         unreadable,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
@@ -100,16 +112,17 @@ const wasCreated = (memos: Memo[], text: string, sentAt: string | undefined) =>
   // A file time is rounded to the millisecond.
   memos.some((memo) => memo.body === text && Date.parse(memo.updatedAt) >= Date.parse(sentAt) - 1);
 
-/** The file of `memo`, if it changed since then but still holds the same text. */
-export function sameTextIn(memos: Memo[], memo: Memo): Memo | undefined {
+/** The memo's file, if it changed since then but holds only text that the user knows. */
+export function knownTextIn(memos: Memo[], { memo, unanswered }: Draft): Memo | undefined {
   const sameId = memos.filter((other) => other.id === memo.id);
-  const isSame = sameId.length === 1 && sameId[0].body === memo.body;
+  const isSame = sameId.length === 1 && [memo.body, unanswered].includes(sameId[0].body);
   return isSame && sameId[0].revision !== memo.revision ? sameId[0] : undefined;
 }
 
 /**
  * Drops the text that the listed files already hold, and bases the other text on the new version of
- * a file that still holds the old text. Leaves the text alone while a save of it is under way.
+ * a file that holds the old text, or the text of a save that had no answer. Leaves the text alone
+ * while a save of it is under way.
  */
 export function settle(kept: Kept, memos: Memo[]): Kept {
   const drafts = new Map(kept.drafts);
@@ -119,10 +132,10 @@ export function settle(kept: Kept, memos: Memo[]): Kept {
     if (isBusy || saving !== undefined) continue;
     const sameId = memos.filter((other) => other.id === memo.id);
     const isSaved = sameId.length === 1 && sameId[0].body === text;
-    const current = sameTextIn(memos, memo);
+    const current = knownTextIn(memos, draft);
     if (isSaved || wasCreated(memos, text, sentAsNewAt)) drafts.delete(key);
     else if (current) {
-      drafts.set(key, { ...draft, memo: current });
+      drafts.set(key, { ...draft, memo: current, unanswered: undefined });
       isRebased = true;
     }
   }

@@ -9,8 +9,8 @@ import {
 import { errorCode } from "./calendar.ts";
 import { formatUpdated } from "./dates.ts";
 import {
+  knownTextIn,
   loadKept,
-  sameTextIn,
   settle,
   storeKept,
   type Draft,
@@ -275,7 +275,9 @@ export function Memos({ version, onTidied }: MemosProps) {
   async function write(key: string, isRetry = false): Promise<Memo | undefined> {
     const draft = latest.current.drafts.get(key);
     if (!draft) return storedMemo(key);
-    if (draft.isBusy || !draft.text.trim() || obstacleOf(draft, list.current)) {
+    // A retry starts from a version that is newer than the list on screen.
+    const isBlocked = !isRetry && obstacleOf(draft, list.current) !== undefined;
+    if (draft.isBusy || !draft.text.trim() || isBlocked) {
       patch(key, { isDue: false });
       return undefined;
     }
@@ -286,7 +288,7 @@ export function Memos({ version, onTidied }: MemosProps) {
       saved = await saveMemo(memo.id, memo.revision, text);
       update(withFirst(saved));
       if (latest.current.drafts.get(key)?.text === text) discard(key);
-      else patch(key, { memo: saved, saving: undefined, error: undefined });
+      else patch(key, { memo: saved, saving: undefined, unanswered: undefined, error: undefined });
     } catch (cause) {
       const isInList = ["conflict", "duplicateId"].includes(errorCode(cause) ?? "");
       // Only to decide what to do next. It can be older than the list on screen by now.
@@ -294,9 +296,9 @@ export function Memos({ version, onTidied }: MemosProps) {
       // `rebase` can have given the draft a new base during the save.
       const base = latest.current.drafts.get(key)?.memo;
       const moved = isInList && base?.revision !== memo.revision ? base : undefined;
-      const current = moved ?? (fresh && sameTextIn(fresh.memos, memo));
+      const current = moved ?? (fresh && knownTextIn(fresh.memos, draft));
       if (current && !isRetry) {
-        patch(key, { memo: current, saving: undefined });
+        patch(key, { memo: current, saving: undefined, unanswered: undefined });
         return write(key, true);
       }
       // The list shows an obstacle itself, for as long as there is one.
@@ -390,7 +392,8 @@ export function Memos({ version, onTidied }: MemosProps) {
     setDeleted({ ...last, isBusy: true, error: undefined });
     try {
       const revision = await restoreMemo(last.revision);
-      const fresh = await reload();
+      // Its own list too, because `reload` has no answer when another one follows it.
+      const [, fresh] = await Promise.all([reload(), listMemos().catch(() => undefined)]);
       setDeleted(undefined);
       // Its id can be new, if its old file name was taken.
       const restored = fresh?.memos.find((memo) => memo.revision === revision);
