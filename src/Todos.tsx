@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
 import { errorCode } from "./calendar.ts";
 import { formatDueDay } from "./dates.ts";
 import { isDeleteKey, onKey } from "./keys.ts";
@@ -33,6 +33,15 @@ function submitOnEnter(event: KeyboardEvent<HTMLInputElement>) {
 const mayMoveFocus = (part: Element | null | undefined) =>
   document.activeElement === document.body || !!part?.contains(document.activeElement);
 
+/** Whether a todo is below today's. One that is done is among today's. */
+const isUpcoming = (todo: Todo) => todo.later && !todo.done;
+
+/** What the row says about the due day. */
+function dueLabel(todo: Todo) {
+  if (todo.overdue) return "기한 지남";
+  return todo.later || todo.done ? "마감" : "오늘 마감";
+}
+
 /** An edit that is not saved yet. */
 type Draft = { todo: Todo; title: string; due: string; isBusy?: boolean; error?: unknown };
 
@@ -50,6 +59,8 @@ type Deleting = { todo: Todo; isBusy?: boolean; error?: unknown };
 
 type TodosProps = {
   version: number;
+  /** Each change shows the list instead of the trash. */
+  asked: number;
   /** The memos or the trash can be different now. */
   onChange: () => void;
   /** The revision of the item that was last taken out of the trash, in either view. */
@@ -57,7 +68,7 @@ type TodosProps = {
   onTaken: (revision: string) => void;
 };
 
-export function Todos({ version, onChange, taken, onTaken }: TodosProps) {
+export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) {
   const { data, error, reload, update } = useLoad(listTodos, version);
   const [drafts, setDrafts] = useState(new Map<string, Draft>());
   /** The todos that are being checked or deleted. */
@@ -65,8 +76,6 @@ export function Todos({ version, onChange, taken, onTaken }: TodosProps) {
   // A second toggle or delete can arrive before the state above is rendered.
   const inFlight = useRef(new Set<string>());
   const [toggleError, setToggleError] = useState<unknown>();
-  /** The todo that was last saved to a later day. */
-  const [moved, setMoved] = useState<Todo>();
   const [lastDeleted, setDeleted] = useState<Deleted>();
   // Without a notice when undo has nothing left to restore.
   const deleted = lastDeleted?.revision === taken ? undefined : lastDeleted;
@@ -80,12 +89,15 @@ export function Todos({ version, onChange, taken, onTaken }: TodosProps) {
   const addInput = useRef<HTMLInputElement>(null);
   const rowElements = useRef(new Map<string, HTMLLIElement>());
 
+  useEffect(() => setIsTrashOpen(false), [asked]);
+
   const listed = data?.todos ?? [];
   // An edit stays on screen when its todo leaves the list.
   const orphans = [...drafts.values()]
     .map((draft) => draft.todo)
     .filter((todo) => !listed.some((other) => other.id === todo.id));
-  const rows = [...orphans, ...listed];
+  const today = [...orphans, ...listed.filter((todo) => !isUpcoming(todo))];
+  const upcoming = listed.filter(isUpcoming);
 
   function setDraft(id: string, draft: Draft | undefined) {
     setDrafts((all) => {
@@ -96,11 +108,8 @@ export function Todos({ version, onChange, taken, onTaken }: TodosProps) {
     });
   }
 
-  /** Takes away the messages about an earlier change. */
-  function dismiss() {
-    setMoved(undefined);
-    setDeleting((current) => (current?.isBusy ? current : undefined));
-  }
+  /** Takes away the reason why a todo was not deleted. */
+  const dismiss = () => setDeleting((current) => (current?.isBusy ? current : undefined));
 
   function setInFlight(id: string, isInFlight: boolean) {
     if (isInFlight) inFlight.current.add(id);
@@ -110,15 +119,9 @@ export function Todos({ version, onChange, taken, onTaken }: TodosProps) {
 
   /** Shows a saved todo at once, then reads the list again for its order. */
   function show(saved: Todo) {
-    const isGone = saved.later && !saved.done;
-    setMoved(isGone ? saved : undefined);
-    // Its row, which may have the focus, goes away.
-    if (isGone && mayMoveFocus(rowElements.current.get(saved.id))) addInput.current?.focus();
     update((list) => ({
       unreadable: list?.unreadable ?? 0,
-      todos: (list?.todos ?? []).flatMap((todo) =>
-        todo.id !== saved.id ? [todo] : isGone ? [] : [saved],
-      ),
+      todos: (list?.todos ?? []).map((todo) => (todo.id === saved.id ? saved : todo)),
     }));
     void reload();
   }
@@ -194,8 +197,7 @@ export function Todos({ version, onChange, taken, onTaken }: TodosProps) {
     try {
       const saved = await editTodo(id, draft.title, draft.due || null);
       setDraft(id, undefined);
-      const isListed = !saved.later || saved.done;
-      if (isListed && mayMoveFocus(rowElements.current.get(id))) refocus.current = id;
+      if (mayMoveFocus(rowElements.current.get(id))) refocus.current = id;
       show(saved);
     } catch (cause) {
       setDraft(id, { ...draft, isBusy: false, error: cause });
@@ -213,7 +215,7 @@ export function Todos({ version, onChange, taken, onTaken }: TodosProps) {
     const { id } = draft.todo;
     const change = (changes: Partial<Draft>) => setDraft(id, { ...draft, ...changes });
     const current = listed.find((todo) => todo.id === id);
-    // Not being listed counts too, as when the due day moved to a later one.
+    // Not being listed counts too, as when it was deleted.
     const isChanged =
       data !== undefined &&
       (current?.title !== draft.todo.title || current.due !== draft.todo.due);
@@ -267,6 +269,82 @@ export function Todos({ version, onChange, taken, onTaken }: TodosProps) {
     );
   }
 
+  function row(todo: Todo) {
+    const draft = drafts.get(todo.id);
+    return (
+      <li
+        key={todo.id}
+        ref={(node) => {
+          if (node) rowElements.current.set(todo.id, node);
+          else rowElements.current.delete(todo.id);
+        }}
+        className={todo.done ? "todo done" : "todo"}
+        onKeyDown={draft ? undefined : onKey(isDeleteKey, () => remove(todo))}
+      >
+        {draft ? (
+          editor(draft)
+        ) : (
+          <>
+            <label>
+              <input
+                type="checkbox"
+                checked={todo.done}
+                // Not `disabled`, which would drop the focus in WebKit.
+                aria-disabled={busy.has(todo.id)}
+                onChange={() => toggle(todo)}
+              />
+              <span>
+                <span className="title">{todo.title}</span>
+                {todo.due && (
+                  <span className={todo.overdue ? "due overdue" : "due"}>
+                    {dueLabel(todo)} · {formatDueDay(todo.due)}
+                  </span>
+                )}
+              </span>
+            </label>
+            <button
+              type="button"
+              aria-label={`${todo.title} 수정`}
+              ref={(node) => {
+                if (!node || refocus.current !== todo.id) return;
+                refocus.current = undefined;
+                node.focus();
+              }}
+              disabled={busy.has(todo.id)}
+              onClick={() =>
+                setDraft(todo.id, { todo, title: todo.title, due: todo.due ?? "" })
+              }
+            >
+              수정
+            </button>
+            <button
+              type="button"
+              aria-label={`${todo.title} 삭제`}
+              title="⌘⇧⌫"
+              aria-disabled={busy.has(todo.id) || deleting?.isBusy || deleted?.isBusy}
+              onClick={() => remove(todo)}
+            >
+              삭제
+            </button>
+          </>
+        )}
+      </li>
+    );
+  }
+
+  // One array, so that a row that moves between the parts stays the same element, with its focus.
+  const rows = [
+    ...today.map(row),
+    ...(upcoming.length > 0
+      ? [
+          <li key="upcoming" className="part">
+            <h2>앞으로 할 일</h2>
+          </li>,
+        ]
+      : []),
+    ...upcoming.map(row),
+  ];
+
   // Stays mounted behind the trash, so that an open edit is as it was.
   const todos = (
     <div className="todos" hidden={isTrashOpen}>
@@ -310,11 +388,6 @@ export function Todos({ version, onChange, taken, onTaken }: TodosProps) {
             ))}
         </div>
       )}
-      {moved?.due && (
-        <p className="notice" role="status">
-          ‘{moved.title}’ 할 일은 {formatDueDay(moved.due)} 목록에 나타납니다.
-        </p>
-      )}
       {deleting?.error !== undefined &&
         (errorCode(deleting.error) === "conflict" ? (
           <p className="notice" role="alert">
@@ -333,74 +406,11 @@ export function Todos({ version, onChange, taken, onTaken }: TodosProps) {
       )}
       {!data && error === undefined ? (
         <p role="status">할 일을 불러오는 중입니다.</p>
-      ) : rows.length === 0 ? (
-        data?.unreadable === 0 && <p>오늘 할 일이 없습니다. 위 칸에 할 일을 적어 보십시오.</p>
       ) : (
-        <ul>
-          {rows.map((todo) => {
-            const draft = drafts.get(todo.id);
-            return (
-              <li
-                key={todo.id}
-                ref={(node) => {
-                  if (node) rowElements.current.set(todo.id, node);
-                  else rowElements.current.delete(todo.id);
-                }}
-                className={todo.done ? "todo done" : "todo"}
-                onKeyDown={draft ? undefined : onKey(isDeleteKey, () => remove(todo))}
-              >
-                {draft ? (
-                  editor(draft)
-                ) : (
-                  <>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={todo.done}
-                        // Not `disabled`, which would drop the focus in WebKit.
-                        aria-disabled={busy.has(todo.id)}
-                        onChange={() => toggle(todo)}
-                      />
-                      <span>
-                        <span className="title">{todo.title}</span>
-                        {todo.due && (
-                          <span className={todo.overdue ? "detail overdue" : "detail"}>
-                            {todo.overdue ? "기한 지남" : "마감"} · {formatDueDay(todo.due)}
-                          </span>
-                        )}
-                      </span>
-                    </label>
-                    <button
-                      type="button"
-                      aria-label={`${todo.title} 수정`}
-                      ref={(node) => {
-                        if (!node || refocus.current !== todo.id) return;
-                        refocus.current = undefined;
-                        node.focus();
-                      }}
-                      disabled={busy.has(todo.id)}
-                      onClick={() =>
-                        setDraft(todo.id, { todo, title: todo.title, due: todo.due ?? "" })
-                      }
-                    >
-                      수정
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`${todo.title} 삭제`}
-                      title="⌘⇧⌫"
-                      aria-disabled={busy.has(todo.id) || deleting?.isBusy || deleted?.isBusy}
-                      onClick={() => remove(todo)}
-                    >
-                      삭제
-                    </button>
-                  </>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+        today.length === 0 &&
+        data?.unreadable === 0 && <p>오늘 할 일이 없습니다. 위 칸에 할 일을 적어 보십시오.</p>
       )}
+      {rows.length > 0 && <ul>{rows}</ul>}
     </div>
   );
 

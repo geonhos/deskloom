@@ -106,7 +106,7 @@ beforeEach(() => {
           : { done: command === "complete_todo" }),
       };
       stored.todos = stored.todos.filter((other) => other.id !== id);
-      if (!saved.later || saved.done) stored.todos.push(saved);
+      stored.todos.push(saved);
       return answer(saved);
     },
     { shouldMockEvents: true },
@@ -154,6 +154,9 @@ const press = (input: HTMLInputElement, more: KeyboardEventInit = {}) =>
   });
 
 const rows = () => [...document.querySelectorAll(".todo")].map((row) => row.textContent);
+/** The rows below today's. */
+const upcoming = () =>
+  [...document.querySelectorAll(".part ~ .todo")].map((row) => row.textContent);
 const checkbox = (index: number) =>
   document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[index];
 const text = () => document.body.textContent;
@@ -166,7 +169,7 @@ const newDue = () => field("할 일 추가", "마감일 (선택)");
 test("the list shows overdue and done todos", async () => {
   await open();
 
-  expect(rows()).toEqual(["보고서기한 지남 · 3월 8일수정삭제", "우유수정삭제", "운동수정삭제"]);
+  expect(rows()).toEqual(["보고서기한 지남 · 3월 8일 (일)수정삭제", "우유수정삭제", "운동수정삭제"]);
   expect([0, 1, 2].map((index) => checkbox(index).checked)).toEqual([false, false, true]);
   expect(document.querySelectorAll(".todo")[2].className).toBe("todo done");
 });
@@ -204,14 +207,78 @@ test.each([
   expect(writes).toEqual([]);
 });
 
-test("a todo added for a later day is announced", async () => {
+test("each due day is shown, and later todos have their own list", async () => {
+  stored.todos = [
+    todo("a", "회의", { due: "2026-03-10" }),
+    todo("b", "발표", { due: "2026-03-11", later: true, done: true }),
+    todo("c", "여행", { due: "2026-03-20", later: true }),
+  ];
+  await open();
+
+  expect(rows()).toEqual([
+    "회의오늘 마감 · 3월 10일 (화)수정삭제",
+    "발표마감 · 3월 11일 (수)수정삭제",
+    "여행마감 · 3월 20일 (금)수정삭제",
+  ]);
+  expect(upcoming()).toEqual(["여행마감 · 3월 20일 (금)수정삭제"]);
+});
+
+test("without a later todo there is no list for them, and without one for today that is said", async () => {
+  await open();
+  expect(text()).not.toContain("앞으로 할 일");
+
+  stored.todos = [todo("c", "여행", { due: "2026-03-20", later: true })];
+  await focusWindow();
+  expect(text()).toContain("앞으로 할 일");
+  expect(text()).toContain("오늘 할 일이 없습니다.");
+});
+
+test("a later todo keeps the focus on its checkbox when it is done and when it is not", async () => {
+  stored.todos.push(todo("d", "여행", { due: "2026-03-20", later: true }));
+  await open();
+  const box = () =>
+    [...document.querySelectorAll(".todo")]
+      .find((row) => row.textContent!.startsWith("여행"))!
+      .querySelector("input")!;
+  for (const expected of [[], ["여행마감 · 3월 20일 (금)수정삭제"]]) {
+    box().focus();
+    await click(box());
+    expect(upcoming()).toEqual(expected);
+    expect(document.activeElement).toBe(box());
+  }
+});
+
+test("a reload that moves a row between the parts leaves the focus and an open edit alone", async () => {
+  stored.todos.push(todo("d", "여행", { due: "2026-03-11", later: true }));
+  await open();
+  await click(button("여행 수정"));
+  const setLater = async (later: boolean) => {
+    stored.todos = stored.todos.map((other) => (other.id === "d" ? { ...other, later } : other));
+    await focusWindow();
+  };
+  for (const input of [newTitle(), field("할 일 수정", "마감일 (선택)")]) {
+    input.focus();
+    await setLater(false);
+    expect(document.activeElement).toBe(input);
+    await setLater(true);
+    expect(document.activeElement).toBe(input);
+  }
+
+  await press(field("할 일 수정", "할 일"), { key: "Escape" });
+  const box = checkbox(3);
+  box.focus();
+  await setLater(false);
+  expect(upcoming()).toEqual([]);
+  expect(document.activeElement).toBe(box);
+});
+
+test("a todo added for a later day is shown in the list below", async () => {
   await open();
   await type(newTitle(), "여행");
   await type(newDue(), "2026-03-20");
   await press(newTitle());
 
-  expect(rows()).toHaveLength(3);
-  expect(text()).toContain("‘여행’ 할 일은 3월 20일 목록에 나타납니다.");
+  expect(upcoming()).toEqual(["여행마감 · 3월 20일 (금)수정삭제"]);
 });
 
 test("a failed add keeps the typed text", async () => {
@@ -226,7 +293,7 @@ test("a failed add keeps the typed text", async () => {
   expect(text()).toContain("할 일 파일을 읽거나 쓰지 못했습니다.");
 });
 
-test("a todo is edited in place, and moving it to a later day is announced", async () => {
+test("a todo that is edited to a later day moves to the list below", async () => {
   await open();
   await click(button("우유 수정"));
   await type(field("할 일 수정", "할 일"), "두유");
@@ -234,8 +301,7 @@ test("a todo is edited in place, and moving it to a later day is announced", asy
   await press(field("할 일 수정", "할 일"));
 
   expect(writes).toEqual([["edit_todo", { id: "b", title: "두유", due: "2026-03-20" }]]);
-  expect(rows()).toHaveLength(2);
-  expect(text()).toContain("‘두유’ 할 일은 3월 20일 목록에 나타납니다.");
+  expect(upcoming()).toEqual(["두유마감 · 3월 20일 (금)수정삭제"]);
 });
 
 test("a failed edit keeps the typed text, even when the todo leaves the list", async () => {
@@ -336,13 +402,13 @@ test("a checkbox keeps the focus while it is saved and after its row moves", asy
 test("a due day of another year is shown with the year", async () => {
   stored.todos = [todo("a", "보고서", { due: "2025-12-30", overdue: true })];
   await open();
-  expect(rows()).toEqual(["보고서기한 지남 · 2025년 12월 30일수정삭제"]);
+  expect(rows()).toEqual(["보고서기한 지남 · 2025년 12월 30일 (화)수정삭제"]);
 
   await type(newTitle(), "여행");
   await type(newDue(), "2027-01-05");
   await press(newTitle());
 
-  expect(text()).toContain("‘여행’ 할 일은 2027년 1월 5일 목록에 나타납니다.");
+  expect(upcoming()).toEqual(["여행마감 · 2027년 1월 5일 (화)수정삭제"]);
 });
 
 test.each([{ isComposing: true }, { keyCode: 229 }])(
@@ -367,14 +433,14 @@ test("a saved edit returns the focus to its button", async () => {
   expect(document.activeElement).toBe(button("두유 수정"));
 });
 
-test("an edit that moves a todo to a later day moves the focus to the quick add", async () => {
+test("an edit that moves a todo to the list below keeps the focus on its button", async () => {
   await open();
   await click(button("우유 수정"));
   await type(field("할 일 수정", "마감일 (선택)"), "2026-03-20");
 
   await press(field("할 일 수정", "할 일"));
 
-  expect(document.activeElement).toBe(newTitle());
+  expect(document.activeElement).toBe(button("우유 수정"));
 });
 
 test("a row that comes back does not take the focus again", async () => {
@@ -584,7 +650,7 @@ test("the trash shows memos and todos, and a todo can be restored from it", asyn
   expect(trashRow("청소").textContent).toBe("청소할 일 · 3월 10일 12:00 삭제");
   expect(trashRow("옛 메모").textContent).toBe("옛 메모메모 · 3월 9일 12:00 삭제");
   await click(trashRow("청소"));
-  expect(document.querySelector(".editor")!.textContent).toContain("마감 · 3월 20일 · 완료함");
+  expect(document.querySelector(".editor")!.textContent).toContain("마감 · 3월 20일 (금) · 완료함");
 
   await click(button("되돌리기"));
   expect(writes).toEqual([["restore_todo", { revision: "trashed-d-1" }]]);
