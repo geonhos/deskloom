@@ -48,6 +48,10 @@ function formatDay(date: string) {
   return year === new Date().getFullYear() ? day : `${year}년 ${day}`;
 }
 
+/** Whether a finished write may move the focus: the user has not gone to another part since. */
+const mayMoveFocus = (part: Element | null | undefined) =>
+  document.activeElement === document.body || !!part?.contains(document.activeElement);
+
 /** An edit that is not saved yet. */
 type Draft = { todo: Todo; title: string; due: string; isBusy?: boolean; error?: unknown };
 
@@ -63,6 +67,7 @@ export function Todos({ version }: { version: number }) {
   /** The todo whose edit button gets the focus back, once. */
   const refocus = useRef<string>(undefined);
   const addInput = useRef<HTMLInputElement>(null);
+  const rowElements = useRef(new Map<string, HTMLLIElement>());
 
   const listed = data?.todos ?? [];
   // An edit stays on screen when its todo leaves the list.
@@ -85,7 +90,7 @@ export function Todos({ version }: { version: number }) {
     const isGone = saved.later && !saved.done;
     setMoved(isGone ? saved : undefined);
     // Its row, which may have the focus, goes away.
-    if (isGone) addInput.current?.focus();
+    if (isGone && mayMoveFocus(rowElements.current.get(saved.id))) addInput.current?.focus();
     update((list) => ({
       unreadable: list?.unreadable ?? 0,
       todos: (list?.todos ?? []).flatMap((todo) =>
@@ -119,7 +124,8 @@ export function Todos({ version }: { version: number }) {
     try {
       const saved = await editTodo(id, draft.title, draft.due || null);
       setDraft(id, undefined);
-      if (!saved.later || saved.done) refocus.current = id;
+      const isListed = !saved.later || saved.done;
+      if (isListed && mayMoveFocus(rowElements.current.get(id))) refocus.current = id;
       show(saved);
     } catch (cause) {
       setDraft(id, { ...draft, isBusy: false, error: cause });
@@ -129,7 +135,8 @@ export function Todos({ version }: { version: number }) {
 
   function close(id: string) {
     setDraft(id, undefined);
-    refocus.current = id;
+    if (listed.some((todo) => todo.id === id)) refocus.current = id;
+    else addInput.current?.focus();
   }
 
   function editor(draft: Draft) {
@@ -215,7 +222,14 @@ export function Todos({ version }: { version: number }) {
           {rows.map((todo) => {
             const draft = drafts.get(todo.id);
             return (
-              <li key={todo.id} className={todo.done ? "todo done" : "todo"}>
+              <li
+                key={todo.id}
+                ref={(node) => {
+                  if (node) rowElements.current.set(todo.id, node);
+                  else rowElements.current.delete(todo.id);
+                }}
+                className={todo.done ? "todo done" : "todo"}
+              >
                 {draft ? (
                   editor(draft)
                 ) : (
@@ -288,7 +302,7 @@ function AddTodo({ titleInput, onSubmit, onAdded }: AddTodoProps) {
       const added = await addTodo(title, due || null);
       setTitle("");
       setDue("");
-      titleInput.current?.focus();
+      if (mayMoveFocus(titleInput.current?.form)) titleInput.current?.focus();
       onAdded(added);
     } catch (cause) {
       setError(cause);

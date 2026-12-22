@@ -344,6 +344,46 @@ test("a row that comes back does not take the focus again", async () => {
   expect(document.activeElement).toBe(newTitle());
 });
 
+test("closing an edit whose todo left the list moves the focus to the quick add for good", async () => {
+  await open();
+  await click(button("우유 수정"));
+  const all = stored.todos;
+  stored.todos = [];
+  await focusWindow();
+
+  await press(field("할 일 수정", "할 일"), { key: "Escape" });
+  expect(document.activeElement).toBe(newTitle());
+
+  stored.todos = all;
+  await focusWindow();
+  expect(button("우유 수정")).toBeDefined();
+  expect(document.activeElement).toBe(newTitle());
+});
+
+test.each(["2026-03-10", "2026-03-20"])(
+  "a finished save (due %s) leaves the focus where the user went",
+  async (due) => {
+    await open();
+    await click(button("우유 수정"));
+    await type(field("할 일 수정", "마감일 (선택)"), due);
+    held = [];
+    await press(field("할 일 수정", "할 일"));
+    checkbox(0).focus();
+
+    await release();
+
+    expect(document.activeElement).toBe(checkbox(0));
+  },
+);
+
+test("a todo can be checked and then unchecked", async () => {
+  await open();
+  await click(checkbox(1));
+  await click(checkbox(2));
+
+  expect(writes.map(([command]) => command)).toEqual(["complete_todo", "uncomplete_todo"]);
+});
+
 test.each([
   ["has another title", [todo("b", "두유")], true],
   ["has another due day", [todo("b", "우유", { due: "2026-03-10" })], true],
