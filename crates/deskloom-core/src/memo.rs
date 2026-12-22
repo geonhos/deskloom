@@ -37,6 +37,20 @@ impl Memo {
         &self.path
     }
 
+    /// An opaque token for the file and the bytes this memo was read from. It changes when either
+    /// does, so it tells whether a caller still has the current version.
+    pub fn revision(&self) -> String {
+        let name = self.path.file_name().unwrap_or_default();
+        // FNV-1a: the UI keeps the token across app updates, and std's hashes may change.
+        let bytes = name.as_encoded_bytes().iter().chain(&[0]);
+        let hash = bytes
+            .chain(&self.disk_data)
+            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+        format!("{hash:016x}")
+    }
+
     pub fn created_at(&self) -> DateTime<Utc> {
         self.created_at
     }

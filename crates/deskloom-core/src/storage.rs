@@ -8,7 +8,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use chrono::{DateTime, NaiveDateTime, SecondsFormat, SubsecRound, Utc};
+use chrono::{DateTime, Datelike, NaiveDateTime, SecondsFormat, SubsecRound, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
@@ -200,7 +200,9 @@ pub(crate) fn format_timestamp(at: DateTime<Utc>) -> String {
         .to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// Accepts `Z` and the offsets `+09:00`, `+0900` and `+09`.
+/// Accepts `Z` and the offsets `+09:00`, `+0900` and `+09`. A leap second counts as the second
+/// before it, and a time outside the years 1 to 9999 is refused, because other programs cannot read
+/// either.
 pub(crate) fn parse_timestamp(text: &str) -> Option<DateTime<Utc>> {
     let format = "%Y-%m-%dT%H:%M:%S%.f%#z";
     DateTime::parse_from_str(text, format)
@@ -210,7 +212,15 @@ pub(crate) fn parse_timestamp(text: &str) -> Option<DateTime<Utc>> {
             let local = NaiveDateTime::parse_from_str(local, "%Y-%m-%dT%H:%M:%S%.f").ok()?;
             Some(local.and_utc().fixed_offset())
         })
-        .map(|at| at.to_utc().round_subsecs(3))
+        .and_then(|at| {
+            let at = at.to_utc();
+            // chrono marks a leap second with a nanosecond of one billion or more.
+            let at = at.with_nanosecond(at.nanosecond() % 1_000_000_000)?;
+            // Checked before rounding too, which panics at the end of chrono's range.
+            let is_readable = |at: &DateTime<Utc>| (1..=9999).contains(&at.year());
+            let rounded = Some(at).filter(is_readable)?.round_subsecs(3);
+            Some(rounded).filter(is_readable)
+        })
 }
 
 #[cfg(test)]
@@ -231,6 +241,15 @@ mod tests {
                 "2026-03-10T09:00:00.1236Z",
                 Some("2026-03-10T09:00:00.124Z"),
             ),
+            ("2016-12-31T23:59:60Z", Some("2016-12-31T23:59:59.000Z")),
+            (
+                "2017-01-01T08:59:60+09:00",
+                Some("2016-12-31T23:59:59.000Z"),
+            ),
+            ("+12345-01-01T00:00:00Z", None),
+            ("+262142-12-31T23:59:59.9999Z", None),
+            ("0001-01-01T00:00:00+09:00", None),
+            ("9999-12-31T23:59:59.9999Z", None),
             ("2026-03-10T09:00:00", None),
             ("2026-03-10", None),
         ];
