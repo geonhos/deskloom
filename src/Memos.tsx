@@ -83,9 +83,12 @@ type MemosProps = {
   version: number;
   /** The todos or the trash can be different now. */
   onChange: () => void;
+  /** The revision of the item that was last taken out of the trash, in either view. */
+  taken: string | undefined;
+  onTaken: (revision: string) => void;
 };
 
-export function Memos({ version, onChange }: MemosProps) {
+export function Memos({ version, onChange, taken, onTaken }: MemosProps) {
   const { data, error, reload, update: updateList } = useLoad(listMemos, version);
   const [kept, renderKept] = useState(loadKept);
   // What `kept` and `data` are after the changes so far. A save can end between two renders.
@@ -95,7 +98,9 @@ export function Memos({ version, onChange }: MemosProps) {
   const { quick, drafts, unreadable } = kept;
   const [selected, setSelected] = useState<string>();
   const [opened, setOpened] = useState<{ key?: string; updatedAt?: string }>({});
-  const [deleted, setDeleted] = useState<Deleted>();
+  const [lastDeleted, setDeleted] = useState<Deleted>();
+  // Without a notice when undo has nothing left to restore.
+  const deleted = lastDeleted?.revision === taken ? undefined : lastDeleted;
   const [deleting, setDeleting] = useState<Deleting>();
   /** The memo that was not tidied or changed, because its text could not be saved first. */
   const [unsent, setUnsent] = useState<string>();
@@ -632,7 +637,8 @@ export function Memos({ version, onChange }: MemosProps) {
               key={deleted.memo.revision}
               type="button"
               autoFocus
-              disabled={deleted.isBusy}
+              // Not `disabled`, which would drop the focus in WebKit.
+              aria-disabled={deleted.isBusy}
               onClick={() => undoDelete(deleted)}
             >
               되돌리기
@@ -704,8 +710,7 @@ export function Memos({ version, onChange }: MemosProps) {
           closeLabel="메모로 돌아가기"
           onClose={() => setIsTrashOpen(false)}
           onTaken={(revision) => {
-            // Undo has nothing left to restore.
-            setDeleted((current) => (current?.revision === revision ? undefined : current));
+            onTaken(revision);
             void reload();
             onChange();
           }}

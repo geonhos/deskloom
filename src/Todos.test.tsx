@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
+import type { Memo } from "./memos.ts";
 import type { Todo, TodoList } from "./todos.ts";
 import type { Trashed } from "./trash.ts";
 
@@ -14,6 +15,8 @@ let stored: TodoList;
 let writes: [string, unknown][];
 /** The todos in the trash, by the revision they have there. */
 let trashed: Map<string, Todo>;
+/** What `list_memos` answers. */
+let memos: Memo[];
 /** What `list_trash` answers besides them. */
 let otherTrash: Trashed[];
 /** When set, every todo command, or only `list_todos`, fails with this code. */
@@ -46,13 +49,14 @@ beforeEach(() => {
   writes = [];
   trashed = new Map();
   otherTrash = [];
+  memos = [];
   failure = undefined;
   held = undefined;
   localStorage.clear();
   mockIPC(
     (command, args) => {
       if (command === "calendar_access") return { events: "denied", reminders: "denied" };
-      if (command === "list_memos") return { memos: [], unreadable: 0 };
+      if (command === "list_memos") return { memos, unreadable: 0 };
       if (command === "list_todos") {
         if (failure?.of === "list") return Promise.reject({ code: failure.code, message: "" });
         return structuredClone(stored);
@@ -74,6 +78,8 @@ beforeEach(() => {
       if (failure?.of === "writes") return Promise.reject({ code: failure.code, message: "" });
       const answer = <T,>(value: T) =>
         held ? new Promise<T>((resolve) => held!.push(() => resolve(value))) : value;
+      if (command === "delete_memo") return "trashed-m";
+      if (command === "restore_memo" || command === "discard_memo") return "m-1";
       const { revision } = args as { revision?: string };
       if (command === "delete_todo") {
         const wanted = stored.todos.find((other) => other.revision === revision);
@@ -587,12 +593,15 @@ test("a second press during a delete or an undo asks for nothing", async () => {
   await act(async () => checkbox(1).click());
   await click(remove);
   expect(writes).toHaveLength(1);
+  // A disabled button would lose the focus in WebKit.
+  expect(remove.disabled).toBe(false);
   await release();
 
   const undo = button("되돌리기");
   await click(undo);
   await click(undo);
   expect(writes).toHaveLength(2);
+  expect(undo.disabled).toBe(false);
 });
 
 test.each([
@@ -655,6 +664,58 @@ test.each([
   expect(text()).toContain(message);
   expect(trashRow("청소")).toBeDefined();
 });
+
+test.each(["되돌리기", "Mac 휴지통으로 옮기기"])(
+  "a todo that is taken out of the trash in the memo view (%s) has no undo any more",
+  async (action) => {
+    await open();
+    await click(button("우유 삭제"));
+    expect(text()).toContain("‘우유’ 할 일을 휴지통으로 옮겼습니다.");
+    await click(button("메모"));
+    await click(button("휴지통"));
+    await click(trashRow("우유"));
+    await click(button(action));
+
+    expect(text()).not.toContain("‘우유’ 할 일을 휴지통으로 옮겼습니다.");
+  },
+);
+
+test.each([
+  ["되돌리기", "restore_memo"],
+  ["Mac 휴지통으로 옮기기", "discard_memo"],
+])(
+  "a memo that is taken out of the trash in the today screen (%s) has no undo any more",
+  async (action, command) => {
+    await open();
+    await click(button("메모"));
+    memos = [
+      {
+        id: "m",
+        revision: "m-1",
+        title: null,
+        body: "장보기",
+        updatedAt: "2026-03-10T00:00:00Z",
+        duplicateId: false,
+      },
+    ];
+    await focusWindow();
+    await click(trashRow("장보기"));
+    otherTrash = [
+      { kind: "memo", revision: "trashed-m", title: null, body: "장보기", deletedAt: null },
+    ];
+    memos = [];
+    await click(button("삭제"));
+    expect(text()).toContain("‘장보기’ 메모를 휴지통으로 옮겼습니다.");
+
+    await click(button("오늘 할 일"));
+    await click(button("휴지통"));
+    await click(trashRow("장보기"));
+    await click(button(action));
+
+    expect(writes.at(-1)).toEqual([command, { revision: "trashed-m" }]);
+    expect(text()).not.toContain("‘장보기’ 메모를 휴지통으로 옮겼습니다.");
+  },
+);
 
 test("the trash of the memo view and the today screen follow each other", async () => {
   await open();

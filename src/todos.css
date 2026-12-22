@@ -38,10 +38,6 @@
   accent-color: var(--accent);
 }
 
-.todo input[aria-disabled="true"] {
-  opacity: 0.5;
-}
-
 .todo > button {
   flex: none;
 }
