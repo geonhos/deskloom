@@ -13,18 +13,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  rust:
-    runs-on: macos-26
+  core:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # tauri::generate_context! needs the built front end.
-      - run: mkdir -p dist && touch dist/index.html
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
       - run: cargo fmt --check
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace
+      - run: cargo clippy --locked -p deskloom-core --all-targets -- -D warnings
+      - run: cargo test --locked -p deskloom-core
 
   web:
     runs-on: ubuntu-latest
@@ -42,15 +40,23 @@ jobs:
       - run: pnpm build
       - run: pnpm test
 
-  swift:
+  # One job, because macOS runners are scarce. Each check runs even if an earlier one fails.
+  mac:
     runs-on: macos-26
-    defaults:
-      run:
-        working-directory: swift/DeskloomEventKit
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # tauri::generate_context! needs the built front end.
+      - run: mkdir -p dist && touch dist/index.html
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+        if: ${{ !cancelled() }}
       - run: swift test -q
+        if: ${{ !cancelled() }}
+        working-directory: swift/DeskloomEventKit
       - name: Build for iOS
+        if: ${{ !cancelled() }}
+        working-directory: swift/DeskloomEventKit
         run: xcodebuild build -quiet -scheme DeskloomEventKit -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
