@@ -35,7 +35,8 @@ import { useLoad } from "./useLoad.ts";
 
 const SAVE_DELAY_MS = 1000;
 
-const keyOf = (memo: Memo) => (memo.duplicateId ? `${memo.id} ${memo.revision}` : memo.id);
+const keyOf = (memo: Pick<Memo, "id" | "revision" | "duplicateId">) =>
+  memo.duplicateId ? `${memo.id} ${memo.revision}` : memo.id;
 
 const isSaveKey = (event: KeyboardEvent) => event.key === "Enter" && event.metaKey;
 
@@ -81,6 +82,8 @@ function inPlace(memos: Memo[], { key, updatedAt }: { key?: string; updatedAt?: 
 
 type MemosProps = {
   version: number;
+  /** A memo to open. A new object opens it again. */
+  opened?: Pick<Memo, "id" | "revision" | "duplicateId">;
   /** The todos or the trash can be different now. */
   onChange: () => void;
   /** The revision of the item that was last taken out of the trash, in either view. */
@@ -88,7 +91,7 @@ type MemosProps = {
   onTaken: (revision: string) => void;
 };
 
-export function Memos({ version, onChange, taken, onTaken }: MemosProps) {
+export function Memos({ version, opened: asked, onChange, taken, onTaken }: MemosProps) {
   const { data, error, reload, update: updateList } = useLoad(listMemos, version);
   const [kept, renderKept] = useState(loadKept);
   // What `kept` and `data` are after the changes so far. A save can end between two renders.
@@ -113,6 +116,9 @@ export function Memos({ version, onChange, taken, onTaken }: MemosProps) {
   const openKey = useRef(selected);
   const editorBox = useRef<HTMLTextAreaElement>(null);
   const wasHidden = useRef(false);
+  const wantsFocus = useRef(false);
+  /** What search asked to open, if no file has it any more. */
+  const [missing, setMissing] = useState<typeof asked>();
 
   // A layout effect, so that the text is stored before anything else can happen.
   useLayoutEffect(() => setIsStoreFailing(!storeKept(kept)), [kept]);
@@ -154,6 +160,33 @@ export function Memos({ version, onChange, taken, onTaken }: MemosProps) {
     wasHidden.current = isHidden;
   });
 
+  useEffect(() => {
+    if (!asked) return;
+    const key = keyOf(asked);
+    setIsTrashOpen(false);
+    dismissRefusal();
+    // A new text box takes the focus by itself.
+    wantsFocus.current = key === selected;
+    setSelected(key);
+    setMissing(undefined);
+    // The list can be older than what was found.
+    void reload();
+    // Its own list, because `reload` does not tell an answer that failed or that a later one replaced.
+    listMemos().then(
+      ({ memos }) => {
+        if (!memos.some((memo) => keyOf(memo) === key)) setMissing(asked);
+      },
+      () => {},
+    );
+  }, [asked]);
+
+  // Not before the trash is closed, because a hidden text box takes no focus.
+  useEffect(() => {
+    if (!wantsFocus.current || isTrashOpen) return;
+    wantsFocus.current = false;
+    editorBox.current?.focus();
+  }, [asked, isTrashOpen]);
+
   if (opened.key !== selected) {
     const memo = data?.memos.find((memo) => keyOf(memo) === selected);
     setOpened({ key: selected, updatedAt: memo?.updatedAt });
@@ -169,6 +202,7 @@ export function Memos({ version, onChange, taken, onTaken }: MemosProps) {
   const draft = selected === undefined ? undefined : drafts.get(selected);
   const item = listed.find((memo) => keyOf(memo) === selected);
   const memo = draft?.memo ?? item;
+  const isMissing = missing !== undefined && missing === asked && selected === keyOf(missing) && !memo;
   const sameId = listed.filter((other) => other.id === memo?.id);
   const isDuplicate = sameId.some((other) => other.duplicateId);
   const obstacle = draft && obstacleOf(draft, data);
@@ -655,6 +689,16 @@ export function Memos({ version, onChange, taken, onTaken }: MemosProps) {
         </div>
       )}
       {error !== undefined && <ErrorNotice error={error} onRetry={reload} />}
+      {isMissing && (
+        <div className="deleted">
+          <p role="alert">검색한 메모를 찾을 수 없습니다. 그사이 삭제되었거나 바뀌었을 수 있습니다.</p>
+          <div className="actions">
+            <button type="button" onClick={() => setSelected(undefined)}>
+              알림 닫기
+            </button>
+          </div>
+        </div>
+      )}
       {data !== undefined && data.unreadable > 0 && (
         <p className="notice" role="status">
           메모 파일 {data.unreadable}개를 읽지 못했습니다. 나머지 메모는 정상으로 표시됩니다.
