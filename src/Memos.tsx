@@ -34,7 +34,8 @@ import { useLoad } from "./useLoad.ts";
 
 const SAVE_DELAY_MS = 1000;
 
-const keyOf = (memo: Memo) => (memo.duplicateId ? `${memo.id} ${memo.revision}` : memo.id);
+const keyOf = (memo: Pick<Memo, "id" | "revision" | "duplicateId">) =>
+  memo.duplicateId ? `${memo.id} ${memo.revision}` : memo.id;
 
 /** Runs `action` on the key, except while the Korean input method is still composing a syllable. */
 function onKey(isKey: (event: KeyboardEvent) => boolean, action: () => void) {
@@ -96,11 +97,13 @@ function inPlace(memos: Memo[], { key, updatedAt }: { key?: string; updatedAt?: 
 
 type MemosProps = {
   version: number;
+  /** A memo to open. A new object opens it again. */
+  opened?: Pick<Memo, "id" | "revision" | "duplicateId">;
   /** The todos can be different now. */
   onTidied: () => void;
 };
 
-export function Memos({ version, onTidied }: MemosProps) {
+export function Memos({ version, opened: asked, onTidied }: MemosProps) {
   const { data, error, reload, update: updateList } = useLoad(listMemos, version);
   const [kept, renderKept] = useState(loadKept);
   // What `kept` and `data` are after the changes so far. A save can end between two renders.
@@ -163,6 +166,18 @@ export function Memos({ version, onTidied }: MemosProps) {
     if (isHidden && !wasHidden.current) autosave(selected);
     wasHidden.current = isHidden;
   });
+
+  useEffect(() => {
+    if (!asked) return;
+    const key = keyOf(asked);
+    setIsTrashOpen(false);
+    dismissRefusal();
+    // A new text box takes the focus by itself.
+    if (key === selected) editorBox.current?.focus();
+    setSelected(key);
+    // The list can be older than what was found.
+    void reload();
+  }, [asked]);
 
   if (opened.key !== selected) {
     const memo = data?.memos.find((memo) => keyOf(memo) === selected);

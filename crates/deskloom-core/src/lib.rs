@@ -9,6 +9,7 @@ pub mod fake;
 mod frontmatter;
 pub mod gate;
 pub mod memo;
+pub mod search;
 pub mod settings;
 pub mod storage;
 pub mod tidy;

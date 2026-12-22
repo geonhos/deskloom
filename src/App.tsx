@@ -10,6 +10,8 @@ import { Events } from "./Events.tsx";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { Memos } from "./Memos.tsx";
 import { Reminders } from "./Reminders.tsx";
+import { Search, useSearch } from "./Search.tsx";
+import type { MemoHit } from "./search.ts";
 import { Todos } from "./Todos.tsx";
 import { useLoad } from "./useLoad.ts";
 
@@ -29,6 +31,15 @@ export function App() {
   // Mounted on the first visit, which puts the focus in its quick add.
   const [hasShownTodos, setHasShownTodos] = useState(false);
   if (view === "todos" && !hasShownTodos) setHasShownTodos(true);
+  const search = useSearch();
+  const { isSearching, close: closeSearch } = search;
+  /** The memo that search asked to open. */
+  const [openedMemo, setOpenedMemo] = useState<MemoHit>();
+
+  function show(name: keyof typeof VIEWS) {
+    closeSearch();
+    setView(name);
+  }
 
   // Without the system's keyboard navigation setting, Tab skips buttons on macOS.
   useEffect(() => {
@@ -36,11 +47,12 @@ export function App() {
       const name = (Object.keys(VIEWS) as (keyof typeof VIEWS)[])[Number(event.key) - 1];
       if (!event.metaKey || !name) return;
       event.preventDefault();
+      closeSearch();
       setView(name);
     }
     window.addEventListener("keydown", switchView);
     return () => window.removeEventListener("keydown", switchView);
-  }, []);
+  }, [closeSearch]);
 
   useEffect(() => {
     // One sync sends many change events, so wait until they stop.
@@ -77,20 +89,49 @@ export function App() {
           <button
             key={name}
             type="button"
-            aria-current={view === name ? "page" : undefined}
+            aria-current={!isSearching && view === name ? "page" : undefined}
             title={`⌘${index + 1}`}
-            onClick={() => setView(name)}
+            onClick={() => show(name)}
           >
             {VIEWS[name]}
           </button>
         ))}
+        <button
+          type="button"
+          className="search-open"
+          aria-current={isSearching ? "page" : undefined}
+          title="⌘F"
+          // So that the focus is still where Escape has to put it back.
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={search.open}
+        >
+          검색
+        </button>
       </nav>
+      {isSearching && (
+        <Search
+          version={version}
+          onClose={search.back}
+          onOpenMemo={(memo) => {
+            show("memos");
+            setOpenedMemo({ ...memo });
+          }}
+          onOpenTodos={() => show("todos")}
+          onOpenCalendar={() => show("calendar")}
+        />
+      )}
       {/* Views stay mounted, so that unsaved text survives a switch. */}
-      <div hidden={view !== "memos"}>
-        <Memos version={version} onTidied={() => setTidyCount((current) => current + 1)} />
+      <div hidden={isSearching || view !== "memos"}>
+        <Memos
+          version={version}
+          opened={openedMemo}
+          onTidied={() => setTidyCount((current) => current + 1)}
+        />
       </div>
-      <div hidden={view !== "todos"}>{hasShownTodos && <Todos version={version + tidyCount} />}</div>
-      <div hidden={view !== "calendar"}>
+      <div hidden={isSearching || view !== "todos"}>
+        {hasShownTodos && <Todos version={version + tidyCount} />}
+      </div>
+      <div hidden={isSearching || view !== "calendar"}>
         <h1>일정과 미리 알림</h1>
         {access.error !== undefined && <ErrorNotice error={access.error} onRetry={access.reload} />}
         {access.data && (

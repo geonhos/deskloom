@@ -1,0 +1,250 @@
+// @vitest-environment happy-dom
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { App } from "./App.tsx";
+
+const memo = (id: string, body: string) => ({
+  id,
+  revision: `${id}-1`,
+  title: null,
+  body,
+  updatedAt: "2026-12-22T05:30:00Z",
+  duplicateId: false,
+});
+
+const group = (...hits: object[]) => ({ hits, total: hits.length, unreadable: 0, failed: false });
+const noFiles = { memos: group(), todos: group() };
+const noCalendar = { events: group(), reminders: group() };
+const hit = (id: string, title: string) => ({ ...memo(id, ""), title, snippet: "", category: null });
+
+let root: Root;
+/** What each search command answers to a query. */
+let files: (query: string) => unknown;
+let calendar: (query: string) => unknown;
+
+beforeEach(async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  localStorage.clear();
+  // Only these, because React's `act` needs the others.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  files = () => noFiles;
+  calendar = () => noCalendar;
+  mockIPC(
+    (command, args) => {
+      const { query } = args as { query: string };
+      if (command === "search_files") return files(query);
+      if (command === "search_calendar") return calendar(query);
+      if (command === "list_memos")
+        return { memos: [memo("a", "장보기"), memo("b", "치과 예약")], unreadable: 0 };
+      if (command === "list_todos") return { todos: [], unreadable: 0 };
+      if (command === "calendar_access") return { events: "denied", reminders: "denied" };
+      if (command === "tidy_state") return { consent: true };
+      if (command === "save_memo") return new Promise(() => {});
+      return [];
+    },
+    { shouldMockEvents: true },
+  );
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root.render(<App />));
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  document.body.replaceChildren();
+  clearMocks();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+function press(key: string, options: KeyboardEventInit = {}) {
+  const target = document.activeElement ?? document.body;
+  return act(async () => {
+    target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...options }));
+  });
+}
+
+const searchBox = () => document.querySelector<HTMLInputElement>("input[aria-label=검색어]");
+
+const button = (text: string) =>
+  [...document.querySelectorAll("button")].find((b) => b.textContent!.startsWith(text))!;
+
+const click = (element: HTMLElement) => act(async () => element.click());
+
+function type(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  return act(async () => {
+    const prototype = Object.getPrototypeOf(element);
+    Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(element, value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+const editor = () => document.querySelector<HTMLTextAreaElement>("[aria-label='메모 본문']");
+
+async function search(query: string) {
+  await press("f", { metaKey: true });
+  await type(searchBox()!, query);
+  await pause();
+}
+
+/** Until the calendar is searched too. */
+const pause = () => act(async () => void (await vi.advanceTimersByTimeAsync(250)));
+
+/** The text of the search screen. */
+const shown = () => document.querySelector("[role=search]")!.textContent;
+
+test.each(["f", "F", "ㄹ"])("Cmd+%s opens search from another screen", async (key) => {
+  await click(button("일정"));
+  await press(key, { metaKey: true });
+
+  expect(document.activeElement).toBe(searchBox());
+});
+
+test("Escape puts the focus back into the text that was being typed, which is kept", async () => {
+  await click(button("치과 예약"));
+  await type(editor()!, "치과 예약 금요일");
+
+  await search("우유");
+  await press("Escape");
+
+  expect(searchBox()).toBeNull();
+  expect(document.activeElement).toBe(editor());
+  expect(editor()!.value).toBe("치과 예약 금요일");
+  expect(editor()!.closest("[hidden]")).toBeNull();
+});
+
+test.each([
+  ["a composition", { isComposing: true }],
+  ["the key that ends a composition", { keyCode: 229 }],
+])("Escape during %s leaves search open", async (_, options) => {
+  await search("치");
+
+  await press("Escape", options);
+
+  expect(searchBox()!.value).toBe("치");
+});
+
+test("a late answer to an older query does not replace a newer one", async () => {
+  let answerOld!: (value: unknown) => void;
+  files = (query) =>
+    query === "치"
+      ? new Promise((resolve) => (answerOld = resolve))
+      : { ...noFiles, memos: group(hit("b", "새 결과")) };
+  await search("치");
+  await type(searchBox()!, "치과");
+
+  await act(async () => answerOld({ ...noFiles, memos: group(hit("a", "옛 결과")) }));
+
+  expect(shown()).toContain("새 결과");
+  expect(shown()).not.toContain("옛 결과");
+});
+
+test("the calendar is searched only when typing stops", async () => {
+  const asked: string[] = [];
+  calendar = (query) => {
+    asked.push(query);
+    return noCalendar;
+  };
+  await press("f", { metaKey: true });
+  for (const query of ["치", "치과", "치과 예"]) await type(searchBox()!, query);
+  expect(asked).toEqual([]);
+  expect(shown()).not.toContain("일치하는 항목이 없습니다.");
+  await pause();
+  expect(asked).toEqual(["치과 예"]);
+  expect(shown()).toContain("일치하는 항목이 없습니다.");
+});
+
+test("nothing found is said only once both sources have answered the query", async () => {
+  let answer!: (value: unknown) => void;
+  calendar = () => new Promise((resolve) => (answer = resolve));
+  await search("없는 말");
+  expect(shown()).not.toContain("일치하는 항목이 없습니다.");
+
+  await act(async () => answer(noCalendar));
+
+  expect(shown()).toContain("일치하는 항목이 없습니다.");
+});
+
+test("sources that could not be read are named, and the others are shown", async () => {
+  files = () => ({
+    memos: { ...group(hit("a", "장보기")), unreadable: 2 },
+    todos: { ...group(), failed: true },
+  });
+  calendar = () => Promise.reject("broken");
+
+  await search("장");
+
+  expect(shown()).toContain("장보기");
+  expect(shown()).toContain("메모 파일 2개를 읽지 못해 검색에서 뺐습니다.");
+  expect(shown()).toContain("할 일을 읽지 못해 검색 결과에서 빠졌습니다.");
+  expect(shown()).toContain("일정과 미리 알림을 검색하지 못했습니다.");
+  expect(shown()).not.toContain("일치하는 항목이 없습니다.");
+});
+
+test("Enter opens a memo while the calendar has not answered", async () => {
+  files = () => ({ ...noFiles, memos: group(hit("b", "치과 예약")) });
+  calendar = () => new Promise(() => {});
+  await search("치과");
+
+  await press("Enter");
+
+  expect(editor()!.value).toBe("치과 예약");
+});
+
+test.each([
+  ["click", () => click(button("치과 예약"))],
+  ["Enter in the search box", () => press("Enter")],
+])("a memo opens in its editor by %s", async (_, choose) => {
+  files = () => ({ ...noFiles, memos: group(hit("b", "치과 예약")) });
+  await search("치과");
+
+  await choose();
+
+  expect(searchBox()).toBeNull();
+  expect(editor()!.value).toBe("치과 예약");
+  expect(document.activeElement).toBe(editor());
+});
+
+test.each([
+  ["할 일", "todos", { id: "t", title: "우유", due: null, done: true }, "오늘 할 일"],
+  [
+    "일정",
+    "events",
+    { title: "우유 회의", calendarName: "업무", time: { kind: "allDay", firstDay: "2026-12-24" } },
+    "일정과 미리 알림",
+  ],
+  ["미리 알림", "reminders", { title: "우유", listName: "집", due: null }, "일정과 미리 알림"],
+])("a found item of %s shows its screen", async (_, kind, found, heading) => {
+  files = () => ({ ...noFiles, ...(kind === "todos" && { todos: group(found) }) });
+  calendar = () => ({ ...noCalendar, ...(kind !== "todos" && { [kind]: group(found) }) });
+  await search("우유");
+
+  await click(button("우유"));
+
+  const headings = [...document.querySelectorAll("h1")].filter((h1) => !h1.closest("[hidden]"));
+  expect(headings.map((h1) => h1.textContent)).toEqual([heading]);
+});
+
+test("the arrow keys move between the search box and the results", async () => {
+  files = () => ({ ...noFiles, memos: group(hit("a", "장보기"), hit("b", "치과 예약")) });
+  await search("예");
+  const focused = () => document.activeElement!.textContent;
+
+  await press("ArrowDown");
+  await press("ArrowDown");
+  expect(focused()).toContain("치과 예약");
+
+  await press("ArrowUp");
+  await press("ArrowUp");
+  expect(document.activeElement).toBe(searchBox());
+});
+
+test("Cmd+2 leaves search for that screen", async () => {
+  await search("우유");
+
+  await press("2", { metaKey: true });
+
+  expect(searchBox()).toBeNull();
+  expect(button("일정").getAttribute("aria-current")).toBe("page");
+});
