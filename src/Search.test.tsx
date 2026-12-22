@@ -182,6 +182,76 @@ test("sources that could not be read are named, and the others are shown", async
   expect(shown()).not.toContain("일치하는 항목이 없습니다.");
 });
 
+test.each(["memos", "todos", "events", "reminders"])(
+  "a failed source (%s) is named, and nothing is said to be missing",
+  async (kind) => {
+    const failed = { ...group(), failed: true };
+    if (kind in noFiles) files = () => ({ ...noFiles, [kind]: failed });
+    else calendar = () => ({ ...noCalendar, [kind]: failed });
+    await search("없는 말");
+
+    expect(shown()).toContain("읽지 못해 검색 결과에서 빠졌습니다.");
+    expect(shown()).not.toContain("일치하는 항목이 없습니다.");
+  },
+);
+
+test("an error of an older query does not count as an answer to a newer one", async () => {
+  calendar = () => ({
+    ...noCalendar,
+    reminders: group({ title: "회의 준비", due: null, listName: "집" }),
+  });
+  files = () => Promise.reject(new Error("failed"));
+  await search("회");
+  files = () => new Promise(() => {});
+  await type(searchBox()!, "회의");
+  await pause();
+  await press("Enter");
+
+  expect(searchBox()).not.toBeNull();
+});
+
+test("keys during a Korean composition do nothing", async () => {
+  files = () => ({ ...noFiles, memos: group(hit("b", "치과 예약")) });
+  await search("치과");
+  for (const key of ["Enter", "ArrowDown", "Escape"]) await press(key, { isComposing: true });
+
+  expect(document.activeElement).toBe(searchBox());
+});
+
+test("a found memo that is open behind the trash gets the focus", async () => {
+  await click(button("치과 예약"));
+  await click(button("휴지통"));
+  const focus = vi.spyOn(editor()!, "focus").mockImplementation(function (this: HTMLElement) {
+    // A browser gives no focus to what is hidden.
+    if (!this.closest("[hidden]")) HTMLElement.prototype.focus.call(this);
+  });
+  files = () => ({ ...noFiles, memos: group(hit("b", "치과 예약")) });
+  await search("치과");
+  await press("Enter");
+
+  expect(document.activeElement).toBe(editor());
+  focus.mockRestore();
+});
+
+test("a found memo that is gone by now is said to be missing", async () => {
+  files = () => ({ ...noFiles, memos: group(hit("gone", "지운 메모")) });
+  await search("지운");
+  await press("Enter");
+  expect(document.body.textContent).toContain("검색한 메모를 찾을 수 없습니다.");
+
+  await click(button("치과 예약"));
+  expect(document.body.textContent).not.toContain("검색한 메모를 찾을 수 없습니다.");
+});
+
+test("Cmd+F during a search puts the focus back into the box", async () => {
+  files = () => ({ ...noFiles, memos: group(hit("b", "치과 예약")) });
+  await search("치과");
+  await press("ArrowDown");
+  expect(document.activeElement).not.toBe(searchBox());
+  await press("f", { metaKey: true });
+  expect(document.activeElement).toBe(searchBox());
+});
+
 test("Enter opens a memo while the calendar has not answered", async () => {
   files = () => ({ ...noFiles, memos: group(hit("b", "치과 예약")) });
   calendar = () => new Promise(() => {});

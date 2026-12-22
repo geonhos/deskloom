@@ -126,6 +126,9 @@ export function Memos({ version, opened: asked, onTidied }: MemosProps) {
   const openKey = useRef(selected);
   const editorBox = useRef<HTMLTextAreaElement>(null);
   const wasHidden = useRef(false);
+  const wantsFocus = useRef(false);
+  /** The list is being read for the memo that search asked to open. */
+  const [isOpening, setIsOpening] = useState(false);
 
   // A layout effect, so that the text is stored before anything else can happen.
   useLayoutEffect(() => setIsStoreFailing(!storeKept(kept)), [kept]);
@@ -173,11 +176,19 @@ export function Memos({ version, opened: asked, onTidied }: MemosProps) {
     setIsTrashOpen(false);
     dismissRefusal();
     // A new text box takes the focus by itself.
-    if (key === selected) editorBox.current?.focus();
+    wantsFocus.current = key === selected;
     setSelected(key);
     // The list can be older than what was found.
-    void reload();
+    setIsOpening(true);
+    void reload().then(() => setIsOpening(false));
   }, [asked]);
+
+  // Not before the trash is closed, because a hidden text box takes no focus.
+  useEffect(() => {
+    if (!wantsFocus.current || isTrashOpen) return;
+    wantsFocus.current = false;
+    editorBox.current?.focus();
+  }, [asked, isTrashOpen]);
 
   if (opened.key !== selected) {
     const memo = data?.memos.find((memo) => keyOf(memo) === selected);
@@ -194,6 +205,8 @@ export function Memos({ version, opened: asked, onTidied }: MemosProps) {
   const draft = selected === undefined ? undefined : drafts.get(selected);
   const item = listed.find((memo) => keyOf(memo) === selected);
   const memo = draft?.memo ?? item;
+  const isMissing =
+    asked !== undefined && selected === keyOf(asked) && data !== undefined && !memo && !isOpening;
   const sameId = listed.filter((other) => other.id === memo?.id);
   const isDuplicate = sameId.some((other) => other.duplicateId);
   const obstacle = draft && obstacleOf(draft, data);
@@ -677,6 +690,11 @@ export function Memos({ version, opened: asked, onTidied }: MemosProps) {
         </div>
       )}
       {error !== undefined && <ErrorNotice error={error} onRetry={reload} />}
+      {isMissing && (
+        <p className="notice" role="alert">
+          검색한 메모를 찾을 수 없습니다. 그사이 삭제되었거나 바뀌었을 수 있습니다.
+        </p>
+      )}
       {data !== undefined && data.unreadable > 0 && (
         <p className="notice" role="status">
           메모 파일 {data.unreadable}개를 읽지 못했습니다. 나머지 메모는 정상으로 표시됩니다.

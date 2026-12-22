@@ -38,7 +38,10 @@ export function useSearch() {
 
   const open = useCallback(() => {
     const input = inputOf();
-    if (input) return input.select();
+    if (input) {
+      input.focus();
+      return input.select();
+    }
     from.current = { focus: document.activeElement, scroll: window.scrollY };
     setIsSearching(true);
   }, []);
@@ -140,16 +143,21 @@ function Results<T>({ kind, group, onOpen, children }: SectionProps<T>) {
   );
 }
 
-/** The answer together with its query, so that an older answer is not taken for a newer one. */
+/** The answer or error together with its query, so that an older one is not taken for a newer one. */
 function useAnswer<T>(search: (query: string) => Promise<T>, query: string, version: number) {
-  const load = async () =>
-    query.trim() ? { query, results: await search(query) } : undefined;
-  const { data, error, reload } = useLoad(load, `${version} ${query}`);
   const isBlank = !query.trim();
+  const load = async (): Promise<{ query: string; results?: T; error?: unknown }> =>
+    isBlank
+      ? { query }
+      : search(query).then(
+          (results) => ({ query, results }),
+          (error: unknown) => ({ query, error }),
+        );
+  const { data, reload } = useLoad(load, `${version} ${query}`);
   return {
-    results: isBlank || error !== undefined ? undefined : data?.results,
-    error: isBlank ? undefined : error,
-    isAnswered: error !== undefined || data?.query === query,
+    results: isBlank ? undefined : data?.results,
+    error: isBlank ? undefined : data?.error,
+    isAnswered: data?.query === query,
     reload,
   };
 }
@@ -165,8 +173,8 @@ function useSettled(value: string, delay: number) {
   return value.trim() ? settled : value;
 }
 
-const isEmpty = (results: FileResults | CalendarResults | undefined) =>
-  Object.values(results ?? {}).every((group: Group<unknown>) => group.total === 0);
+const groupsOf = (results: FileResults | CalendarResults | undefined): Group<unknown>[] =>
+  Object.values(results ?? {});
 
 type SearchProps = {
   version: number;
@@ -188,8 +196,9 @@ export function Search({ version, onClose, onOpenMemo, onOpenTodos, onOpenCalend
     isAnswered &&
     files.error === undefined &&
     calendar.error === undefined &&
-    isEmpty(files.results) &&
-    isEmpty(calendar.results);
+    [...groupsOf(files.results), ...groupsOf(calendar.results)].every(
+      ({ total, failed }) => total === 0 && !failed,
+    );
 
   useEffect(() => window.scrollTo(0, 0), []);
 
@@ -205,7 +214,8 @@ export function Search({ version, onClose, onOpenMemo, onOpenTodos, onOpenCalend
     } else if (event.key === "Enter" && index === 0) {
       event.preventDefault();
       // A memo or todo is the first hit, whether or not the calendar has answered.
-      const isFirstKnown = !isEmpty(files.results) || isCalendarAnswered;
+      const isFirstKnown =
+        groupsOf(files.results).some(({ total }) => total > 0) || isCalendarAnswered;
       if (files.isAnswered && isFirstKnown) items[1]?.click();
     }
   }

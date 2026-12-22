@@ -121,7 +121,9 @@ impl Words {
 }
 
 fn fold(text: &str) -> String {
-    text.nfc().flat_map(char::to_lowercase).collect()
+    let lower = text.nfc().flat_map(char::to_lowercase);
+    // The Greek sigma has another form at the end of a word.
+    lower.map(|c| if c == 'ς' { 'σ' } else { c }).collect()
 }
 
 /// The text as it is shown: composed, on one line.
