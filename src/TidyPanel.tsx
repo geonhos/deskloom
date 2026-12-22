@@ -49,6 +49,11 @@ type TidyPanelProps = {
 /** What an action led to. */
 type Outcome = { done?: string; todos?: AddedTodo[]; error?: unknown };
 
+const WITHDRAWN =
+  "동의를 철회했습니다. 이제 메모를 보내지 않으며, 끝나지 않은 정리는 중단합니다. 이미 보낸 내용은 취소할 수 없습니다.";
+const EXCLUDED =
+  "이제 이 메모를 보내지 않으며, 끝나지 않은 정리는 중단합니다. 이미 보낸 내용은 취소할 수 없습니다.";
+
 type Run = { isTidy: boolean; outcome: Promise<Outcome> };
 
 /** The action of each memo that runs, or that ended while the memo was not open. Outside the panel,
@@ -65,8 +70,8 @@ function Panel({ memo: { id, revision, body }, beforeTidy, onChanged }: TidyPane
   const [run, setRun] = useState(() => runs.get(id));
   const [outcome, setOutcome] = useState<Outcome>();
   const [isAsking, setIsAsking] = useState(false);
-  const [withdrawal, setWithdrawal] = useState<{ isDone: boolean; error?: unknown }>();
-  const [isWithdrawing, setIsWithdrawing] = useState(false);
+  const [takenBack, setTakenBack] = useState<Outcome & { stopCodes: string[] }>();
+  const [isTakingBack, setIsTakingBack] = useState(false);
   const tidyButton = useRef<HTMLButtonElement>(null);
   /** What the user pressed last, if it can go away and take the focus with it. */
   const pressed = useRef<Element>(undefined);
@@ -109,7 +114,7 @@ function Panel({ memo: { id, revision, body }, beforeTidy, onChanged }: TidyPane
     runs.set(id, started);
     setRun(started);
     setOutcome(undefined);
-    setWithdrawal(undefined);
+    setTakenBack(undefined);
     setIsAsking(false);
   }
 
@@ -145,25 +150,31 @@ function Panel({ memo: { id, revision, body }, beforeTidy, onChanged }: TidyPane
       return { memo, outcome: { done: `정리를 되돌렸습니다.${kept}` } };
     });
 
-  const exclude = (excluded: boolean) =>
-    start(false, async (saved) => ({
+  function exclude(excluded: boolean) {
+    const isTidying = run?.isTidy;
+    const mark = async (saved: string) => ({
       memo: await setExcludedFromAi(id, saved, excluded),
-      outcome: {},
-    }));
+      outcome: isTidying && excluded ? { done: EXCLUDED } : {},
+    });
+    if (isTidying) void takeBack(["excluded", "conflict"], () => change(mark));
+    else start(false, mark);
+  }
 
-  /** Also while a tidy runs, which this stops. */
-  async function withdraw() {
-    if (isWithdrawing) return;
-    setIsWithdrawing(true);
-    setOutcome(undefined);
-    try {
+  const withdraw = () =>
+    takeBack(["noConsent"], async () => {
       await setAiConsent(false);
-      setWithdrawal({ isDone: true });
-    } catch (error) {
-      setWithdrawal({ isDone: false, error });
-    }
+      return { done: WITHDRAWN };
+    });
+
+  /** Takes back what a tidy needs, also while one runs. That stops it, with one of `stopCodes`. */
+  async function takeBack(stopCodes: string[], action: () => Promise<Outcome>) {
+    if (isTakingBack) return;
+    setIsTakingBack(true);
+    setOutcome(undefined);
+    const outcome = await action().catch((error: unknown): Outcome => ({ error }));
+    setTakenBack({ ...outcome, stopCodes });
     await reload();
-    setIsWithdrawing(false);
+    setIsTakingBack(false);
   }
 
   function press() {
@@ -182,9 +193,10 @@ function Panel({ memo: { id, revision, body }, beforeTidy, onChanged }: TidyPane
 
   const isBusy = run !== undefined;
   const canTidy = data !== undefined && !data.excluded && body.trim() !== "";
-  // The notice of the withdrawal that stopped a tidy already says so.
-  const isStopped = withdrawal?.isDone && errorCode(outcome?.error) === "noConsent";
-  const failure = error ?? withdrawal?.error ?? (isStopped ? undefined : outcome?.error);
+  // The notice about what stopped a tidy already says so.
+  const isStopped =
+    takenBack?.done && takenBack.stopCodes.includes(errorCode(outcome?.error) ?? "");
+  const failure = error ?? takenBack?.error ?? (isStopped ? undefined : outcome?.error);
 
   return (
     <section className="tidy" aria-label="메모 정리">
@@ -210,10 +222,9 @@ function Panel({ memo: { id, revision, body }, beforeTidy, onChanged }: TidyPane
           않습니다.
         </p>
       )}
-      {withdrawal?.isDone && (
+      {takenBack?.done && (
         <p className="notice" role="status">
-          동의를 철회했습니다. 이제 메모를 보내지 않으며, 끝나지 않은 정리는 중단합니다. 이미 보낸 내용은
-          취소할 수 없습니다.
+          {takenBack.done}
         </p>
       )}
       {outcome?.done && (
@@ -302,13 +313,13 @@ function Panel({ memo: { id, revision, body }, beforeTidy, onChanged }: TidyPane
               <input
                 type="checkbox"
                 checked={data.excluded}
-                aria-disabled={isBusy}
+                aria-disabled={isTakingBack || (isBusy && !run.isTidy)}
                 onChange={(event) => exclude(event.target.checked)}
               />
               AI에 보내지 않기
             </label>
             {data.consent && (
-              <button type="button" aria-disabled={isWithdrawing} onClick={passFocus(withdraw)}>
+              <button type="button" aria-disabled={isTakingBack} onClick={passFocus(withdraw)}>
                 AI 전송 동의 철회
               </button>
             )}

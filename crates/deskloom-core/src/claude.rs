@@ -743,11 +743,11 @@ mod tests {
                         thread::sleep(Duration::from_millis(5));
                     }
                     end(&gate, &memo);
+                    assert!(is_gone(&own), "it ends before the user is told");
                 });
                 let call = gate.start(&memo).unwrap();
                 assert_eq!(tidy_with(&cli, &memo, &call), Err(expected));
             });
-            assert!(is_gone(&own));
         }
     }
 
