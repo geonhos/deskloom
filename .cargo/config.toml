@@ -1,0 +1,3 @@
+# Matches bundle.macOS.minimumSystemVersion, so `cargo` and `tauri build` link for the same target.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "14.0"

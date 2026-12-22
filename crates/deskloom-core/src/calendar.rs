@@ -1,0 +1,407 @@
+use std::fmt;
+
+use chrono::{DateTime, Datelike, Months, NaiveDate, NaiveDateTime, SubsecRound, Utc};
+use serde::{Deserialize, Serialize};
+
+/// Where events and reminders come from. Calls may block, so never make them on the UI thread.
+pub trait CalendarProvider: Send + Sync {
+    fn access(&self) -> Result<Access, CalendarError>;
+    /// May show a system prompt and block until the user answers it.
+    fn request_access(&self, kind: AccessKind) -> Result<AccessStatus, CalendarError>;
+    /// Events that overlap the range, with recurrences expanded, ordered by start.
+    fn events(&self, range: &EventRange) -> Result<Vec<Event>, CalendarError>;
+    fn incomplete_reminders(&self) -> Result<Vec<Reminder>, CalendarError>;
+    fn add_reminder(&self, reminder: &NewReminder) -> Result<Reminder, CalendarError>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccessKind {
+    Events,
+    Reminders,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccessStatus {
+    NotDetermined,
+    Restricted,
+    Denied,
+    WriteOnly,
+    FullAccess,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Access {
+    pub events: AccessStatus,
+    pub reminders: AccessStatus,
+}
+
+/// A validated time range: it is not empty and not longer than four years, because EventKit
+/// silently cuts longer ranges.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EventRange {
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+}
+
+impl EventRange {
+    pub fn new(start: DateTime<Utc>, end: DateTime<Utc>) -> Result<Self, CalendarError> {
+        let (start, end) = (start.trunc_subsecs(0), end.trunc_subsecs(0));
+        if end <= start {
+            return Err(CalendarError::new(
+                ErrorCode::InvalidRange,
+                "the range must end after it starts",
+            ));
+        }
+        if start
+            .checked_add_months(Months::new(48))
+            .is_some_and(|limit| end > limit)
+        {
+            return Err(CalendarError::new(
+                ErrorCode::RangeTooLong,
+                "the range must not be longer than four years",
+            ));
+        }
+        Ok(Self { start, end })
+    }
+
+    pub fn start(&self) -> DateTime<Utc> {
+        self.start
+    }
+
+    pub fn end(&self) -> DateTime<Utc> {
+        self.end
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    /// `calendarItemExternalIdentifier`. Shared by all occurrences of a recurring event.
+    pub external_id: Option<String>,
+    pub title: String,
+    pub calendar_name: String,
+    pub time: EventTime,
+    /// Where the series originally placed this occurrence. See [`OccurrenceId`].
+    pub occurrence_date: Moment,
+    pub is_detached: bool,
+    pub is_recurring: bool,
+}
+
+impl Event {
+    /// Identifies one occurrence. `None` when the source gave no external identifier.
+    pub fn occurrence_id(&self) -> Option<OccurrenceId> {
+        Some(OccurrenceId {
+            external_id: self.external_id.clone()?,
+            occurrence_date: self.occurrence_date,
+        })
+    }
+}
+
+/// Tells the occurrences of a recurring event apart.
+///
+/// The form of `occurrence_date` follows the series, not the occurrence. So the identity stays the
+/// same when the occurrence is moved, when it changes between timed and all-day, and when the
+/// device changes its time zone.
+///
+/// EventKit's data leaves these limits:
+/// - The form of a changed occurrence comes from another occurrence of its series. If EventKit
+///   returns none, the form is inferred, and can be wrong for a series that starts at midnight or
+///   that floats, or when the changed occurrence itself floats.
+/// - Rescheduling the series, or changing it between timed, floating and all-day, gives its
+///   occurrences new identities.
+/// - An event that does not recur has its own start here, so moving it changes this value.
+/// - Copies of one event in two calendars have the same identity.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OccurrenceId {
+    pub external_id: String,
+    pub occurrence_date: Moment,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum EventTime {
+    Timed {
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        time_zone: Option<TimeZoneName>,
+    },
+    /// Calendar dates without a time zone. `last_day` is part of the event.
+    AllDay {
+        first_day: NaiveDate,
+        last_day: NaiveDate,
+    },
+}
+
+/// The name of a time zone, exactly as the source gives it. `None` in its place means floating:
+/// the same clock time everywhere.
+///
+/// Loaded data usually has an IANA name (`Asia/Seoul`), but can have a fixed offset (`GMT+0900`)
+/// or another name that only the source knows. The instants next to it are always exact, so check
+/// the name before you give it to a date library. [`NewReminder`] accepts only IANA names.
+pub type TimeZoneName = String;
+
+/// The original place of an occurrence, in the form that does not depend on the device's time zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Moment {
+    /// For a series with a time zone.
+    Instant(DateTime<Utc>),
+    /// For a floating series: the clock time.
+    Floating(NaiveDateTime),
+    /// For an all-day series.
+    Day(NaiveDate),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reminder {
+    pub external_id: Option<String>,
+    pub title: String,
+    pub list_name: String,
+    pub due: Option<Due>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Due {
+    Date {
+        date: NaiveDate,
+    },
+    DateTime {
+        at: DateTime<Utc>,
+        time_zone: Option<TimeZoneName>,
+    },
+}
+
+/// A validated reminder to add. The title is trimmed and not empty, the due year is from 1 to 9999,
+/// and a time zone is an IANA name: `Area/Location`, `UTC` or `GMT`. The provider also checks that
+/// the zone exists, and checks the year in that zone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NewReminder {
+    title: String,
+    due: Option<Due>,
+}
+
+impl NewReminder {
+    pub fn new(title: &str, due: Option<Due>) -> Result<Self, CalendarError> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(CalendarError::new(
+                ErrorCode::InvalidInput,
+                "the title must not be empty",
+            ));
+        }
+        let year = match &due {
+            None => None,
+            Some(Due::Date { date }) => Some(date.year()),
+            Some(Due::DateTime { at, .. }) => Some(at.year()),
+        };
+        if year.is_some_and(|year| !(1..=9999).contains(&year)) {
+            return Err(CalendarError::new(
+                ErrorCode::InvalidInput,
+                "the due year must be from 1 to 9999",
+            ));
+        }
+        let due = match due {
+            Some(Due::DateTime { at, time_zone }) => {
+                if let Some(name) = time_zone.as_ref().filter(|name| !looks_like_iana(name)) {
+                    return Err(CalendarError::new(
+                        ErrorCode::InvalidInput,
+                        format!("not an IANA time zone name: {name}"),
+                    ));
+                }
+                Some(Due::DateTime {
+                    at: at.trunc_subsecs(0),
+                    time_zone,
+                })
+            }
+            due => due,
+        };
+        Ok(Self {
+            title: title.to_owned(),
+            due,
+        })
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn due(&self) -> Option<&Due> {
+        self.due.as_ref()
+    }
+}
+
+/// Rules out offsets (`GMT+0900`) and abbreviations (`PST`) without a time zone database.
+fn looks_like_iana(name: &str) -> bool {
+    name.contains('/') || matches!(name, "UTC" | "GMT")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorCode {
+    InvalidRange,
+    RangeTooLong,
+    InvalidInput,
+    NotAuthorized,
+    /// There is no default list to add a reminder to.
+    NoReminderList,
+    TimedOut,
+    EventKit,
+    Internal,
+}
+
+/// `message` is for developers. The UI chooses its own text from `code`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarError {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl CalendarError {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for CalendarError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for CalendarError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str) -> DateTime<Utc> {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn range_must_be_positive_and_at_most_four_years() {
+        let cases = [
+            ("2026-01-01T00:00:00Z", "2026-01-01T00:00:01Z", None),
+            (
+                "2026-01-01T00:00:00Z",
+                "2026-01-01T00:00:00Z",
+                Some(ErrorCode::InvalidRange),
+            ),
+            (
+                "2026-01-02T00:00:00Z",
+                "2026-01-01T00:00:00Z",
+                Some(ErrorCode::InvalidRange),
+            ),
+            ("2026-01-01T00:00:00Z", "2030-01-01T00:00:00Z", None),
+            (
+                "2026-01-01T00:00:00Z",
+                "2030-01-01T00:00:01Z",
+                Some(ErrorCode::RangeTooLong),
+            ),
+        ];
+        for (start, end, expected) in cases {
+            let error = EventRange::new(at(start), at(end)).err().map(|e| e.code);
+            assert_eq!(error, expected, "{start} to {end}");
+        }
+    }
+
+    #[test]
+    fn new_reminder_trims_the_title_and_rejects_a_blank_one() {
+        assert_eq!(
+            NewReminder::new("  우유 사기\n", None).unwrap().title(),
+            "우유 사기"
+        );
+        for title in ["", "   ", "\n\t"] {
+            let error = NewReminder::new(title, None).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidInput, "{title:?}");
+        }
+    }
+
+    #[test]
+    fn new_reminder_accepts_only_due_years_1_to_9999_and_iana_time_zones() {
+        let date = |year| Due::Date {
+            date: NaiveDate::from_ymd_opt(year, 6, 1).unwrap(),
+        };
+        let time = |year, zone: Option<&str>| Due::DateTime {
+            at: NaiveDate::from_ymd_opt(year, 6, 1)
+                .unwrap()
+                .and_hms_opt(9, 0, 0)
+                .unwrap()
+                .and_utc(),
+            time_zone: zone.map(Into::into),
+        };
+        let accepted = [
+            date(1),
+            date(9999),
+            time(1, None),
+            time(9999, None),
+            time(2026, Some("Asia/Seoul")),
+            time(2026, Some("UTC")),
+        ];
+        for due in accepted {
+            assert!(
+                NewReminder::new("우유", Some(due.clone())).is_ok(),
+                "{due:?}"
+            );
+        }
+        let rejected = [
+            date(0),
+            date(10000),
+            time(0, None),
+            time(-1, None),
+            time(10000, None),
+            time(2026, Some("GMT+0900")),
+            time(2026, Some("+09:00")),
+            time(2026, Some("PST")),
+            time(2026, Some("")),
+        ];
+        for due in rejected {
+            let error = NewReminder::new("우유", Some(due.clone())).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidInput, "{due:?}");
+        }
+    }
+
+    #[test]
+    fn occurrences_of_one_series_differ_and_a_moved_one_keeps_its_identity() {
+        let occurrence = |start: &str, original: &str| Event {
+            external_id: Some("series".into()),
+            title: "회의".into(),
+            calendar_name: "업무".into(),
+            time: EventTime::Timed {
+                start: at(start),
+                end: at("2026-03-31T00:00:00Z"),
+                time_zone: None,
+            },
+            occurrence_date: Moment::Instant(at(original)),
+            is_detached: start != original,
+            is_recurring: true,
+        };
+        let first = occurrence("2026-03-02T01:00:00Z", "2026-03-02T01:00:00Z");
+        let second = occurrence("2026-03-09T01:00:00Z", "2026-03-09T01:00:00Z");
+        let second_moved = occurrence("2026-03-10T05:00:00Z", "2026-03-09T01:00:00Z");
+
+        assert_ne!(first.occurrence_id(), second.occurrence_id());
+        assert_eq!(second.occurrence_id(), second_moved.occurrence_id());
+
+        let unidentified = Event {
+            external_id: None,
+            ..first
+        };
+        assert_eq!(unidentified.occurrence_id(), None);
+    }
+}

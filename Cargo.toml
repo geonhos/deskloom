@@ -1,0 +1,15 @@
+[workspace]
+members = ["crates/*", "src-tauri"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["serde", "std"] }
+deskloom-core = { path = "crates/deskloom-core" }
+deskloom-eventkit = { path = "crates/deskloom-eventkit" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
