@@ -28,6 +28,7 @@ import {
   type Memo,
   type MemoList,
 } from "./memos.ts";
+import { TidyPanel, type MemoChange } from "./TidyPanel.tsx";
 import { Trash } from "./Trash.tsx";
 import { useLoad } from "./useLoad.ts";
 
@@ -93,7 +94,13 @@ function inPlace(memos: Memo[], { key, updatedAt }: { key?: string; updatedAt?: 
   return [...others.slice(0, index), open, ...others.slice(index)];
 }
 
-export function Memos({ version }: { version: number }) {
+type MemosProps = {
+  version: number;
+  /** The todos can be different now. */
+  onTidied: () => void;
+};
+
+export function Memos({ version, onTidied }: MemosProps) {
   const { data, error, reload, update: updateList } = useLoad(listMemos, version);
   const [kept, renderKept] = useState(loadKept);
   // What `kept` and `data` are after the changes so far. A save can end between two renders.
@@ -105,6 +112,8 @@ export function Memos({ version }: { version: number }) {
   const [opened, setOpened] = useState<{ key?: string; updatedAt?: string }>({});
   const [deleted, setDeleted] = useState<Deleted>();
   const [deleting, setDeleting] = useState<Deleting>();
+  /** The memo that was not tidied or changed, because its text could not be saved first. */
+  const [unsent, setUnsent] = useState<string>();
   const [isTrashOpen, setIsTrashOpen] = useState(false);
   // One delete or undo at a time: the notice is about one memo.
   const isTrashBusy = useRef(false);
@@ -217,12 +226,14 @@ export function Memos({ version }: { version: number }) {
     changeDrafts((all) => all.delete(key));
   }
 
-  /** Takes away the reason why a memo was not deleted. */
-  const dismissDeleting = () =>
+  /** Takes away the reason why a memo was not deleted, tidied or changed. */
+  function dismissRefusal() {
     setDeleting((current) => (current?.isBusy ? current : undefined));
+    setUnsent(undefined);
+  }
 
   function edit(key: string, shown: Memo, text: string) {
-    dismissDeleting();
+    dismissRefusal();
     const current = latest.current.drafts.get(key);
     const base = current?.memo ?? storedMemo(key) ?? shown;
     const isUnchanged = text === base.body && storedMemo(key)?.revision === base.revision;
@@ -280,7 +291,10 @@ export function Memos({ version }: { version: number }) {
       const isInList = ["conflict", "duplicateId"].includes(errorCode(cause) ?? "");
       // Only to decide what to do next. It can be older than the list on screen by now.
       const fresh = isInList ? await listMemos().catch(() => undefined) : undefined;
-      const current = fresh && sameTextIn(fresh.memos, memo);
+      // `rebase` can have given the draft a new base during the save.
+      const base = latest.current.drafts.get(key)?.memo;
+      const moved = isInList && base?.revision !== memo.revision ? base : undefined;
+      const current = moved ?? (fresh && sameTextIn(fresh.memos, memo));
       if (current && !isRetry) {
         patch(key, { memo: current, saving: undefined });
         return write(key, true);
@@ -333,6 +347,43 @@ export function Memos({ version }: { version: number }) {
     void reload();
   }
 
+  /** Also saves what the user types during the save, because the text box stays editable. */
+  async function saveForTidy(key: string) {
+    dismissRefusal();
+    let saved: Memo | undefined;
+    do saved = await saveNow(key);
+    while (!saved && latest.current.drafts.get(key)?.isDue);
+    if (!saved) setUnsent(key);
+    return saved;
+  }
+
+  /** Can come from an old render, and for a memo that is not open. See `onChanged` of the panel. */
+  function showTidied(change?: MemoChange) {
+    if (change) rebase(change);
+    onTidied();
+    void reload();
+  }
+
+  function rebase({ from, memo }: MemoChange) {
+    // A later version can be listed already, if a save followed before the answer came.
+    const isOld = (other: Memo) => other.id === memo.id && other.revision === from;
+    if (list.current?.memos.some(isOld)) {
+      update((list) => ({
+        unreadable: list?.unreadable ?? 0,
+        memos: (list?.memos ?? []).map((other) => (isOld(other) ? memo : other)),
+      }));
+    }
+    const draft = latest.current.drafts.get(memo.id);
+    // A list can have given the draft its new base already.
+    if (!draft || ![from, memo.revision].includes(draft.memo.revision)) return;
+    const isRefused = errorCode(draft.error) === "conflict";
+    patch(memo.id, { memo, error: isRefused ? undefined : draft.error });
+    // One that is still on its way tries again by itself.
+    if (isRefused && draft.saving === undefined && !latest.current.isReadFailed) {
+      void saveNow(memo.id);
+    }
+  }
+
   async function undoDelete(last: Deleted) {
     if (isTrashBusy.current) return;
     isTrashBusy.current = true;
@@ -379,13 +430,14 @@ export function Memos({ version }: { version: number }) {
     const isEmpty = !text.trim();
     const isConflict = isChanged || isGone;
     const tried = deleting?.key === key ? deleting : undefined;
+    const isUnsent = unsent === key;
     const isBusy = draft?.isBusy || tried?.isBusy;
     const isSaving = draft?.saving !== undefined;
     const canRetry = !isEmpty && !isConflict && !isDuplicate;
     // Only the version on screen, so that nothing unseen is deleted.
     const canDelete = item !== undefined && !isConflict && !isBusy;
     const trySave = () => {
-      dismissDeleting();
+      dismissRefusal();
       void saveNow(key);
     };
     const tryDelete = () => {
@@ -439,6 +491,11 @@ export function Memos({ version }: { version: number }) {
             저장하지 않은 글이 있어 삭제하지 않았습니다. 저장하거나 버린 뒤 다시 삭제하십시오.
           </p>
         )}
+        {draft && isUnsent && (
+          <p className="notice" role="alert">
+            저장하지 않은 글이 있어 메모를 보내거나 바꾸지 않았습니다. 저장하거나 버린 뒤 다시 시도하십시오.
+          </p>
+        )}
         {tried?.error !== undefined &&
           (errorCode(tried.error) === "conflict" ? (
             <p className="notice" role="alert">
@@ -461,14 +518,14 @@ export function Memos({ version }: { version: number }) {
           {(draft || !isDuplicate) && (
             <span className={draft && isStuck(draft) ? "detail unsaved" : "detail"}>{status()}</span>
           )}
-          {draft && (isGone || isDuplicate || isEmpty || tried?.isUnsaved) && (
+          {draft && (isGone || isDuplicate || isEmpty || tried?.isUnsaved || isUnsent) && (
             <button
               type="button"
               {...discarding}
               disabled={isBusy || isSaving}
               onClick={() => {
                 discard(key);
-                dismissDeleting();
+                dismissRefusal();
               }}
             >
               내 글 버리기
@@ -509,6 +566,13 @@ export function Memos({ version }: { version: number }) {
             )
           )}
         </div>
+        {item && !isConflict && !isDuplicate && (
+          <TidyPanel
+            memo={{ id: memo.id, revision: memo.revision, body: text }}
+            beforeTidy={() => saveForTidy(key)}
+            onChanged={showTidied}
+          />
+        )}
       </section>
     );
   }
@@ -620,7 +684,7 @@ export function Memos({ version }: { version: number }) {
                       aria-current={key === selected ? "true" : undefined}
                       onClick={() => {
                         setSelected(key);
-                        dismissDeleting();
+                        dismissRefusal();
                       }}
                     >
                       <span className="title">{titleOf(row.title, row.body)}</span>

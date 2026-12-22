@@ -32,6 +32,15 @@
   padding: 4px 0;
 }
 
+.tidy > .actions:first-child {
+  margin-top: 0;
+}
+
+.tidy .consent:focus-visible {
+  border-radius: 1px;
+  outline-offset: 8px;
+}
+
 .tidy .consent p + p {
   margin-top: 8px;
 }

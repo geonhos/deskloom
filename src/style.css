@@ -206,7 +206,8 @@ nav button[aria-current] {
   margin-bottom: 24px;
 }
 
-.quick .error {
+.quick .error,
+.editor > .error {
   margin-top: 8px;
 }
 
