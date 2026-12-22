@@ -16,7 +16,6 @@ export type Draft = {
   saving?: string;
   /** The user's choice about a conflict is under way, and the text must not change. */
   isBusy?: boolean;
-  isConflict?: boolean;
   error?: unknown;
 };
 

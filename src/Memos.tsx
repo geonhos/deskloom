@@ -71,7 +71,7 @@ const discarding = {
 };
 
 /** What keeps the text from its file, as far as the list tells. Each save checks the file itself. */
-function obstacleOf({ memo, saving, isConflict }: Draft, list: MemoList | undefined) {
+function obstacleOf({ memo, saving }: Draft, list: MemoList | undefined) {
   const sameId = list?.memos.filter((other) => other.id === memo.id);
   if (sameId?.some((other) => other.duplicateId)) return "duplicate";
   // The list can show what a save wrote before the save has its answer.
@@ -80,7 +80,7 @@ function obstacleOf({ memo, saving, isConflict }: Draft, list: MemoList | undefi
   const isChanged = sameId?.some(
     (other) => other.revision !== memo.revision && other.body !== memo.body,
   );
-  return isConflict || isChanged ? "changed" : undefined;
+  return isChanged ? "changed" : undefined;
 }
 
 /** Leaves the open memo where it was when it was opened, although each save makes it the newest. */
@@ -226,7 +226,7 @@ export function Memos({ version }: { version: number }) {
     const current = latest.current.drafts.get(key);
     const base = current?.memo ?? storedMemo(key) ?? shown;
     const isUnchanged = text === base.body && storedMemo(key)?.revision === base.revision;
-    if (isUnchanged && !current?.isConflict && current?.saving === undefined) discard(key);
+    if (isUnchanged && current?.saving === undefined) discard(key);
     else {
       // The new text was never sent, so no memo can stand for it.
       const changes = { memo: base, text, isDue: true, sentAsNewAt: undefined };
@@ -277,20 +277,17 @@ export function Memos({ version }: { version: number }) {
       if (latest.current.drafts.get(key)?.text === text) discard(key);
       else patch(key, { memo: saved, saving: undefined, error: undefined });
     } catch (cause) {
-      const isConflict = errorCode(cause) === "conflict";
-      const isInList = isConflict || errorCode(cause) === "duplicateId";
+      const isInList = ["conflict", "duplicateId"].includes(errorCode(cause) ?? "");
+      // Only to decide what to do next. It can be older than the list on screen by now.
       const fresh = isInList ? await listMemos().catch(() => undefined) : undefined;
-      if (fresh) update(() => fresh);
       const current = fresh && sameTextIn(fresh.memos, memo);
       if (current && !isRetry) {
         patch(key, { memo: current, saving: undefined });
         return write(key, true);
       }
-      // An obstacle in the list ends when a later list does not show it any more.
+      // The list shows an obstacle itself, for as long as there is one.
       const isListed = obstacleOf({ memo, text }, fresh) !== undefined;
-      const isUnlisted = isConflict && fresh !== undefined && !isListed;
-      const error = isListed || isUnlisted ? undefined : cause;
-      patch(key, { saving: undefined, isConflict: isUnlisted, error });
+      patch(key, { saving: undefined, error: isListed ? undefined : cause });
     }
     void reload();
     return latest.current.drafts.has(key) ? undefined : saved;
@@ -434,7 +431,7 @@ export function Memos({ version }: { version: number }) {
               : "이 메모가 다른 곳에서 바뀌었습니다. 작성한 글은 그대로 있습니다."}
           </p>
         )}
-        {draft?.error !== undefined && (
+        {draft?.error !== undefined && (canRetry || errorCode(draft.error) !== "conflict") && (
           <ErrorNotice error={draft.error} onRetry={canRetry ? trySave : undefined} />
         )}
         {draft && tried?.isUnsaved && (
