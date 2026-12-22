@@ -19,6 +19,8 @@ use tauri::{
     Builder, Runtime, State,
 };
 
+use crate::tidy_commands;
+
 type Provider = Arc<dyn CalendarProvider>;
 
 /// Moves a file to the system trash.
@@ -41,7 +43,12 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             delete_memo,
             restore_memo,
             list_trash,
-            discard_memo
+            discard_memo,
+            tidy_commands::tidy_state,
+            tidy_commands::tidy_memo,
+            tidy_commands::undo_tidy,
+            tidy_commands::set_excluded_from_ai,
+            tidy_commands::set_ai_consent
         ])
 }
 
@@ -247,7 +254,7 @@ struct MemoList {
 /// What the UI knows about a memo. It has no path: the UI addresses memos by id.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct MemoView {
+pub(crate) struct MemoView {
     id: String,
     revision: String,
     title: Option<String>,
@@ -257,7 +264,7 @@ struct MemoView {
 }
 
 impl MemoView {
-    fn new(memo: &Memo, duplicate_id: bool) -> Self {
+    pub(crate) fn new(memo: &Memo, duplicate_id: bool) -> Self {
         Self {
             id: memo.id().to_owned(),
             revision: memo.revision(),
@@ -348,9 +355,9 @@ fn non_empty(body: String) -> Result<String, MemoError> {
 
 /// A command argument that the command itself unwraps. Tauri would answer an unreadable one with a
 /// plain string, and the UI expects a typed error.
-struct Arg<T>(Result<T, BadArgument>);
+pub(crate) struct Arg<T>(pub(crate) Result<T, BadArgument>);
 
-struct BadArgument(String);
+pub(crate) struct BadArgument(pub(crate) String);
 
 impl From<BadArgument> for CalendarError {
     fn from(error: BadArgument) -> Self {

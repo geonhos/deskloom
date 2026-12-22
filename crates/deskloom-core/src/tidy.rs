@@ -298,6 +298,25 @@ impl TidyStore {
     ///
     /// The record goes last, so after an error or an interruption the undo can be tried again.
     pub fn undo(&self, id: Uuid) -> Result<UndoOutcome, TidyError> {
+        let (_, outcome) = self.undo_with(id, |record| self.find_memo(record))?;
+        Ok(outcome)
+    }
+
+    /// Undoes the newest tidy of `memo` like [`Self::undo`], but only while the file is as it was
+    /// loaded. Also returns the memo as it is now. `None` if there is nothing to undo.
+    pub fn undo_newest(&self, memo: &Memo) -> Result<Option<(Memo, UndoOutcome)>, TidyError> {
+        let Some(newest) = self.records(memo.id())?.items.pop() else {
+            return Ok(None);
+        };
+        self.undo_with(newest.id, |_| Ok(self.memos.saved(memo)?))
+            .map(Some)
+    }
+
+    fn undo_with(
+        &self,
+        id: Uuid,
+        find_memo: impl FnOnce(&TidyRecord) -> Result<Memo, TidyError>,
+    ) -> Result<(Memo, UndoOutcome), TidyError> {
         let _guard = lock();
         let path = self.path(id);
         storage::reject_symlink(&self.folder)?;
@@ -308,7 +327,7 @@ impl TidyStore {
         let record = TidyRecord::parse(&path, &data)?;
         self.check_newest(&record)?;
 
-        let memo = self.find_memo(&record)?;
+        let memo = find_memo(&record)?;
         let (before, after) = (&record.before, &record.after);
         let mut restored = memo.clone();
         for (field, before, after) in [
@@ -321,7 +340,7 @@ impl TidyStore {
             }
         }
         if restored != memo {
-            self.memos.save(&restored, restored.updated_at())?;
+            restored = self.memos.save(&restored, restored.updated_at())?;
         }
         let mut kept_todo_ids = Vec::new();
         for todo in &record.todos {
@@ -332,7 +351,7 @@ impl TidyStore {
         if !storage::erase(&path, &data)? {
             return Err(storage::changed(&path).into());
         }
-        Ok(UndoOutcome { kept_todo_ids })
+        Ok((restored, UndoOutcome { kept_todo_ids }))
     }
 
     /// Fails if the memo has a newer record, or a file in the folder that may be one.
@@ -694,6 +713,31 @@ mod tests {
         assert!(root.record_ids(memo.id()).is_empty());
         let again = restarted.undo(record.id());
         assert_eq!(again, Err(TidyError::NotFound(record.id())));
+    }
+
+    #[test]
+    fn the_newest_tidy_is_undone_only_while_the_memo_is_as_it_was_loaded() {
+        let root = Root::new();
+        root.write("memos/a.md", MEMO);
+        let titled = |title: &str| TidyResult {
+            title: Some(title.into()),
+            ..TidyResult::default()
+        };
+        let stale = root.memo("a.md");
+        for title in ["first", "second"] {
+            let memo = root.memo("a.md");
+            root.tidy.apply(&titled(title), &memo, t0()).unwrap();
+        }
+        let refused = root.tidy.undo_newest(&stale);
+        assert_eq!(storage_code(refused), StorageErrorCode::Conflict);
+
+        for expected in ["first", "mine"] {
+            let undone = root.tidy.undo_newest(&root.memo("a.md")).unwrap();
+            let (memo, _) = undone.unwrap();
+            assert_eq!(memo.title.as_deref(), Some(expected));
+            assert_eq!(memo.revision(), root.memo("a.md").revision());
+        }
+        assert_eq!(root.tidy.undo_newest(&root.memo("a.md")), Ok(None));
     }
 
     #[test]

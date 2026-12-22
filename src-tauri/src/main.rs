@@ -1,4 +1,5 @@
 mod commands;
+mod tidy_commands;
 mod trash;
 
 use std::sync::Arc;
@@ -14,6 +15,7 @@ fn main() {
         .setup(|app| {
             // The folder that holds the user's files.
             let root = app.path().app_data_dir()?;
+            app.manage(tidy_commands::Tidier::new(&root));
             app.manage(MemoStore::new(root));
             let app = app.handle().clone();
             // Off the main thread, because this opens the event store.
