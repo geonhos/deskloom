@@ -33,7 +33,7 @@ function submitOnEnter(event: KeyboardEvent<HTMLInputElement>) {
 const mayMoveFocus = (part: Element | null | undefined) =>
   document.activeElement === document.body || !!part?.contains(document.activeElement);
 
-/** Whether a todo is in the list below today's. One that is done is among today's. */
+/** Whether a todo is below today's. One that is done is among today's. */
 const isUpcoming = (todo: Todo) => todo.later && !todo.done;
 
 /** What the row says about the due day. */
@@ -83,8 +83,8 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
   const [isTrashOpen, setIsTrashOpen] = useState(false);
   // One delete or undo at a time: the notice is about one todo.
   const isTrashBusy = useRef(false);
-  /** The control of a todo that gets the focus back, once. */
-  const refocus = useRef<{ id: string; control: "check" | "edit" }>(undefined);
+  /** The todo whose edit button gets the focus back, once. */
+  const refocus = useRef<string>(undefined);
   const deletedNotice = useRef<HTMLDivElement>(null);
   const addInput = useRef<HTMLInputElement>(null);
   const rowElements = useRef(new Map<string, HTMLLIElement>());
@@ -111,12 +111,6 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
   /** Takes away the reason why a todo was not deleted. */
   const dismiss = () => setDeleting((current) => (current?.isBusy ? current : undefined));
 
-  const takeFocus = (id: string, control: "check" | "edit") => (node: HTMLElement | null) => {
-    if (!node || refocus.current?.id !== id || refocus.current.control !== control) return;
-    refocus.current = undefined;
-    node.focus();
-  };
-
   function setInFlight(id: string, isInFlight: boolean) {
     if (isInFlight) inFlight.current.add(id);
     else inFlight.current.delete(id);
@@ -132,20 +126,13 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
     void reload();
   }
 
-  async function toggle(todo: Todo) {
-    const { id, done } = todo;
+  async function toggle({ id, done }: Todo) {
     if (inFlight.current.has(id)) return;
     setInFlight(id, true);
     setToggleError(undefined);
     dismiss();
     try {
-      const saved = await setTodoDone(id, !done);
-      // Its row goes to the other list, where it is a new element.
-      const hasMoved = isUpcoming(saved) !== isUpcoming(todo);
-      if (hasMoved && mayMoveFocus(rowElements.current.get(id))) {
-        refocus.current = { id, control: "check" };
-      }
-      show(saved);
+      show(await setTodoDone(id, !done));
     } catch (cause) {
       setToggleError(cause);
       void reload();
@@ -187,7 +174,7 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
     setDeleted({ ...last, isBusy: true, error: undefined });
     try {
       const restored = await restoreTodo(last.revision);
-      if (mayMoveFocus(deletedNotice.current)) refocus.current = { id: restored.id, control: "edit" };
+      if (mayMoveFocus(deletedNotice.current)) refocus.current = restored.id;
       // At once, so that its row can take the focus. The next list has its place.
       update((list) => ({
         unreadable: list?.unreadable ?? 0,
@@ -210,7 +197,7 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
     try {
       const saved = await editTodo(id, draft.title, draft.due || null);
       setDraft(id, undefined);
-      if (mayMoveFocus(rowElements.current.get(id))) refocus.current = { id, control: "edit" };
+      if (mayMoveFocus(rowElements.current.get(id))) refocus.current = id;
       show(saved);
     } catch (cause) {
       setDraft(id, { ...draft, isBusy: false, error: cause });
@@ -220,7 +207,7 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
 
   function close(id: string) {
     setDraft(id, undefined);
-    if (listed.some((todo) => todo.id === id)) refocus.current = { id, control: "edit" };
+    if (listed.some((todo) => todo.id === id)) refocus.current = id;
     else addInput.current?.focus();
   }
 
@@ -301,7 +288,6 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
             <label>
               <input
                 type="checkbox"
-                ref={takeFocus(todo.id, "check")}
                 checked={todo.done}
                 // Not `disabled`, which would drop the focus in WebKit.
                 aria-disabled={busy.has(todo.id)}
@@ -319,7 +305,11 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
             <button
               type="button"
               aria-label={`${todo.title} 수정`}
-              ref={takeFocus(todo.id, "edit")}
+              ref={(node) => {
+                if (!node || refocus.current !== todo.id) return;
+                refocus.current = undefined;
+                node.focus();
+              }}
               disabled={busy.has(todo.id)}
               onClick={() =>
                 setDraft(todo.id, { todo, title: todo.title, due: todo.due ?? "" })
@@ -341,6 +331,19 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
       </li>
     );
   }
+
+  // One array, so that a row that moves between the parts stays the same element, with its focus.
+  const rows = [
+    ...today.map(row),
+    ...(upcoming.length > 0
+      ? [
+          <li key="upcoming" className="part">
+            <h2>앞으로 할 일</h2>
+          </li>,
+        ]
+      : []),
+    ...upcoming.map(row),
+  ];
 
   // Stays mounted behind the trash, so that an open edit is as it was.
   const todos = (
@@ -403,17 +406,11 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
       )}
       {!data && error === undefined ? (
         <p role="status">할 일을 불러오는 중입니다.</p>
-      ) : today.length === 0 ? (
-        data?.unreadable === 0 && <p>오늘 할 일이 없습니다. 위 칸에 할 일을 적어 보십시오.</p>
       ) : (
-        <ul>{today.map(row)}</ul>
+        today.length === 0 &&
+        data?.unreadable === 0 && <p>오늘 할 일이 없습니다. 위 칸에 할 일을 적어 보십시오.</p>
       )}
-      {upcoming.length > 0 && (
-        <section aria-labelledby="upcoming-todos">
-          <h2 id="upcoming-todos">앞으로 할 일</h2>
-          <ul>{upcoming.map(row)}</ul>
-        </section>
-      )}
+      {rows.length > 0 && <ul>{rows}</ul>}
     </div>
   );
 

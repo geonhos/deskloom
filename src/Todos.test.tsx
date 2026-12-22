@@ -154,11 +154,9 @@ const press = (input: HTMLInputElement, more: KeyboardEventInit = {}) =>
   });
 
 const rows = () => [...document.querySelectorAll(".todo")].map((row) => row.textContent);
-/** The rows of the list below today's. */
+/** The rows below today's. */
 const upcoming = () =>
-  [...document.querySelectorAll("section[aria-labelledby=upcoming-todos] .todo")].map(
-    (row) => row.textContent,
-  );
+  [...document.querySelectorAll(".part ~ .todo")].map((row) => row.textContent);
 const checkbox = (index: number) =>
   document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[index];
 const text = () => document.body.textContent;
@@ -248,6 +246,30 @@ test("a later todo keeps the focus on its checkbox when it is done and when it i
     expect(upcoming()).toEqual(expected);
     expect(document.activeElement).toBe(box());
   }
+});
+
+test("a reload that moves a row between the parts leaves the focus and an open edit alone", async () => {
+  stored.todos.push(todo("d", "여행", { due: "2026-03-11", later: true }));
+  await open();
+  await click(button("여행 수정"));
+  const setLater = async (later: boolean) => {
+    stored.todos = stored.todos.map((other) => (other.id === "d" ? { ...other, later } : other));
+    await focusWindow();
+  };
+  for (const input of [newTitle(), field("할 일 수정", "마감일 (선택)")]) {
+    input.focus();
+    await setLater(false);
+    expect(document.activeElement).toBe(input);
+    await setLater(true);
+    expect(document.activeElement).toBe(input);
+  }
+
+  await press(field("할 일 수정", "할 일"), { key: "Escape" });
+  const box = checkbox(3);
+  box.focus();
+  await setLater(false);
+  expect(upcoming()).toEqual([]);
+  expect(document.activeElement).toBe(box);
 });
 
 test("a todo added for a later day is shown in the list below", async () => {
