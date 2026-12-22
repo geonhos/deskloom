@@ -1,4 +1,5 @@
 mod commands;
+mod search_commands;
 mod tidy_commands;
 mod todo_commands;
 mod trash;

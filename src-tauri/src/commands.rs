@@ -20,7 +20,7 @@ use tauri::{
     Builder, Runtime, State,
 };
 
-use crate::{tidy_commands, todo_commands};
+use crate::{search_commands, tidy_commands, todo_commands};
 
 type Provider = Arc<dyn CalendarProvider>;
 
@@ -57,7 +57,9 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             todo_commands::uncomplete_todo,
             todo_commands::delete_todo,
             todo_commands::restore_todo,
-            todo_commands::discard_todo
+            todo_commands::discard_todo,
+            search_commands::search_files,
+            search_commands::search_calendar
         ])
 }
 
