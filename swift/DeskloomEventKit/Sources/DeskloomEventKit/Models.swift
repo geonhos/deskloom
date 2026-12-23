@@ -74,13 +74,26 @@ public struct CompletionChange: Decodable, Sendable {
     public let completed: Bool
 }
 
+/// A list that takes new reminders.
+public struct ReminderList: Encodable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    /// The account it is in, because two accounts can have lists of the same name.
+    public let account: String
+    /// Whether new reminders go here when the user chose no list.
+    public var isDefault: Bool
+}
+
 public struct NewReminder: Decodable, Sendable {
     public let title: String
     public let due: Due?
+    /// The list the user chose, if any.
+    public let listId: String?
 
-    public init(title: String, due: Due?) {
+    public init(title: String, due: Due?, listId: String? = nil) {
         self.title = title
         self.due = due
+        self.listId = listId
     }
 }
 

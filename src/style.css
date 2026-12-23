@@ -156,6 +156,25 @@ form {
   margin-bottom: 16px;
 }
 
+.add-reminder {
+  grid-template-columns: 1fr 1fr;
+}
+
+.add-reminder .primary {
+  grid-column: 2;
+  justify-self: end;
+}
+
+.due-time {
+  display: flex;
+  align-items: end;
+  gap: 4px;
+}
+
+.due-time > * {
+  flex: 1;
+}
+
 .wide,
 form .error {
   grid-column: 1 / -1;
@@ -328,6 +347,7 @@ p.notice[role="alert"],
 }
 
 input,
+select,
 button {
   height: 32px;
   min-width: 0;
@@ -339,7 +359,8 @@ button {
   font: 400 14px/1 var(--font-sans);
 }
 
-input {
+input,
+select {
   width: 100%;
   padding: 0 8px;
 }

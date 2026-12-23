@@ -3,7 +3,7 @@ import { errorCode } from "./calendar.ts";
 const MESSAGES: Record<string, string> = {
   invalidInput: "입력한 내용을 확인하십시오.",
   notAuthorized: "접근 권한이 없습니다. 연결 상태를 확인하십시오.",
-  noReminderList: "미리 알림 앱에 기본 목록이 없습니다. 미리 알림 앱에서 목록을 만든 뒤 다시 시도하십시오.",
+  noReminderList: "미리 알림을 넣을 목록을 찾지 못했습니다. 다른 목록을 고르거나, 미리 알림 앱에서 목록을 만든 뒤 다시 시도하십시오.",
   timedOut: "Apple 앱이 응답하지 않습니다. 잠시 뒤 다시 시도하십시오.",
   conflict: "처리하는 동안 파일이 바뀌어 중단했습니다. 다시 시도하십시오.",
   duplicateId: "같은 ID를 가진 메모 파일이 여러 개라 저장하지 않았습니다.",
