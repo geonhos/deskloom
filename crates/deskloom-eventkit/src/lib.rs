@@ -115,7 +115,7 @@ fn decode<T: DeserializeOwned>(json: &str) -> Result<T, CalendarError> {
 
 #[cfg(test)]
 mod tests {
-    use deskloom_core::calendar::{Due, EventTime, Moment};
+    use deskloom_core::calendar::{Due, EventTime, Moment, Repeat};
 
     use super::*;
 
@@ -249,10 +249,12 @@ mod tests {
             }),
         )
         .unwrap()
-        .in_list(Some("a".into()));
+        .in_list(Some("a".into()))
+        .repeating(Some(Repeat::Weekly))
+        .unwrap();
         assert_eq!(
             serde_json::to_string(&reminder).unwrap(),
-            r#"{"title":"우유","due":{"kind":"dateTime","at":"2026-03-10T00:00:00Z","timeZone":"Asia/Seoul"},"listId":"a"}"#
+            r#"{"title":"우유","due":{"kind":"dateTime","at":"2026-03-10T00:00:00Z","timeZone":"Asia/Seoul"},"listId":"a","repeats":"weekly"}"#
         );
         assert_eq!(
             serde_json::to_string(&AccessKind::Reminders).unwrap(),

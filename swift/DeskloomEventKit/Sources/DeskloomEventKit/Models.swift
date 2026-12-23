@@ -84,16 +84,23 @@ public struct ReminderList: Encodable, Equatable, Sendable {
     public var isDefault: Bool
 }
 
+public enum Repeat: String, Codable, CaseIterable, Sendable {
+    case daily, weekly, monthly, yearly
+}
+
 public struct NewReminder: Decodable, Sendable {
     public let title: String
     public let due: Due?
     /// The list the user chose, if any.
     public let listId: String?
+    /// How often it comes back. Needs a due date.
+    public let repeats: Repeat?
 
-    public init(title: String, due: Due?, listId: String? = nil) {
+    public init(title: String, due: Due?, listId: String? = nil, repeats: Repeat? = nil) {
         self.title = title
         self.due = due
         self.listId = listId
+        self.repeats = repeats
     }
 }
 

@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from "react";
-import { addReminder, errorCode, listReminderLists, listReminders } from "./calendar.ts";
+import { addReminder, errorCode, listReminderLists, listReminders, type Repeat } from "./calendar.ts";
 import { dueFromInput, formatDue, localDay, sortByDue } from "./dates.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { useLoad } from "./useLoad.ts";
@@ -26,6 +26,7 @@ export function Reminders({ version }: { version: number }) {
               <span className="detail">
                 {reminder.due && `${formatDue(reminder.due)} · `}
                 {reminder.listName}
+                {reminder.isRecurring && " · 반복"}
               </span>
             </li>
           ))}
@@ -52,6 +53,7 @@ function AddReminder({ version, onAdded }: AddReminderProps) {
   const [date, setDate] = useState("");
   /** `HH:MM`, or empty. */
   const [time, setTime] = useState("");
+  const [repeats, setRepeats] = useState<Repeat | "">("");
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<unknown>();
   const titleInput = useRef<HTMLInputElement>(null);
@@ -59,8 +61,12 @@ function AddReminder({ version, onAdded }: AddReminderProps) {
 
   function changeHour(value: string) {
     setTime(value && `${value}:${minute ?? "00"}`);
-    // A time needs a day.
-    if (value && !date) setDate(localDay(new Date()));
+    if (value) needDay();
+  }
+
+  /** A time and a repeat need a day, so they start today unless the user chose another one. */
+  function needDay() {
+    if (!date) setDate(localDay(new Date()));
   }
 
   async function submit(event: FormEvent) {
@@ -69,10 +75,16 @@ function AddReminder({ version, onAdded }: AddReminderProps) {
     setIsSaving(true);
     setError(undefined);
     try {
-      await addReminder(title, dueFromInput(date, time), listId ?? null);
+      await addReminder({
+        title,
+        due: dueFromInput(date, time),
+        listId: listId ?? null,
+        repeats: repeats || null,
+      });
       setTitle("");
       setDate("");
       setTime("");
+      setRepeats("");
       titleInput.current?.focus();
       onAdded();
     } catch (cause) {
@@ -95,7 +107,7 @@ function AddReminder({ version, onAdded }: AddReminderProps) {
           type="date"
           value={date}
           // A time without a day would be saved as no due date at all.
-          required={time !== ""}
+          required={time !== "" || repeats !== ""}
           onChange={(event) => setDate(event.target.value)}
         />
       </label>
@@ -141,6 +153,23 @@ function AddReminder({ version, onAdded }: AddReminderProps) {
           </select>
         </label>
       )}
+      <label>
+        반복
+        <select
+          value={repeats}
+          onChange={(event) => {
+            const value = event.target.value as Repeat | "";
+            setRepeats(value);
+            if (value) needDay();
+          }}
+        >
+          <option value="">안 함</option>
+          <option value="daily">매일</option>
+          <option value="weekly">매주</option>
+          <option value="monthly">매달</option>
+          <option value="yearly">매년</option>
+        </select>
+      </label>
       <button type="submit" className="primary" disabled={isSaving || !lists || !title.trim()}>
         {isSaving ? "추가하는 중" : "추가"}
       </button>
