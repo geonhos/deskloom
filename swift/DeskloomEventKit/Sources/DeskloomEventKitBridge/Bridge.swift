@@ -43,6 +43,14 @@ public func setReminderCompleted(change: SRString) -> SRString {
     }
 }
 
+@_cdecl("deskloom_delete_reminder")
+public func deleteReminder(deletion: SRString) -> SRString {
+    reply { () throws -> Bool? in
+        try calendar.delete(JSON.decode(deletion.toString()))
+        return nil
+    }
+}
+
 @_cdecl("deskloom_observe_changes")
 public func observeChanges(callback: @escaping @convention(c) @Sendable () -> Void) {
     calendar.observeChanges { callback() }

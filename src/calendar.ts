@@ -89,6 +89,10 @@ export const completeReminder = (reminder: Reminder) =>
 export const uncompleteReminder = (reminder: Reminder) =>
   invoke<null>("uncomplete_reminder", { reminder });
 
+/** Like `completeReminder`. `done` is whether it is shown as done. */
+export const deleteReminder = (reminder: Reminder, done: boolean) =>
+  invoke<null>("delete_reminder", { reminder, done });
+
 export const onCalendarChange = (handler: () => void) => listen("calendar-changed", handler);
 
 export function errorCode(error: unknown): string | undefined {

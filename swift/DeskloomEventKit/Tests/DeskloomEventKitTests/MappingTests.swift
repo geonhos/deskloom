@@ -189,8 +189,15 @@ func datesThatDoNotExistAreRejected(text: String) {
         item(id: "2"), item(title: "빵"), item(listName: "회사"),
         item(due: .date(CalendarDay("2026-03-10")!)), item(isRecurring: true),
     ]
+    let delete = ReminderDeletion(seen: item(), completed: false)
+    let deleteDone = ReminderDeletion(seen: item(), completed: true)
+    #expect(delete.fits(item(externalId: "a"), isCompleted: false))
+    #expect(!delete.fits(item(), isCompleted: true))
+    #expect(deleteDone.fits(item(), isCompleted: true))
+    #expect(!deleteDone.fits(item(), isCompleted: false))
     for current in changed {
         #expect(!complete.fits(current, isCompleted: false), "\(current)")
+        #expect(!delete.fits(current, isCompleted: false), "\(current)")
     }
 }
 

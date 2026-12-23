@@ -139,6 +139,17 @@ impl CalendarProvider for FakeCalendar {
         *is_completed = completed;
         Ok(())
     }
+
+    fn delete_reminder(&self, seen: &Reminder, completed: bool) -> Result<(), CalendarError> {
+        self.require(AccessKind::Reminders)?;
+        let mut reminders = self.reminders.lock().unwrap();
+        let index = reminders
+            .iter()
+            .position(|(reminder, is_completed)| reminder == seen && *is_completed == completed)
+            .ok_or_else(|| CalendarError::new(ErrorCode::Conflict, "changed or gone"))?;
+        reminders.remove(index);
+        Ok(())
+    }
 }
 
 fn span(time: &EventTime) -> (DateTime<Utc>, DateTime<Utc>) {

@@ -1,17 +1,24 @@
 import { useRef, useState, type FormEvent } from "react";
 import { addReminder, errorCode, listReminderLists, listReminders, type Repeat } from "./calendar.ts";
+import { DeleteButton, DeleteNotice, reminderKey, useReminderDelete } from "./DeleteReminder.tsx";
 import { dueFromInput, formatDue, localDay, sortByDue } from "./dates.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
+import { singleClicks } from "./keys.ts";
 import { useLoad } from "./useLoad.ts";
 
 const loadReminders = async () => sortByDue(await listReminders());
 
 export function Reminders({ version }: { version: number }) {
-  const { data, error, reload } = useLoad(loadReminders, version);
+  const { data, error, reload, update } = useLoad(loadReminders, version);
+  const deletion = useReminderDelete(({ id }, isDeleted) => {
+    if (isDeleted) update((list) => (list ?? []).filter((other) => other.id !== id));
+    void reload();
+  });
 
   return (
     <>
       <AddReminder version={version} onAdded={reload} />
+      <DeleteNotice {...deletion} />
       {error !== undefined ? (
         <ErrorNotice error={error} onRetry={reload} />
       ) : !data ? (
@@ -19,15 +26,24 @@ export function Reminders({ version }: { version: number }) {
       ) : data.length === 0 ? (
         <p>남은 미리 알림이 없습니다.</p>
       ) : (
-        <ul>
-          {data.map((reminder, index) => (
-            <li key={`${reminder.externalId} ${index}`} className="reminder">
-              <span className="title">{reminder.title || "제목 없음"}</span>
-              <span className="detail">
-                {reminder.due && `${formatDue(reminder.due)} · `}
-                {reminder.listName}
-                {reminder.isRecurring && " · 반복"}
-              </span>
+        <ul {...singleClicks}>
+          {data.map((reminder) => (
+            // By reminder, so that a question about deleting one never moves to another.
+            <li key={reminderKey(reminder)} className="reminder">
+              <div>
+                <span className="title">{reminder.title || "제목 없음"}</span>
+                <span className="detail">
+                  {reminder.due && `${formatDue(reminder.due)} · `}
+                  {reminder.listName}
+                  {reminder.isRecurring && " · 반복"}
+                </span>
+              </div>
+              <DeleteButton
+                reminder={reminder}
+                done={false}
+                isBusy={deletion.isDeleting}
+                onDelete={() => void deletion.remove(reminder, false)}
+              />
             </li>
           ))}
         </ul>

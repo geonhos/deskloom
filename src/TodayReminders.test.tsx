@@ -69,6 +69,12 @@ beforeEach(() => {
       if (command === "list_today_reminders") {
         return answerList ? answerList() : { access, reminders: structuredClone(reminders) };
       }
+      if (command === "delete_reminder") {
+        if (failure) return Promise.reject({ code: failure, message: "" });
+        const { reminder } = args as { reminder: TodayReminder };
+        reminders = reminders.filter((item) => item.id !== reminder.id || item.day !== reminder.day);
+        return null;
+      }
       if (command === "complete_reminder" || command === "uncomplete_reminder") {
         if (failure) return Promise.reject({ code: failure, message: "" });
         const done = command === "complete_reminder";
@@ -160,7 +166,7 @@ test("reminders stand among the todos by due day, and those without one are fold
   expect(outline()).toEqual([...dated, "언젠가", "다음에"]);
 });
 
-test("a row shows its due day and time, its list and that it repeats, and has no buttons", async () => {
+test("a row shows its due day and time, its list and that it repeats, and can only be deleted", async () => {
   reminders = [
     reminder("약", "2026-03-09"),
     { ...reminder("물", TODAY, "15:00"), isRecurring: true },
@@ -169,11 +175,10 @@ test("a row shows its due day and time, its list and that it repeats, and has no
   await open();
 
   expect([...document.querySelectorAll(".todo")].map((row) => row.textContent)).toEqual([
-    "약기한 지남 · 3월 9일 (월)미리 알림 앱 · ‘집’ 목록",
-    "물오늘 마감 · 3월 10일 (화) 15:00미리 알림 앱 · ‘집’ 목록 · 반복",
-    "제목 없음마감 · 3월 20일 (금) 09:30미리 알림 앱",
+    "약기한 지남 · 3월 9일 (월)미리 알림 앱 · ‘집’ 목록삭제",
+    "물오늘 마감 · 3월 10일 (화) 15:00미리 알림 앱 · ‘집’ 목록 · 반복삭제",
+    "제목 없음마감 · 3월 20일 (금) 09:30미리 알림 앱삭제",
   ]);
-  expect(document.querySelectorAll(".todo button")).toHaveLength(0);
 });
 
 test.each([
@@ -284,6 +289,171 @@ test("in the edit form of a todo, a double click works in the fields but not on 
   expect(await isCancelled(form.querySelector("input")!)).toBe(false);
   for (const button of form.querySelectorAll("button")) expect(await isCancelled(button)).toBe(true);
   expect(form.isConnected).toBe(true);
+});
+
+/** The buttons of the question about deleting, by their text. */
+const answer = (text: string) =>
+  [...document.querySelectorAll<HTMLElement>(".confirm button")].find((b) => b.textContent === text)!;
+
+test("a reminder is deleted only after the question, and the notice takes the focus", async () => {
+  reminders = [reminder("우유", TODAY), reminder("전화", TODAY)];
+  const seen = reminders[0];
+  await open();
+
+  await click(button("우유 삭제"));
+  expect(count("delete_reminder")).toBe(0);
+  expect(document.activeElement).toBe(answer("취소"));
+  expect(text()).not.toContain("다음 차례도 모두");
+  await click(answer("삭제"));
+
+  expect(calls).toContainEqual(["delete_reminder", { reminder: seen, done: false }]);
+  expect(outline()).toEqual(["전화"]);
+  expect(text()).toContain("‘우유’ 미리 알림을 삭제했습니다.");
+  expect(document.activeElement).toBe(button("닫기"));
+  await click(button("닫기"));
+  expect(text()).not.toContain("삭제했습니다.");
+});
+
+test.each([
+  ["취소", () => click(answer("취소"))],
+  [
+    "Escape",
+    () =>
+      act(async () => {
+        const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true });
+        document.activeElement!.dispatchEvent(event);
+      }),
+  ],
+])("%s keeps the reminder and gives the focus back", async (_, cancel) => {
+  reminders = [reminder("우유", TODAY)];
+  await open();
+  await click(button("우유 삭제"));
+
+  await cancel();
+
+  expect(count("delete_reminder")).toBe(0);
+  expect(document.activeElement).toBe(button("우유 삭제"));
+});
+
+test("a done reminder can be deleted, but not a done recurring one", async () => {
+  const water = { ...reminder("물", TODAY), isRecurring: true, done: true };
+  reminders = [{ ...reminder("우유", TODAY), done: true }, water];
+  await open();
+  expect(button("물 삭제")).toBeUndefined();
+
+  await click(button("우유 삭제"));
+  await click(answer("삭제"));
+
+  expect(calls).toContainEqual(["delete_reminder", { reminder: expect.anything(), done: true }]);
+  expect(outline()).toEqual(["물"]);
+});
+
+test("deleting a recurring reminder says that all of it goes", async () => {
+  reminders = [{ ...reminder("물", TODAY), isRecurring: true }];
+  await open();
+  await click(button("물 삭제"));
+  expect(text()).toContain("다음 차례도 모두 없어집니다.");
+});
+
+test("a second click on delete while it runs asks for nothing", async () => {
+  reminders = [reminder("우유", TODAY)];
+  await open();
+  await click(button("우유 삭제"));
+  await act(async () => {
+    const confirm = answer("삭제");
+    confirm.click();
+    confirm.click();
+  });
+  expect(count("delete_reminder")).toBe(1);
+});
+
+test.each([
+  ["conflict", "‘우유’ 미리 알림이 다른 곳에서 바뀌었거나"],
+  ["eventKit", "문제가 생겨 처리하지 못했습니다."],
+])("a reminder that is not deleted (%s) stays, with the reason", async (code, reason) => {
+  reminders = [reminder("우유", TODAY)];
+  await open();
+  failure = code;
+  await click(button("우유 삭제"));
+  await click(answer("삭제"));
+
+  expect(outline()).toEqual(["우유"]);
+  expect(document.querySelector("[role=alert]")!.textContent).toContain(reason);
+  expect(text()).not.toContain("삭제했습니다.");
+  // Another attempt needs another answer.
+  expect(document.querySelector(".confirm")).toBeNull();
+  expect(document.activeElement).toBe(button("우유 삭제"));
+});
+
+test.each<[string, Partial<TodayReminder>]>([
+  ["renamed", { title: "우유 두 팩" }],
+  ["completed", { done: true }],
+])("a question about a reminder that is %s elsewhere closes, and the focus stays", async (_, change) => {
+  reminders = [reminder("우유", TODAY)];
+  await open();
+  await click(button("우유 삭제"));
+
+  reminders = [{ ...reminders[0], ...change }];
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+
+  expect(document.querySelector(".confirm")).toBeNull();
+  expect(document.activeElement).toBe(button(`${reminders[0].title} 삭제`));
+});
+
+test("a question that closes does not take the focus from elsewhere", async () => {
+  reminders = [reminder("우유", TODAY)];
+  await open();
+  await click(button("우유 삭제"));
+  // Drawn again while the question still has the focus.
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  const field = document.querySelector<HTMLElement>(".todos form input")!;
+  field.focus();
+
+  reminders = [{ ...reminders[0], title: "우유 두 팩" }];
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+
+  expect(document.querySelector(".confirm")).toBeNull();
+  expect(document.activeElement).toBe(field);
+});
+
+test("a deletion takes away the reason why an earlier check failed", async () => {
+  reminders = [reminder("우유", TODAY), reminder("전화", TODAY)];
+  await open();
+  failure = "conflict";
+  await click(checkbox("우유"));
+  expect(text()).toContain("처리하지 않았습니다.");
+
+  failure = undefined;
+  await click(button("우유 삭제"));
+  await click(answer("삭제"));
+
+  expect(text()).toContain("‘우유’ 미리 알림을 삭제했습니다.");
+  expect(text()).not.toContain("처리하지 않았습니다.");
+});
+
+test("a held Enter presses none of the buttons for deleting", async () => {
+  reminders = [reminder("우유", TODAY)];
+  await open();
+  const isHeldEnterIgnored = () => {
+    const event = new KeyboardEvent("keydown", {
+      key: "Enter",
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => void document.activeElement!.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+
+  button("우유 삭제").focus();
+  expect(isHeldEnterIgnored()).toBe(true);
+  await click(button("우유 삭제"));
+  expect(isHeldEnterIgnored()).toBe(true);
+  answer("삭제").focus();
+  expect(isHeldEnterIgnored()).toBe(true);
+  await click(answer("삭제"));
+  expect(document.activeElement).toBe(button("닫기"));
+  expect(isHeldEnterIgnored()).toBe(true);
 });
 
 test("a click shows its result before the list is read again", async () => {

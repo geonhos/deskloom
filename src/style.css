@@ -144,8 +144,39 @@ section > header {
 }
 
 .reminder {
-  display: grid;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 6px 0;
+}
+
+.reminder > div:first-child {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.reminder:has(.confirm),
+.todo:has(.confirm) {
+  flex-wrap: wrap;
+}
+
+/* The question takes its own line. */
+.confirm {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.confirm p {
+  flex: 1 1 200px;
+}
+
+.confirm .actions {
+  margin-top: 0;
 }
 
 form {

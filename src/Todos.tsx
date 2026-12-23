@@ -4,19 +4,14 @@ import {
   useState,
   type FormEvent,
   type KeyboardEvent,
-  type MouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
 import { errorCode, type TodayReminder } from "./calendar.ts";
 import { dueLabel, formatDueDay } from "./dates.ts";
-import { isDeleteKey, onKey } from "./keys.ts";
-import {
-  ReminderNotices,
-  ReminderRow,
-  reminderKey,
-  useTodayReminders,
-} from "./TodayReminders.tsx";
+import { isDeleteKey, onKey, singleClicks } from "./keys.ts";
+import { reminderKey } from "./DeleteReminder.tsx";
+import { ReminderNotices, ReminderRow, useTodayReminders } from "./TodayReminders.tsx";
 import { TodoError } from "./TodoError.tsx";
 import {
   addTodo,
@@ -47,17 +42,6 @@ function submitOnEnter(event: KeyboardEvent<HTMLInputElement>) {
 /** Whether a finished write may move the focus: the user has not gone to another part since. */
 const mayMoveFocus = (part: Element | null | undefined) =>
   document.activeElement === document.body || !!part?.contains(document.activeElement);
-
-/**
- * Cancels the second click of a double click. A row moves away once it is checked or deleted, and that
- * click would then check or delete the row that took its place. In the fields of an edit form it
- * selects a word.
- */
-function ignoreSecondClick(event: MouseEvent<HTMLElement>) {
-  if (event.detail < 2 || (event.target as Element).matches("form input")) return;
-  event.preventDefault();
-  event.stopPropagation();
-}
 
 /** What decides the place of a todo or a reminder. */
 type Placed = Pick<Todo, "done" | "overdue" | "later"> & { day: string | null };
@@ -393,12 +377,13 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
       <ReminderRow
         key={key}
         reminder={reminder}
-        isBusy={apple.busy.has(key)}
+        isBusy={apple.busy.has(key) || apple.deletion.isDeleting}
         onToggle={() => {
           // It goes back there, and keeps the focus only if it is shown.
           if (reminder.done && !reminder.day) setIsUndatedOpen(true);
           void apple.toggle(reminder);
         }}
+        onDelete={() => apple.remove(reminder)}
       />
     );
   }
@@ -506,7 +491,7 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
           <p>오늘 할 일이 없습니다. 위 칸에 할 일을 적어 보십시오.</p>
         ))
       )}
-      {rows.length > 0 && <ul onClickCapture={ignoreSecondClick}>{rows}</ul>}
+      {rows.length > 0 && <ul {...singleClicks}>{rows}</ul>}
       {/* Nothing to connect on a Mac that forbids it. */}
       {apple.access && !["fullAccess", "restricted"].includes(apple.access) && (
         <p className="connect">

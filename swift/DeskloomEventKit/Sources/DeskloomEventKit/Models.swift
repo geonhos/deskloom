@@ -74,6 +74,13 @@ public struct CompletionChange: Decodable, Sendable {
     public let completed: Bool
 }
 
+/// Asks to delete a reminder if it still is as the user saw it.
+public struct ReminderDeletion: Decodable, Sendable {
+    public let seen: ReminderItem
+    /// Whether the user saw it as completed.
+    public let completed: Bool
+}
+
 /// A list that takes new reminders.
 public struct ReminderList: Encodable, Equatable, Sendable {
     public let id: String

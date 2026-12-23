@@ -7,11 +7,15 @@ import {
   type TodayReminder,
 } from "./calendar.ts";
 import { dueLabel, formatDueDay, formatTime, localDay } from "./dates.ts";
+import {
+  DeleteButton,
+  DeleteNotice,
+  ReminderConflict,
+  reminderKey,
+  useReminderDelete,
+} from "./DeleteReminder.tsx";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { useLoad } from "./useLoad.ts";
-
-/** Tells rows apart. The next occurrence of a recurring reminder can have the same id. */
-export const reminderKey = ({ id, due }: TodayReminder) => `reminder ${id} ${JSON.stringify(due)}`;
 
 /** Loads on its own, so that slow or failing reminders do not hold back the todos. */
 export function useTodayReminders(version: number) {
@@ -22,12 +26,24 @@ export function useTodayReminders(version: number) {
   const inFlight = useRef(new Set<string>());
   const [failed, setFailed] = useState<{ reminder: TodayReminder; error: unknown }>();
 
+  const deletion = useReminderDelete((reminder, isDeleted) => {
+    const key = reminderKey(reminder);
+    if (isDeleted) {
+      update((list) => ({
+        access: list?.access ?? "fullAccess",
+        reminders: (list?.reminders ?? []).filter((other) => reminderKey(other) !== key),
+      }));
+    }
+    void reload();
+  });
+
   async function toggle(reminder: TodayReminder) {
     const key = reminderKey(reminder);
     if (inFlight.current.has(key)) return;
     inFlight.current.add(key);
     setBusy(new Set(inFlight.current));
     setFailed(undefined);
+    deletion.dismiss();
     const done = !reminder.done;
     try {
       await (done ? completeReminder : uncompleteReminder)(reminder);
@@ -56,12 +72,17 @@ export function useTodayReminders(version: number) {
     busy,
     failed,
     toggle,
+    deletion,
+    remove(reminder: TodayReminder) {
+      setFailed(undefined);
+      void deletion.remove(reminder, reminder.done);
+    },
   };
 }
 
-type RowProps = { reminder: TodayReminder; isBusy: boolean; onToggle: () => void };
+type RowProps = { reminder: TodayReminder; isBusy: boolean; onToggle: () => void; onDelete: () => void };
 
-export function ReminderRow({ reminder, isBusy, onToggle }: RowProps) {
+export function ReminderRow({ reminder, isBusy, onToggle, onDelete }: RowProps) {
   const { title, listName, due, day, done, overdue, isRecurring } = reminder;
   const isFinal = done && isRecurring;
   return (
@@ -96,21 +117,21 @@ export function ReminderRow({ reminder, isBusy, onToggle }: RowProps) {
           )}
         </span>
       </label>
+      {/* Not on a final one: its next occurrence can have the same id. */}
+      {!isFinal && <DeleteButton reminder={reminder} done={done} isBusy={isBusy} onDelete={onDelete} />}
     </li>
   );
 }
 
-type NoticeProps = Pick<ReturnType<typeof useTodayReminders>, "error" | "failed" | "reload">;
+type NoticeProps = Pick<ReturnType<typeof useTodayReminders>, "error" | "failed" | "reload" | "deletion">;
 
-export function ReminderNotices({ error, failed, reload }: NoticeProps) {
+export function ReminderNotices({ error, failed, reload, deletion }: NoticeProps) {
   return (
     <>
+      <DeleteNotice {...deletion} />
       {failed &&
         (errorCode(failed.error) === "conflict" ? (
-          <p className="notice" role="alert">
-            ‘{failed.reminder.title || "제목 없음"}’ 미리 알림이 다른 곳에서 바뀌었거나 완료 또는 삭제되어
-            처리하지 않았습니다. 목록을 확인하십시오.
-          </p>
+          <ReminderConflict reminder={failed.reminder} />
         ) : (
           <ErrorNotice error={failed.error} />
         ))}
