@@ -10,6 +10,7 @@ use deskloom_core::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, Due, ErrorCode, Event,
     EventRange, NewReminder, Reminder, ReminderList, Repeat,
 };
+use deskloom_core::goal::{GoalStore, TrashedGoal};
 use deskloom_core::memo::{Memo, MemoStore, TrashedMemo};
 use deskloom_core::reminders::TodayReminders;
 use deskloom_core::storage::{StorageError, StorageErrorCode};
@@ -21,15 +22,15 @@ use tauri::{
     Builder, Runtime, State,
 };
 
-use crate::{reminder_commands, search_commands, tidy_commands, todo_commands};
+use crate::{goal_commands, reminder_commands, search_commands, tidy_commands, todo_commands};
 
 pub(crate) type Provider = Arc<dyn CalendarProvider>;
 
 /// Moves a file to the system trash.
 pub type MoveToTrash = fn(&Path) -> io::Result<()>;
 
-/// The memo commands also need a managed [`MemoStore`], [`TodoStore`] and [`MoveToTrash`]. The caller
-/// adds the stores once it knows the folder.
+/// The memo commands also need a managed [`MemoStore`], [`TodoStore`], [`GoalStore`] and
+/// [`MoveToTrash`]. The caller adds the stores once it knows the folder.
 pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<R> {
     builder
         .manage(provider)
@@ -65,6 +66,21 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             todo_commands::delete_todo,
             todo_commands::restore_todo,
             todo_commands::discard_todo,
+            goal_commands::list_goals,
+            goal_commands::propose_goal,
+            goal_commands::propose_goal_again,
+            goal_commands::cancel_proposal,
+            goal_commands::create_goal,
+            goal_commands::approve_goal_plan,
+            goal_commands::edit_goal,
+            goal_commands::delete_goal,
+            goal_commands::restore_goal,
+            goal_commands::discard_goal,
+            goal_commands::add_goal_task,
+            goal_commands::edit_goal_task,
+            goal_commands::delete_goal_task,
+            goal_commands::complete_goal_task,
+            goal_commands::uncomplete_goal_task,
             search_commands::search_files,
             search_commands::search_calendar
         ])
@@ -233,22 +249,25 @@ async fn restore_memo(
     .await
 }
 
-/// Lists the memos and the todos in the app's trash together.
+/// Lists the memos, the todos and the goals in the app's trash together.
 #[tauri::command]
 async fn list_trash(
     store: State<'_, MemoStore>,
     todos: State<'_, TodoStore>,
+    goals: State<'_, GoalStore>,
 ) -> Result<TrashList, MemoError> {
-    let todos = todos.inner().clone();
+    let (todos, goals) = (todos.inner().clone(), goals.inner().clone());
     with_store(&store, move |store| {
         let (memos, todos) = (store.load_trash()?, todos.load_trash()?);
+        let goals = goals.load_trash()?;
         let memo_views = memos.items.iter().map(TrashedView::of_memo);
         let todo_views = todos.items.iter().map(TrashedView::of_todo);
-        let mut items: Vec<_> = memo_views.chain(todo_views).collect();
+        let goal_views = goals.items.iter().map(TrashedView::of_goal);
+        let mut items: Vec<_> = memo_views.chain(todo_views).chain(goal_views).collect();
         items.sort_by_key(|item| Reverse(item.deleted_at));
         Ok(TrashList {
             items,
-            unreadable: memos.failures.len() + todos.failures.len(),
+            unreadable: memos.failures.len() + todos.failures.len() + goals.failures.len(),
         })
     })
     .await
@@ -316,7 +335,7 @@ impl MemoView {
 #[derive(Debug, Serialize)]
 struct TrashList {
     items: Vec<TrashedView>,
-    /// How many files in the trash could not be read or are neither memos nor todos.
+    /// How many files in the trash could not be read or are none of these.
     unreadable: usize,
 }
 
@@ -340,6 +359,13 @@ enum TrashedContent {
         title: String,
         due: Option<String>,
         done: bool,
+    },
+    Goal {
+        title: String,
+        end: String,
+        /// How many of the tasks are done.
+        done: usize,
+        total: usize,
     },
 }
 
@@ -365,6 +391,24 @@ impl TrashedView {
                 title: todo.title.clone(),
                 due: todo.due.map(|due| due.to_string()),
                 done: todo.completed_at.is_some(),
+            },
+        }
+    }
+
+    fn of_goal(trashed: &TrashedGoal) -> Self {
+        let goal = trashed.goal();
+        let done = goal
+            .tasks()
+            .iter()
+            .filter(|task| task.completed_at().is_some());
+        Self {
+            revision: trashed.revision(),
+            deleted_at: trashed.deleted_at(),
+            content: TrashedContent::Goal {
+                title: goal.details().title.clone(),
+                end: goal.details().end.to_string(),
+                done: done.count(),
+                total: goal.tasks().len(),
             },
         }
     }
@@ -643,6 +687,7 @@ mod tests {
         let window = window(vec![]);
         window.manage(MemoStore::new(root));
         window.manage(TodoStore::new(root));
+        window.manage(GoalStore::new(root));
         window.manage::<MoveToTrash>(|path| {
             let trash = path.ancestors().nth(2).unwrap().join("system-trash");
             fs::create_dir_all(&trash)?;

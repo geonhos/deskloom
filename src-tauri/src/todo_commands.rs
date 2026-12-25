@@ -286,6 +286,7 @@ mod tests {
 
     use deskloom_core::calendar::{Access, AccessStatus};
     use deskloom_core::fake::FakeCalendar;
+    use deskloom_core::goal::GoalStore;
     use deskloom_core::memo::MemoStore;
     use serde_json::{json, Value};
     use tauri::{
@@ -310,6 +311,7 @@ mod tests {
             .build(mock_context(noop_assets()))
             .unwrap();
         app.manage(TodoStore::new(root));
+        app.manage(GoalStore::new(root));
         app.manage(MemoStore::new(root));
         app.manage::<MoveToTrash>(|path| {
             let trash = path.ancestors().nth(2).unwrap().join("system-trash");

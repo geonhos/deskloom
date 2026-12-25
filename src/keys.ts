@@ -1,10 +1,26 @@
 import type { KeyboardEvent, MouseEvent } from "react";
 
+/** Whether the Korean input method is still composing a syllable. */
+export const isComposing = (event: KeyboardEvent) =>
+  // WebKit marks the key that ends a composition only with code 229.
+  event.nativeEvent.isComposing || event.keyCode === 229;
+
+/** Submits the form on Enter, except during a composition. */
+export function submitOnEnter(event: KeyboardEvent<HTMLInputElement>) {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  if (isComposing(event) || event.repeat) return;
+  event.currentTarget.form!.requestSubmit();
+}
+
+/** Whether a finished write may move the focus: the user has not gone to another part since. */
+export const mayMoveFocus = (part: Element | null | undefined) =>
+  document.activeElement === document.body || !!part?.contains(document.activeElement);
+
 /** Runs `action` on the key, except while the Korean input method is still composing a syllable. */
 export function onKey(isKey: (event: KeyboardEvent) => boolean, action: () => void) {
   return (event: KeyboardEvent) => {
-    // WebKit marks the key that ends a composition only with code 229.
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (isComposing(event)) return;
     if (isKey(event)) {
       event.preventDefault();
       if (!event.repeat) action();
@@ -16,21 +32,25 @@ export function onKey(isKey: (event: KeyboardEvent) => boolean, action: () => vo
 export const isDeleteKey = (event: KeyboardEvent) =>
   event.key === "Backspace" && event.metaKey && event.shiftKey;
 
+/** What does something on a click. In a text box, a date or a select, more clicks select text. */
+const CLICKED = "button, a, label, input[type=checkbox], input[type=radio]";
+const SELECTS_TEXT = "input:not([type=checkbox], [type=radio]), textarea, select";
+
 /**
- * Cancels the second click of a double click. A row moves away once it is checked or deleted, and that
- * click would then check or delete the row that took its place. In the fields of an edit form it
- * selects a word.
+ * Cancels the second and later clicks of a double click. What the first one did can put another
+ * control under the pointer, which they would press. A key press counts as click 0.
  */
-function ignoreSecondClick(event: MouseEvent<HTMLElement>) {
-  if (event.detail < 2 || (event.target as Element).matches("form input")) return;
+function ignoreLaterClicks(event: MouseEvent) {
+  const target = event.target as Element;
+  if (event.detail < 2 || target.matches(SELECTS_TEXT) || !target.closest(CLICKED)) return;
   event.preventDefault();
   event.stopPropagation();
 }
 
-/** For a list whose rows move. The mouse press counts too, because it would take the focus away. */
+/** For the root of the app. The mouse press counts too, because it would take the focus away. */
 export const singleClicks = {
-  onMouseDownCapture: ignoreSecondClick,
-  onClickCapture: ignoreSecondClick,
+  onMouseDownCapture: ignoreLaterClicks,
+  onClickCapture: ignoreLaterClicks,
 };
 
 /** Keeps a held Enter from pressing the button that takes the place of the one just pressed. */

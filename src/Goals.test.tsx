@@ -1,0 +1,820 @@
+// @vitest-environment happy-dom
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { act, StrictMode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { App } from "./App.tsx";
+import type { Goal, GoalList, NewTask, Task } from "./goals.ts";
+
+let root: Root;
+/** What `list_goals` answers. */
+let stored: GoalList;
+/** The goal commands that were called, without the reads. */
+let calls: [string, Record<string, unknown>][];
+/** The goals in the trash, by the revision they have there. */
+let trashed: Map<string, Goal>;
+/** The code with which a command fails. */
+let failures: Record<string, string>;
+/** What Claude proposes next. */
+let proposed: NewTask[];
+/** When set, the commands here answer only when the test runs what is pushed here. */
+let held: { commands: string[]; answers: (() => void)[] } | undefined;
+
+const task = (id: string, week: string, title: string, done = false): Task => ({
+  id,
+  week,
+  title,
+  done,
+});
+
+function goal(id: string, title: string, end: string, tasks: Task[], revision = `${id}-1`): Goal {
+  const weeks = [...new Set(tasks.map(({ week }) => week))].sort().map((week) => {
+    const ofWeek = tasks.filter((other) => other.week === week);
+    return { week, done: ofWeek.filter(({ done }) => done).length, total: ofWeek.length };
+  });
+  return { id, revision, title, end, hoursPerWeek: null, notes: null, tasks, weeks };
+}
+
+const WEEKS = [
+  { start: "2026-03-09", end: "2026-03-15" },
+  { start: "2026-03-16", end: "2026-03-20" },
+];
+
+/** Changes a stored goal as the backend does, with the next revision. */
+function change(id: string, make: (goal: Goal) => Partial<Goal>): Goal {
+  const old = stored.goals.find((other) => other.id === id)!;
+  const next = { ...old, ...make(old) };
+  const revision = old.revision.replace(/\d+$/, (number) => `${Number(number) + 1}`);
+  const { hoursPerWeek, notes } = next;
+  const changed = { ...goal(id, next.title, next.end, next.tasks, revision), hoursPerWeek, notes };
+  stored.goals = stored.goals.map((other) => (other.id === id ? changed : other));
+  return changed;
+}
+
+/** What a command does and answers. Throws what it fails with. */
+function run(command: string, args: Record<string, unknown>): unknown {
+  const id = args.id as string;
+  const revision = args.revision as string | undefined;
+  const taskId = args.taskId as string;
+  const input = args.task as NewTask;
+  const isTrash = ["restore_goal", "discard_goal"].includes(command);
+  const current = stored.goals.find((other) => other.id === id);
+  if (!isTrash && id && !current) throw { code: "notFound", message: "" };
+  if (!isTrash && revision && current?.revision !== revision) throw { code: "conflict", message: "" };
+  const saveTask = (changes: Partial<Task>) =>
+    change(id, ({ tasks }) => ({
+      tasks: tasks.map((other) => (other.id === taskId ? { ...other, ...changes } : other)),
+    }));
+  const newTasks = () =>
+    (args.tasks as NewTask[]).map(({ week, title }, index) => task(`n${index}`, week, title));
+  switch (command) {
+    case "propose_goal":
+    case "propose_goal_again":
+      return { weeks: WEEKS, tasks: proposed };
+    case "create_goal": {
+      const { title, end } = args.goal as Goal;
+      const created = goal("new", title, end, newTasks());
+      stored.goals.push(created);
+      return created;
+    }
+    case "approve_goal_plan":
+      return change(id, ({ tasks }) => ({
+        tasks: [...tasks.filter(({ done }) => done), ...newTasks()],
+      }));
+    case "edit_goal":
+      return change(id, () => args.goal as Goal);
+    case "add_goal_task":
+      return change(id, ({ tasks }) => ({ tasks: [...tasks, task("t9", input.week, input.title)] }));
+    case "edit_goal_task":
+      return saveTask(input);
+    case "complete_goal_task":
+    case "uncomplete_goal_task":
+      return saveTask({ done: command === "complete_goal_task" });
+    case "delete_goal_task":
+      return change(id, ({ tasks }) => ({ tasks: tasks.filter((other) => other.id !== taskId) }));
+    case "delete_goal":
+      stored.goals = stored.goals.filter((other) => other !== current);
+      trashed.set(`trashed-${revision}`, current!);
+      return `trashed-${revision}`;
+    case "restore_goal":
+    case "discard_goal": {
+      const taken = trashed.get(revision!);
+      if (!taken) throw { code: "conflict", message: "" };
+      trashed.delete(revision!);
+      if (command === "discard_goal") return null;
+      stored.goals.push(taken);
+      return taken;
+    }
+  }
+  return null;
+}
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  // A Tuesday.
+  vi.useFakeTimers({ now: new Date("2026-03-10T12:00:00+09:00") });
+  stored = {
+    goals: [
+      goal("a", "자격증 따기", "2026-03-20", [
+        task("t1", "2026-03-09", "책 사기", true),
+        task("t2", "2026-03-09", "1장 읽기"),
+        task("t3", "2026-03-16", "2장 읽기"),
+      ]),
+      goal("b", "집 정리", "2026-04-30", []),
+    ],
+    unreadable: 0,
+  };
+  calls = [];
+  trashed = new Map();
+  failures = {};
+  proposed = [
+    { week: "2026-03-09", title: "시험 범위 확인" },
+    { week: "2026-03-16", title: "기출 풀기" },
+  ];
+  held = undefined;
+  localStorage.clear();
+  mockIPC(
+    async (command, args) => {
+      if (command === "calendar_access") return { events: "denied", reminders: "denied" };
+      if (command === "list_today_reminders") return { access: "denied", reminders: [] };
+      if (command === "list_memos") return { memos: [], unreadable: 0 };
+      if (command === "list_todos") return { todos: [], unreadable: 0 };
+      if (command === "list_goals") {
+        if (failures[command]) throw { code: failures[command], message: "" };
+        return structuredClone(stored);
+      }
+      if (command === "list_trash") {
+        const items = [...trashed].map(([revision, { title, end, tasks }]) => ({
+          kind: "goal",
+          revision,
+          title,
+          end,
+          done: tasks.filter(({ done }) => done).length,
+          total: tasks.length,
+          deletedAt: "2026-03-10T03:00:00Z",
+        }));
+        return { items, unreadable: 0 };
+      }
+      calls.push([command, args as Record<string, unknown>]);
+      if (held?.commands.includes(command)) {
+        await new Promise<void>((resolve) => held!.answers.push(resolve));
+      }
+      if (failures[command]) throw { code: failures[command], message: "" };
+      return structuredClone(run(command, args as Record<string, unknown>));
+    },
+    { shouldMockEvents: true },
+  );
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  document.body.replaceChildren();
+  clearMocks();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const isShown = (element: Element) => !element.closest("[hidden]");
+
+const find = <T extends Element>(selector: string) =>
+  [...document.querySelectorAll<T & HTMLElement>(selector)].filter(isShown);
+
+const button = (name: string) =>
+  find<HTMLButtonElement>("button").find(
+    (button) => (button.getAttribute("aria-label") ?? button.textContent) === name,
+  )!;
+
+const click = (name: string) => act(async () => button(name).click());
+
+/** The text on screen, without the views that are hidden. */
+function shown() {
+  const copy = document.body.cloneNode(true) as HTMLElement;
+  for (const hidden of copy.querySelectorAll("[hidden]")) hidden.remove();
+  return copy.textContent!;
+}
+
+const alerts = () => find("[role=alert]").map((alert) => alert.textContent);
+
+async function type(field: HTMLElement, value: string) {
+  const prototype = Object.getPrototypeOf(field);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(field, value);
+    const kind = field.tagName === "SELECT" ? "change" : "input";
+    field.dispatchEvent(new Event(kind, { bubbles: true }));
+  });
+}
+
+const field = (form: string, label: string) =>
+  find(`form[aria-label="${form}"] label`)
+    .find((element) => element.textContent!.startsWith(label))!
+    .querySelector<HTMLInputElement>("input, textarea, select")!;
+
+const press = (element: Element, init: KeyboardEventInit) => {
+  const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+  return act(async () => element.dispatchEvent(event));
+};
+
+/** The titles in the plan that is not saved. */
+const planned = () => find<HTMLInputElement>(".plan-task input").map((input) => input.value);
+
+const row = (title: string) => find(".todo").find((row) => row.textContent!.includes(title))!;
+
+const called = (command: string) =>
+  calls.filter(([name]) => name === command).map(([, args]) => args);
+
+async function openView() {
+  await act(async () =>
+    root.render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    ),
+  );
+  await click("목표");
+}
+
+async function openGoal(title: string) {
+  await openView();
+  const entry = find<HTMLButtonElement>(".goals .memo-list button").find((button) =>
+    button.textContent!.startsWith(title),
+  )!;
+  await act(async () => entry.click());
+}
+
+async function fillNew() {
+  await openView();
+  await click("새 목표");
+  await type(field("새 목표", "목표"), "면허 따기");
+  await type(field("새 목표", "끝낼 날짜"), "2026-03-20");
+}
+
+test("the list shows the end and the progress of this week, and Cmd+4 opens it", async () => {
+  await act(async () => root.render(<App />));
+  await press(document.body, { key: "4", metaKey: true });
+  expect(find(".memo-list li").map((item) => item.textContent)).toEqual([
+    "자격증 따기3월 20일 (금)까지 · 이번 주 2개 중 1개 완료",
+    "집 정리4월 30일 (목)까지 · 이번 주 할 일 없음",
+  ]);
+});
+
+test("without a goal there is one action, and a failed read can be retried", async () => {
+  stored.goals = [];
+  failures.list_goals = "io";
+  await openView();
+  expect(alerts()[0]).toContain("목표 파일을 읽거나 쓰지 못했습니다.");
+  expect(shown()).not.toContain("아직 목표가 없습니다.");
+  failures = {};
+  await click("다시 시도");
+  expect(shown()).toContain("아직 목표가 없습니다.");
+  expect(alerts()).toEqual([]);
+  expect(find("button").filter((button) => button.textContent === "새 목표")).toHaveLength(1);
+});
+
+test("a proposal is edited, and saved only on approval", async () => {
+  await fillNew();
+  await type(field("새 목표", "일주일에"), "5");
+  await type(field("새 목표", "참고할 내용"), "주말에만");
+  expect(shown()).toContain("참고할 내용과 오늘 날짜를 Claude에 보냅니다. 메모와 일정은 보내지 않습니다.");
+  await click("계획 제안받기");
+
+  const sent = { title: "면허 따기", end: "2026-03-20", hoursPerWeek: 5, notes: "주말에만" };
+  expect(called("propose_goal").map(({ goal }) => goal)).toEqual([sent]);
+  expect(planned()).toEqual(["시험 범위 확인", "기출 풀기"]);
+  await type(find(".plan-task input")[0], "접수하기");
+  await type(find(".plan-task select")[0], "2026-03-16");
+  await click("이번 주 · 3월 9일 – 3월 15일에 할 일 추가");
+  expect(document.activeElement).toBe(find(".plan-task input")[0]);
+  await type(find(".plan-task input")[0], "학원 고르기");
+  await click("3월 16일 – 3월 20일에 할 일 추가");
+  await click("기출 풀기 삭제");
+  expect(planned()).toEqual(["학원 고르기", "접수하기", ""]);
+  expect(calls.map(([command]) => command)).toEqual(["propose_goal"]);
+
+  await click("승인");
+  expect(called("create_goal")).toEqual([
+    {
+      goal: sent,
+      tasks: [
+        { week: "2026-03-16", title: "접수하기" },
+        { week: "2026-03-09", title: "학원 고르기" },
+      ],
+    },
+  ]);
+  expect(shown()).toContain("목표를 저장했습니다.");
+  expect(row("학원 고르기")).toBeDefined();
+
+  await click("목표 목록");
+  await click("새 목표");
+  expect(field("새 목표", "목표").value).toBe("");
+});
+
+test("a cancel stops the call, keeps the form and drops a late answer", async () => {
+  held = { commands: ["propose_goal"], answers: [] };
+  await fillNew();
+  await click("계획 제안받기");
+  expect(shown()).toContain("Claude가 계획을 만드는 중입니다.");
+  await click("취소");
+  const [{ requestId }] = called("propose_goal");
+  expect(called("cancel_proposal")).toEqual([{ requestId }]);
+  expect(shown()).toContain("취소했습니다.");
+  expect(document.activeElement).toBe(button("계획 제안받기"));
+
+  await act(async () => held!.answers[0]());
+  expect(planned()).toEqual([]);
+  expect(alerts()).toEqual([]);
+  expect(field("새 목표", "목표").value).toBe("면허 따기");
+});
+
+test("a late answer of a cancelled call does not touch the next call", async () => {
+  held = { commands: ["propose_goal"], answers: [] };
+  await fillNew();
+  await click("계획 제안받기");
+  await click("취소");
+  await click("계획 제안받기");
+  const [first, second] = called("propose_goal");
+  expect(second.requestId).not.toBe(first.requestId);
+
+  await act(async () => held!.answers[0]());
+  expect(planned()).toEqual([]);
+  expect(button("취소")).toBeDefined();
+  await act(async () => held!.answers[1]());
+  expect(planned()).toEqual(["시험 범위 확인", "기출 풀기"]);
+});
+
+test("a failed call says why and keeps the form", async () => {
+  failures.propose_goal = "usageLimit";
+  await fillNew();
+  await click("계획 제안받기");
+  expect(alerts()).toEqual([
+    "Claude 구독의 사용 한도에 도달했습니다. 한도가 초기화된 뒤 다시 시도하십시오.",
+  ]);
+  expect(field("새 목표", "목표").value).toBe("면허 따기");
+  expect(field("새 목표", "끝낼 날짜").value).toBe("2026-03-20");
+});
+
+test.each(["0.5", "다섯", "1000"])("%s hours are refused before anything is sent", async (hours) => {
+  await fillNew();
+  await type(field("새 목표", "일주일에"), hours);
+  await click("계획 제안받기");
+  expect(alerts()).toEqual(["일주일에 쓸 수 있는 시간은 1부터 168까지의 정수로 적으십시오."]);
+  expect(calls).toEqual([]);
+});
+
+test("the form, a running call and its proposal survive a change of the view", async () => {
+  held = { commands: ["propose_goal"], answers: [] };
+  await fillNew();
+  await click("메모");
+  await click("목표");
+  expect(field("새 목표", "목표").value).toBe("면허 따기");
+
+  await click("계획 제안받기");
+  await click("목표 목록");
+  await click("일정");
+  await act(async () => held!.answers[0]());
+  await click("목표");
+  await click("새 목표");
+  expect(planned()).toEqual(["시험 범위 확인", "기출 풀기"]);
+  await type(find(".plan-task input")[0], "고친 제목");
+  await click("오늘 할 일");
+  await click("목표");
+  expect(planned()).toEqual(["고친 제목", "기출 풀기"]);
+  expect(called("cancel_proposal")).toEqual([]);
+});
+
+test("a second press proposes and saves only once", async () => {
+  held = { commands: ["propose_goal", "create_goal"], answers: [] };
+  await fillNew();
+  const twice = (name: string) =>
+    act(async () => {
+      const pressed = button(name);
+      pressed.click();
+      pressed.click();
+    });
+  await twice("계획 제안받기");
+  expect(called("propose_goal")).toHaveLength(1);
+  await act(async () => held!.answers[0]());
+  await twice("승인");
+  await click("저장하는 중");
+  expect(called("create_goal")).toHaveLength(1);
+  await act(async () => held!.answers[1]());
+  expect(stored.goals).toHaveLength(3);
+});
+
+test("a held Enter does not send the goal, also not in the button", async () => {
+  await fillNew();
+  await press(field("새 목표", "목표"), { key: "Enter", repeat: true });
+  const event = new KeyboardEvent("keydown", {
+    key: "Enter",
+    repeat: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  await act(async () => button("계획 제안받기").dispatchEvent(event));
+  expect(event.defaultPrevented).toBe(true);
+  expect(calls).toEqual([]);
+  await press(field("새 목표", "목표"), { key: "Enter" });
+  expect(called("propose_goal")).toHaveLength(1);
+});
+
+test("discarding a plan asks first, and keeps the form", async () => {
+  await fillNew();
+  await click("계획 제안받기");
+  await click("버리기");
+  expect(shown()).toContain("이 계획을 버리시겠습니까?");
+  await click("취소");
+  expect(planned()).toEqual(["시험 범위 확인", "기출 풀기"]);
+  await click("버리기");
+  await click("버리기");
+  expect(planned()).toEqual([]);
+  expect(field("새 목표", "목표").value).toBe("면허 따기");
+  expect(called("create_goal")).toEqual([]);
+});
+
+test("a goal is saved without Claude, with tasks by hand", async () => {
+  await fillNew();
+  await click("직접 계획하기");
+  await click("3월 16일 – 3월 20일에 할 일 추가");
+  await type(find(".plan-task input")[0], "시험 보기");
+  await click("저장");
+  expect(calls).toEqual([
+    [
+      "create_goal",
+      {
+        goal: { title: "면허 따기", end: "2026-03-20", hoursPerWeek: null, notes: null },
+        tasks: [{ week: "2026-03-16", title: "시험 보기" }],
+      },
+    ],
+  ]);
+});
+
+test("a failed save keeps the plan", async () => {
+  failures.create_goal = "io";
+  await fillNew();
+  await click("계획 제안받기");
+  await click("승인");
+  expect(alerts()[0]).toContain("목표 파일을 읽거나 쓰지 못했습니다.");
+  expect(planned()).toEqual(["시험 범위 확인", "기출 풀기"]);
+  failures = {};
+  await click("승인");
+  expect(stored.goals[2].tasks.map(({ title }) => title)).toEqual(["시험 범위 확인", "기출 풀기"]);
+});
+
+test("a new plan shows the done tasks as kept and replaces the open ones", async () => {
+  await openGoal("자격증");
+  await click("다시 제안받기");
+  expect(called("propose_goal_again")).toEqual([
+    { requestId: expect.any(String), id: "a", revision: "a-1" },
+  ]);
+  expect(find(".kept").map((kept) => kept.textContent)).toEqual([
+    "완료해서 그대로 두는 할 일 1개책 사기",
+  ]);
+  expect(stored.goals[0].revision).toBe("a-1");
+
+  await click("승인");
+  expect(called("approve_goal_plan")).toEqual([
+    {
+      id: "a",
+      revision: "a-1",
+      tasks: [
+        { week: "2026-03-09", title: "시험 범위 확인" },
+        { week: "2026-03-16", title: "기출 풀기" },
+      ],
+    },
+  ]);
+  expect(find(".todo .title").map((title) => title.textContent)).toEqual([
+    "책 사기",
+    "시험 범위 확인",
+    "기출 풀기",
+  ]);
+  expect(shown()).toContain("새 계획을 저장했습니다.");
+});
+
+test("a conflict on approval keeps the plan, and the user can ask again", async () => {
+  await openGoal("자격증");
+  await click("다시 제안받기");
+  await type(find(".plan-task input")[0], "고친 제목");
+  // On another device.
+  change("a", ({ tasks }) => ({ tasks: tasks.map((task) => ({ ...task, done: true })) }));
+  // The list is read again, but the plan is still for the old version.
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await click("승인");
+  expect(called("approve_goal_plan")[0].revision).toBe("a-1");
+  expect(alerts()).toEqual([
+    "그사이 목표나 할 일이 바뀌어 저장하지 않았습니다. 계획은 그대로 있습니다. 아래에서 다시 제안받으십시오.",
+  ]);
+  expect(planned()).toEqual(["고친 제목", "기출 풀기"]);
+
+  proposed = [{ week: "2026-03-16", title: "마무리" }];
+  await click("다시 제안받기");
+  expect(called("propose_goal_again")[1].revision).toBe("a-2");
+  expect(planned()).toEqual(["마무리"]);
+  expect(alerts()).toEqual([]);
+  await click("승인");
+  expect(called("approve_goal_plan")[1].revision).toBe("a-2");
+  expect(row("마무리")).toBeDefined();
+});
+
+test("a failed or cancelled new call keeps the plan on screen", async () => {
+  await openGoal("자격증");
+  await click("다시 제안받기");
+  failures.propose_goal_again = "timeout";
+  await click("다시 제안받기");
+  expect(alerts()).toEqual(["Claude가 제때 답하지 않아 중단했습니다. 잠시 뒤 다시 시도하십시오."]);
+  expect(planned()).toEqual(["시험 범위 확인", "기출 풀기"]);
+  failures = {};
+  held = { commands: ["propose_goal_again"], answers: [] };
+  await click("다시 제안받기");
+  await click("승인");
+  expect(called("approve_goal_plan")).toEqual([]);
+  await click("취소");
+  expect(planned()).toEqual(["시험 범위 확인", "기출 풀기"]);
+});
+
+test("tasks are checked, added, edited and deleted, with the count of each week", async () => {
+  await openGoal("자격증");
+  const parts = () => find(".part").map((part) => part.textContent);
+  expect(parts()).toEqual([
+    "이번 주 · 3월 9일 – 3월 15일2개 중 1개 완료",
+    "3월 16일 – 3월 20일1개 중 0개 완료",
+  ]);
+  await act(async () => row("1장 읽기").querySelector("input")!.click());
+  expect(parts()[0]).toBe("이번 주 · 3월 9일 – 3월 15일2개 중 2개 완료");
+  await act(async () => row("책 사기").querySelector("input")!.click());
+  expect(called("uncomplete_goal_task")).toEqual([{ id: "a", taskId: "t1" }]);
+
+  await type(field("할 일 추가", "새 할 일"), "3장 읽기");
+  await type(field("할 일 추가", "주"), "2026-03-16");
+  await press(field("할 일 추가", "새 할 일"), { key: "Enter" });
+  expect(called("add_goal_task")).toEqual([
+    { id: "a", task: { week: "2026-03-16", title: "3장 읽기" } },
+  ]);
+  expect(field("할 일 추가", "새 할 일").value).toBe("");
+
+  await click("1장 읽기 수정");
+  await type(field("할 일 수정", "할 일"), "1장 다시 읽기");
+  await type(field("할 일 수정", "주"), "2026-03-16");
+  await press(field("할 일 수정", "할 일"), { key: "Enter" });
+  // The version that the last write made.
+  expect(called("edit_goal_task")).toEqual([
+    {
+      id: "a",
+      revision: "a-4",
+      taskId: "t2",
+      task: { week: "2026-03-16", title: "1장 다시 읽기" },
+    },
+  ]);
+  expect(document.activeElement).toBe(button("1장 다시 읽기 수정"));
+
+  await click("책 사기 삭제");
+  expect(called("delete_goal_task")).toEqual([]);
+  await click("삭제");
+  expect(called("delete_goal_task")).toEqual([{ id: "a", revision: "a-5", taskId: "t1" }]);
+  expect(parts()).toEqual(["3월 16일 – 3월 20일3개 중 1개 완료"]);
+  expect(document.activeElement).toBe(field("할 일 추가", "새 할 일"));
+});
+
+test("a second write waits for the first, and a failed one keeps the text", async () => {
+  held = { commands: ["complete_goal_task"], answers: [] };
+  await openGoal("자격증");
+  await click("2장 읽기 수정");
+  await type(field("할 일 수정", "할 일"), "2장 정리");
+  await act(async () => row("1장 읽기").querySelector("input")!.click());
+  await press(field("할 일 수정", "할 일"), { key: "Enter" });
+  expect(called("edit_goal_task")).toEqual([]);
+  await act(async () => held!.answers[0]());
+
+  failures.edit_goal_task = "conflict";
+  await press(field("할 일 수정", "할 일"), { key: "Enter" });
+  expect(alerts()).toEqual([
+    "이 목표가 다른 곳에서 바뀌어 처리하지 않았습니다. 내용을 확인한 뒤 다시 시도하십시오.",
+  ]);
+  expect(field("할 일 수정", "할 일").value).toBe("2장 정리");
+});
+
+test("the goal is edited, and an open edit survives a visit to the list", async () => {
+  await openGoal("자격증");
+  await click("목표 수정");
+  await type(field("목표 수정", "목표"), "기사 자격증");
+  await type(field("목표 수정", "일주일에"), "3");
+  await click("목표 목록");
+  await act(async () => find<HTMLButtonElement>(".memo-list button")[0].click());
+  expect(field("목표 수정", "목표").value).toBe("기사 자격증");
+  field("목표 수정", "목표").focus();
+  await press(field("목표 수정", "목표"), { key: "Enter" });
+  expect(called("edit_goal")).toEqual([
+    {
+      id: "a",
+      revision: "a-1",
+      goal: { title: "기사 자격증", end: "2026-03-20", hoursPerWeek: 3, notes: null },
+    },
+  ]);
+  expect(shown()).toContain("3월 20일 (금)까지 · 일주일에 3시간");
+  expect(document.activeElement).toBe(button("목표 수정"));
+});
+
+test("a deleted goal comes back with undo", async () => {
+  await openGoal("자격증");
+  await click("목표 삭제");
+  expect(called("delete_goal")).toEqual([{ id: "a", revision: "a-1" }]);
+  expect(shown()).toContain("‘자격증 따기’ 목표를 휴지통으로 옮겼습니다.");
+  expect(find(".memo-list li")).toHaveLength(1);
+  expect(document.activeElement).toBe(button("되돌리기"));
+  await click("되돌리기");
+  expect(called("restore_goal")).toEqual([{ revision: "trashed-a-1" }]);
+  expect(find(".memo-list li")).toHaveLength(2);
+  // Last here, because the fake does not sort.
+  expect(document.activeElement).toBe(find(".memo-list button")[1]);
+});
+
+test("the trash of each view restores and discards a goal", async () => {
+  await openGoal("자격증");
+  await click("목표 삭제");
+  await click("오늘 할 일");
+  await click("휴지통");
+  await act(async () => find<HTMLButtonElement>(".memo-list button")[0].click());
+  expect(shown()).toContain("목표 · 3월 10일 12:00 삭제");
+  expect(shown()).toContain("3월 20일 (금)까지 · 할 일 3개 중 1개 완료");
+  await click("되돌리기");
+  expect(shown()).toContain("‘자격증 따기’ 목표를 되돌렸습니다.");
+
+  await click("목표");
+  expect(find(".memo-list li")).toHaveLength(2);
+  expect(button("되돌리기")).toBeUndefined();
+  await act(async () => find<HTMLButtonElement>(".memo-list button")[1].click());
+  await click("목표 삭제");
+  await click("휴지통");
+  await act(async () => find<HTMLButtonElement>(".memo-list button")[0].click());
+  await click("Mac 휴지통으로 옮기기");
+  expect(called("discard_goal")).toHaveLength(1);
+  expect(shown()).toContain("목표를 Mac 휴지통으로 옮겼습니다.");
+});
+
+test("a goal that is gone keeps its plan on screen and says so", async () => {
+  await openGoal("자격증");
+  await click("다시 제안받기");
+  stored.goals = [];
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  expect(alerts()[0]).toContain("이 목표가 다른 곳에서 삭제되었거나");
+  expect(planned()).toEqual(["시험 범위 확인", "기출 풀기"]);
+});
+
+/** A mouse click, where `count` is 2 for the second one of a double click. Tells if it was cancelled. */
+async function clickOf(element: Element, count: number) {
+  const send = (type: string) => {
+    const init = { bubbles: true, cancelable: true, detail: count };
+    return element.dispatchEvent(new MouseEvent(type, init));
+  };
+  let isCancelled = false;
+  await act(async () => {
+    const isPressed = send("mousedown");
+    isCancelled = !send("click") && !isPressed;
+  });
+  return isCancelled;
+}
+
+test("the second click of a double click presses nothing that comes under the pointer", async () => {
+  await openView();
+  await clickOf(find(".memo-list button")[0], 1);
+  expect(await clickOf(button("목표 삭제"), 2)).toBe(true);
+  expect(await clickOf(row("1장 읽기").querySelector(".title")!, 2)).toBe(true);
+  expect(await clickOf(row("1장 읽기").querySelector("input")!, 3)).toBe(true);
+  expect(calls).toEqual([]);
+  // The next click and a key press work.
+  await clickOf(row("1장 읽기").querySelector("input")!, 1);
+  await clickOf(row("책 사기").querySelector("input")!, 0);
+  expect(calls.map(([command]) => command)).toEqual(["complete_goal_task", "uncomplete_goal_task"]);
+});
+
+test("a double click in a plan changes it once, and selects text in its fields", async () => {
+  await openGoal("자격증");
+  await click("다시 제안받기");
+  await clickOf(button("시험 범위 확인 삭제"), 1);
+  await clickOf(button("기출 풀기 삭제"), 2);
+  await clickOf(button("3월 16일 – 3월 20일에 할 일 추가"), 2);
+  expect(planned()).toEqual(["기출 풀기"]);
+  for (const field of find(".plan-task input, .plan-task select")) {
+    expect(await clickOf(field, 2)).toBe(false);
+  }
+});
+
+test("a double click on the cancel button does not start a plan by hand", async () => {
+  held = { commands: ["propose_goal"], answers: [] };
+  await fillNew();
+  for (const label of ["목표", "끝낼 날짜", "참고할 내용"]) {
+    expect(await clickOf(field("새 목표", label), 2)).toBe(false);
+  }
+  await click("계획 제안받기");
+  await clickOf(button("취소"), 1);
+  await clickOf(button("직접 계획하기"), 2);
+  expect(shown()).not.toContain("직접 만드는 계획");
+});
+
+test("an empty plan cannot replace the open tasks of a saved goal", async () => {
+  await openGoal("자격증");
+  await click("다시 제안받기");
+  await click("시험 범위 확인 삭제");
+  await click("기출 풀기 삭제");
+  await click("승인");
+  expect(called("approve_goal_plan")).toEqual([]);
+});
+
+test("an open edit says that the goal changed elsewhere", async () => {
+  const warning = "이 목표가 다른 곳에서 바뀌었으며, 저장하면 지금 입력한 내용으로 덮어씁니다.";
+  await openGoal("자격증");
+  await click("목표 수정");
+  await type(field("목표 수정", "목표"), "내 제목");
+  expect(shown()).not.toContain(warning);
+  change("a", () => ({ end: "2026-03-27" }));
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  expect(shown()).toContain(warning);
+  expect(field("목표 수정", "목표").value).toBe("내 제목");
+});
+
+test("a second press on undo restores only once", async () => {
+  held = { commands: ["restore_goal"], answers: [] };
+  await openGoal("자격증");
+  await click("목표 삭제");
+  await act(async () => {
+    const undo = button("되돌리기");
+    undo.click();
+    undo.click();
+  });
+  expect(called("restore_goal")).toHaveLength(1);
+});
+
+test("a finished undo leaves the focus where the user went", async () => {
+  held = { commands: ["restore_goal"], answers: [] };
+  await openGoal("자격증");
+  await click("목표 삭제");
+  await click("되돌리기");
+  button("새 목표").focus();
+  await act(async () => held!.answers[0]());
+  expect(find(".memo-list li")).toHaveLength(2);
+  expect(document.activeElement).toBe(button("새 목표"));
+});
+
+test("a proposal takes the focus, but not from where the user went", async () => {
+  held = { commands: ["propose_goal"], answers: [] };
+  await fillNew();
+  button("계획 제안받기").focus();
+  await click("계획 제안받기");
+  await act(async () => held!.answers[0]());
+  expect(document.activeElement!.textContent).toBe("계획 제안");
+
+  await click("다시 제안받기");
+  button("목표 목록").focus();
+  await act(async () => held!.answers[1]());
+  expect(planned()).toHaveLength(2);
+  expect(document.activeElement).toBe(button("목표 목록"));
+});
+
+test("a goal saved after the user left the form does not open", async () => {
+  held = { commands: ["create_goal"], answers: [] };
+  await fillNew();
+  await click("직접 계획하기");
+  await click("저장");
+  await click("목표 목록");
+  await act(async () => held!.answers[0]());
+  expect(find("h1").map((title) => title.textContent)).toEqual(["목표"]);
+  expect(find(".memo-list li")).toHaveLength(3);
+});
+
+test.each([undefined, "io"])(
+  "an undo that ends with %s leaves the notice of a goal deleted meanwhile",
+  async (code) => {
+    held = { commands: ["restore_goal"], answers: [] };
+    await openGoal("자격증");
+    await click("목표 삭제");
+    await click("되돌리기");
+    await act(async () => find<HTMLButtonElement>(".memo-list button")[0].click());
+    await click("목표 삭제");
+    if (code) failures.restore_goal = code;
+    await act(async () => held!.answers[0]());
+    expect(shown()).toContain("‘집 정리’ 목표를 휴지통으로 옮겼습니다.");
+    expect(alerts()).toEqual([]);
+    expect(document.activeElement).toBe(button("되돌리기"));
+  },
+);
+
+test("the plans of two goals have their own titles", async () => {
+  await openGoal("자격증");
+  await click("다시 제안받기");
+  await click("목표 목록");
+  await act(async () => find<HTMLButtonElement>(".memo-list button")[1].click());
+  await click("다시 제안받기");
+  const ids = [...document.querySelectorAll(".plan [id]")].map(({ id }) => id);
+  expect(ids).toHaveLength(3);
+  expect(new Set(ids).size).toBe(3);
+});
+
+test.each([
+  ["목표", "목표로 돌아가기"],
+  ["오늘 할 일", "할 일로 돌아가기"],
+])("closing the trash in %s returns the focus to its button", async (view, close) => {
+  await openView();
+  await click(view);
+  await click("휴지통");
+  await click(close);
+  expect(document.activeElement).toBe(button("휴지통"));
+});

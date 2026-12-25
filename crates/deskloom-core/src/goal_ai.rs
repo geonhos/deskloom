@@ -100,6 +100,11 @@ impl PlanRequest {
         &self.input
     }
 
+    /// Those that the plan covers, earliest first.
+    pub fn weeks(&self) -> &[PlanWeek] {
+        &self.weeks
+    }
+
     /// Takes what is usable, ordered by week, and leaves out the rest. Fails only if nothing is
     /// usable.
     pub fn parse_answer(&self, answer: &Value) -> Result<Vec<NewTask>, AiError> {

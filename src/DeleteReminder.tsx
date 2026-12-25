@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { deleteReminder, errorCode, type Reminder } from "./calendar.ts";
+import { ConfirmButton } from "./ConfirmButton.tsx";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { ignoreHeldKey } from "./keys.ts";
 
@@ -44,82 +45,15 @@ type DeleteButtonProps = {
   onDelete: () => void;
 };
 
-/**
- * Asks before it deletes, because this app cannot bring the reminder back. Each answer is for one
- * attempt and for what was on screen when it asked.
- */
+/** Asks before it deletes, because this app cannot bring the reminder back. */
 export function DeleteButton({ reminder, done, isBusy, onDelete }: DeleteButtonProps) {
   const { id, title, listName, due, isRecurring } = reminder;
   const seen = JSON.stringify([id, title, listName, due, isRecurring, done]);
-  /** What the question is about, while there is one. */
-  const [asked, setAsked] = useState<string>();
-  const hadFocus = useRef(false);
-  if (asked !== undefined && asked !== seen) setAsked(undefined);
-
-  function close() {
-    hadFocus.current = true;
-    setAsked(undefined);
-  }
-
-  if (asked !== seen) {
-    return (
-      <button
-        type="button"
-        ref={(node) => {
-          // The focus comes back from the question.
-          if (node && hadFocus.current) node.focus();
-          if (node) hadFocus.current = false;
-        }}
-        aria-label={`${name(reminder)} 삭제`}
-        aria-disabled={isBusy}
-        onKeyDown={ignoreHeldKey}
-        onClick={() => {
-          if (!isBusy) setAsked(seen);
-        }}
-      >
-        삭제
-      </button>
-    );
-  }
-
   return (
-    <div
-      ref={(node) => {
-        hadFocus.current = false;
-        // Also when a change of the reminder closes the question.
-        return () => {
-          if (node?.contains(document.activeElement)) hadFocus.current = true;
-        };
-      }}
-      className="confirm"
-      role="group"
-      aria-label={`${name(reminder)} 삭제 확인`}
-      onKeyDown={(event) => {
-        ignoreHeldKey(event);
-        if (event.key === "Escape") close();
-      }}
-    >
-      <p>
-        Apple 미리 알림에서도 삭제합니다.
-        {isRecurring && " 반복하는 미리 알림이라 다음 차례도 모두 없어집니다."}
-      </p>
-      <div className="actions">
-        <button type="button" autoFocus onClick={close}>
-          취소
-        </button>
-        <button
-          type="button"
-          aria-disabled={isBusy}
-          onClick={() => {
-            if (isBusy) return;
-            close();
-            onDelete();
-          }}
-        >
-          삭제
-        </button>
-      </div>
-    </div>
+    <ConfirmButton label="삭제" name={`${name(reminder)} 삭제`} seen={seen} isBusy={isBusy} onConfirm={onDelete}>
+      Apple 미리 알림에서도 삭제합니다.
+      {isRecurring && " 반복하는 미리 알림이라 다음 차례도 모두 없어집니다."}
+    </ConfirmButton>
   );
 }
 

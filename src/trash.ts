@@ -16,6 +16,15 @@ export type Trashed = {
       due: string | null;
       done: boolean;
     }
+  | {
+      kind: "goal";
+      title: string;
+      /** `YYYY-MM-DD` */
+      end: string;
+      /** How many of the tasks are done. */
+      done: number;
+      total: number;
+    }
 );
 
 export type TrashList = { items: Trashed[]; unreadable: number };
