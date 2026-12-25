@@ -117,6 +117,24 @@
   font-size: 12px;
 }
 
+.exam-date .similar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.exam-date .similar p {
+  flex: 0 1 auto;
+  color: var(--text-primary);
+}
+
+.exam-date .similar button {
+  height: 28px;
+  font-size: 13px;
+}
+
 .exam-date .added {
   color: var(--text-primary);
 }

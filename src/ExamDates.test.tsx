@@ -18,6 +18,8 @@ let failures: Record<string, string>;
 let failingTitle: string;
 /** The titles of the events in the calendar. Here each title has only one time. */
 let inCalendar: string[];
+/** The titles of events from the same page and time, by the title of the date that they are like. */
+let similar: Record<string, string>;
 /** When set, an event is saved, but the answer is this error. */
 let lostAnswer: { code?: string } | undefined;
 let access: AccessStatus;
@@ -86,10 +88,13 @@ function run(command: string, args: Record<string, unknown>): unknown {
   }
   if (command === "add_exam_event") {
     const { title } = args as NewEvent;
-    if (inCalendar.includes(title)) return "alreadyThere";
+    if (inCalendar.includes(title)) return { status: "alreadyThere" };
+    if (similar[title] && args.otherTitles) {
+      return { status: "possiblyThere", title: similar[title] };
+    }
     inCalendar.push(title);
     if (lostAnswer) throw lostAnswer;
-    return "added";
+    return { status: "added" };
   }
   return null;
 }
@@ -102,6 +107,7 @@ beforeEach(() => {
   failures = {};
   failingTitle = "";
   inCalendar = [];
+  similar = {};
   lostAnswer = undefined;
   access = "fullAccess";
   isAccessUnreadable = false;
@@ -428,6 +434,63 @@ test("a new search marks what is in the calendar and does not tick it", async ()
   await tick("원서접수");
   await click("캘린더에 넣기");
   expect(inCalendar).toEqual(["운전면허 1회 원서접수 (3월 26일 18:00까지)"]);
+});
+
+test("a similar event leaves the date to the user, and the others are added", async () => {
+  similar = { "운전면허 1회 필기시험": "<b>기능시험</b>" };
+  failures.add_exam_event = "noCalendar";
+  failingTitle = "발표";
+  await search();
+  await tick("발표");
+  await type(find(".exam-calendar select")[0], "work");
+  await click("캘린더에 넣기");
+  expect(inCalendar).toEqual(["운전면허 1회 원서접수 (3월 26일 18:00까지)"]);
+  expect(panel()).toContain("일정 1개를 캘린더에 넣었습니다.");
+  expect(panel()).toContain(
+    "일정 1개는 같은 시간에 비슷한 일정이 있어 넣지 않았습니다. 위 목록에서 정하십시오.",
+  );
+  expect(alerts()[0]).toContain("일정 1개를 넣지 못했습니다.");
+  expect(row("필기").textContent).toContain("같은 시간에 ‘<b>기능시험</b>’ 일정이 이미 있습니다.");
+  expect(row("필기").textContent).not.toContain("캘린더에 넣었습니다.");
+  // It can still be left out.
+  await tick("필기");
+  expect(box("필기").checked).toBe(false);
+  expect(panel()).not.toContain("비슷한 일정이 있어");
+
+  await act(async () => {
+    const add = button("1회 필기시험 그래도 넣기");
+    add.click();
+    add.click();
+  });
+  const sent = called("add_exam_event").filter(({ otherTitles }) => otherTitles === null);
+  expect(sent).toMatchObject([{ title: "운전면허 1회 필기시험", calendarId: "work" }]);
+  expect(inCalendar.slice(1)).toEqual(["운전면허 1회 필기시험"]);
+  expect(row("필기").textContent).toContain("캘린더에 넣었습니다.");
+  expect(button("1회 필기시험 그래도 넣기")).toBeUndefined();
+  expect(document.activeElement).toBe(box("필기"));
+});
+
+test("a similar date whose answer was lost is not added again", async () => {
+  answer = found(EXAM);
+  similar = { "운전면허 1회 필기시험": "운전면허 기능시험" };
+  await search();
+  await click("캘린더에 넣기");
+  lostAnswer = { code: "internal" };
+  await click("1회 필기시험 그래도 넣기");
+  expect(alerts()[0]).toContain("이미 캘린더에 들어갔을 수 있습니다.");
+  await click("1회 필기시험 그래도 넣기");
+  expect(row("필기").textContent).toContain("이미 캘린더에 있습니다.");
+  expect(inCalendar).toEqual(["운전면허 1회 필기시험"]);
+});
+
+test("another exam with the same dates has no mark after a new search", async () => {
+  await search();
+  await click("캘린더에 넣기");
+  answer = { ...found(APPLICATION, EXAM), exam: "기능장" } as ExamDates;
+  await click("시험 일정 찾기");
+  expect(box("원서접수").checked).toBe(true);
+  expect(box("필기").checked).toBe(true);
+  expect(panel()).not.toContain("전에 캘린더에");
 });
 
 test("another date of the same kind has no mark after a new search", async () => {

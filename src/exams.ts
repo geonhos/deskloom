@@ -43,12 +43,19 @@ export const cancelExamSearch = (requestId: string) =>
   invoke<null>("cancel_exam_search", { requestId });
 
 /**
- * Adds the event if it is not in the calendar yet. It is there if an event at the same time has the
- * same source or the same title. `otherTitles` are those of the other events at this time from the
- * same search. An event with one of them counts only by its title.
+ * What came of an add. Something is saved only with `added`. An event is `alreadyThere` if it has the
+ * same time and title, and `possiblyThere` if it has the same time and source, but this other title.
  */
-export const addExamEvent = (event: NewEvent, otherTitles: string[]) =>
-  invoke<"added" | "alreadyThere">("add_exam_event", { ...event, otherTitles });
+export type Added =
+  | { status: "added" | "alreadyThere" }
+  | { status: "possiblyThere"; title: string };
+
+/**
+ * `otherTitles` are those of the other events at this time from the same search, which are never
+ * `possiblyThere`. With `null`, nothing is, because the user wants the event all the same.
+ */
+export const addExamEvent = (event: NewEvent, otherTitles: string[] | null) =>
+  invoke<Added>("add_exam_event", { ...event, otherTitles });
 
 /** The time zone only says how the time is shown. */
 const timeKey = ({ eventTime }: ExamEntry) => JSON.stringify({ ...eventTime, timeZone: null });
