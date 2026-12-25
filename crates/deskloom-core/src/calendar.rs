@@ -10,6 +10,10 @@ pub trait CalendarProvider: Send + Sync {
     fn request_access(&self, kind: AccessKind) -> Result<AccessStatus, CalendarError>;
     /// Events that overlap the range, with recurrences expanded, ordered by start.
     fn events(&self, range: &EventRange) -> Result<Vec<Event>, CalendarError>;
+    /// The calendars that take new events. One of them is the default, unless there are none.
+    fn event_calendars(&self) -> Result<Vec<EventCalendar>, CalendarError>;
+    /// Fails with [`ErrorCode::NoCalendar`] if the chosen calendar is gone, or if there is none.
+    fn add_event(&self, event: &NewEvent) -> Result<Event, CalendarError>;
     fn incomplete_reminders(&self) -> Result<Vec<Reminder>, CalendarError>;
     /// The lists that take new reminders. One of them is the default, unless there are none.
     fn reminder_lists(&self) -> Result<Vec<ReminderList>, CalendarError>;
@@ -209,6 +213,122 @@ pub struct ReminderList {
     pub is_default: bool,
 }
 
+/// A calendar that takes new events. It has what a list has.
+pub type EventCalendar = ReminderList;
+
+/// A validated event to add. The title is trimmed and not empty, the years are from 1 to 9999, a
+/// timed event ends after it starts, an all-day one does not end before its first day, a time zone
+/// is an IANA name, and the address is a web address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewEvent {
+    title: String,
+    time: EventTime,
+    calendar_id: Option<String>,
+    notes: Option<String>,
+    url: Option<String>,
+}
+
+impl NewEvent {
+    pub fn new(title: &str, time: EventTime) -> Result<Self, CalendarError> {
+        let invalid = |message: &str| CalendarError::new(ErrorCode::InvalidInput, message);
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(invalid("the title must not be empty"));
+        }
+        let (time, years) = match time {
+            EventTime::Timed {
+                start,
+                end,
+                time_zone,
+            } => {
+                let (start, end) = (start.trunc_subsecs(0), end.trunc_subsecs(0));
+                if end <= start {
+                    return Err(invalid("the event must end after it starts"));
+                }
+                if !time_zone.as_deref().is_none_or(looks_like_iana) {
+                    return Err(invalid("not an IANA time zone name"));
+                }
+                let years = [start.year(), end.year()];
+                let time = EventTime::Timed {
+                    start,
+                    end,
+                    time_zone,
+                };
+                (time, years)
+            }
+            EventTime::AllDay {
+                first_day,
+                last_day,
+            } => {
+                if last_day < first_day {
+                    return Err(invalid("the last day must not be before the first"));
+                }
+                (time, [first_day.year(), last_day.year()])
+            }
+        };
+        if !years.iter().all(|year| (1..=9999).contains(year)) {
+            return Err(invalid("the years must be from 1 to 9999"));
+        }
+        Ok(Self {
+            title: title.to_owned(),
+            time,
+            calendar_id: None,
+            notes: None,
+            url: None,
+        })
+    }
+
+    /// Without a chosen calendar, it goes to the default one.
+    pub fn in_calendar(self, calendar_id: Option<String>) -> Self {
+        Self {
+            calendar_id,
+            ..self
+        }
+    }
+
+    pub fn with_notes(self, notes: Option<String>) -> Self {
+        Self { notes, ..self }
+    }
+
+    /// Takes only `http` and `https` addresses.
+    pub fn with_url(self, url: Option<String>) -> Result<Self, CalendarError> {
+        if url.as_deref().is_some_and(|url| !is_web_address(url)) {
+            return Err(CalendarError::new(
+                ErrorCode::InvalidInput,
+                "not a web address",
+            ));
+        }
+        Ok(Self { url, ..self })
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn time(&self) -> &EventTime {
+        &self.time
+    }
+
+    pub fn calendar_id(&self) -> Option<&str> {
+        self.calendar_id.as_deref()
+    }
+
+    pub fn url(&self) -> Option<&str> {
+        self.url.as_deref()
+    }
+}
+
+fn is_web_address(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && !rest.is_empty()
+        && !rest.starts_with(['/', '?', '#'])
+        && !url.contains(|c: char| c.is_whitespace() || c.is_control())
+}
+
 /// A validated reminder to add. The title is trimmed and not empty, the due year is from 1 to 9999,
 /// and a time zone is an IANA name: `Area/Location`, `UTC` or `GMT`. The provider also checks that
 /// the zone exists, and checks the year in that zone.
@@ -320,6 +440,8 @@ pub enum ErrorCode {
     NotAuthorized,
     /// The list to add a reminder to is gone, or there is none.
     NoReminderList,
+    /// The calendar to add an event to is gone, or there is none.
+    NoCalendar,
     /// The item is gone or is not as the user saw it.
     Conflict,
     TimedOut,
@@ -439,6 +561,73 @@ mod tests {
         for due in rejected {
             let error = NewReminder::new("우유", Some(due.clone())).unwrap_err();
             assert_eq!(error.code, ErrorCode::InvalidInput, "{due:?}");
+        }
+    }
+
+    #[test]
+    fn new_event_needs_a_title_and_an_end_after_its_start() {
+        let timed = |start: &str, end: &str, zone: Option<&str>| EventTime::Timed {
+            start: at(start),
+            end: at(end),
+            time_zone: zone.map(Into::into),
+        };
+        let days = |first: &str, last: &str| EventTime::AllDay {
+            first_day: first.parse().unwrap(),
+            last_day: last.parse().unwrap(),
+        };
+        let start = "2026-03-10T14:00:00Z";
+        let later = "2026-03-10T15:00:00Z";
+        let accepted = [
+            timed(start, later, Some("Asia/Seoul")),
+            timed(start, later, None),
+            days("2026-03-10", "2026-03-10"),
+            days("2026-03-10", "2026-03-12"),
+        ];
+        for time in accepted {
+            assert!(NewEvent::new("회의", time.clone()).is_ok(), "{time:?}");
+        }
+        let rejected = [
+            ("  ", timed(start, later, None)),
+            ("회의", timed(start, start, None)),
+            ("회의", timed(later, start, None)),
+            ("회의", timed(start, later, Some("GMT+0900"))),
+            ("회의", days("2026-03-10", "2026-03-09")),
+            ("회의", days("0000-03-10", "2026-03-09")),
+            ("회의", days("2026-03-10", "+10000-01-01")),
+        ];
+        for (title, time) in rejected {
+            let error = NewEvent::new(title, time.clone()).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidInput, "{title:?} {time:?}");
+        }
+    }
+
+    #[test]
+    fn new_event_takes_only_web_addresses() {
+        let day = "2026-03-10".parse().unwrap();
+        let event = NewEvent::new(
+            "시험",
+            EventTime::AllDay {
+                first_day: day,
+                last_day: day,
+            },
+        )
+        .unwrap();
+        for url in ["https://example.com/a?b=1", "HTTP://example.com"] {
+            let added = event.clone().with_url(Some(url.into())).unwrap();
+            assert_eq!(added.url(), Some(url));
+        }
+        for url in [
+            "",
+            "example.com",
+            "https://",
+            "https:///path",
+            "file:///etc/hosts",
+            "javascript:alert(1)",
+            "ftp://example.com",
+            "https://example.com/a b",
+        ] {
+            let error = event.clone().with_url(Some(url.into())).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidInput, "{url:?}");
         }
     }
 

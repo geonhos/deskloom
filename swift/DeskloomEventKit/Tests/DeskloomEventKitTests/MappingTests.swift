@@ -245,3 +245,69 @@ func aRuleRepeatsEveryTimeWithoutAnEnd(repeats: Repeat, expected: EKRecurrenceFr
     #expect(rule.interval == 1)
     #expect(rule.recurrenceEnd == nil)
 }
+
+private func allDay(_ first: String, _ last: String) -> EventTime {
+    .allDay(firstDay: CalendarDay(first)!, lastDay: CalendarDay(last)!)
+}
+
+@Test(arguments: [
+    (seoul, "2026-03-03", "2026-03-03", "2026-03-02T15:00:00Z", "2026-03-03T14:59:59Z"),
+    (seoul, "2026-03-03", "2026-03-05", "2026-03-02T15:00:00Z", "2026-03-05T14:59:59Z"),
+    // A 23-hour day.
+    (newYork, "2026-03-08", "2026-03-08", "2026-03-08T05:00:00Z", "2026-03-09T03:59:59Z"),
+])
+func newAllDayEventsCoverTheirDaysAndReadBackAsTheSameDays(
+    local: TimeZone, first: String, last: String, start: String, end: String
+) throws {
+    let time = allDay(first, last)
+    let valid = try NewEvent(title: "휴가", time: time).validated(local: local)
+    #expect(valid.start == at(start))
+    #expect(valid.end == at(end))
+    #expect(valid.isAllDay)
+    #expect(valid.timeZone == nil)
+    #expect(EventTime(start: valid.start, end: valid.end, isAllDay: true, timeZone: nil, local: local) == time)
+}
+
+@Test func aNewTimedEventKeepsItsInstantsAcrossMidnight() throws {
+    let time = EventTime.timed(
+        start: at("2026-03-10T14:00:00Z"), end: at("2026-03-10T15:00:00Z"), timeZone: "Asia/Seoul")
+    let valid = try NewEvent(title: " 회의\n", time: time, url: "https://example.com/a")
+        .validated(local: newYork)
+    #expect(valid.title == "회의")
+    #expect(valid.start == at("2026-03-10T14:00:00Z"))
+    #expect(valid.end == at("2026-03-10T15:00:00Z"))
+    #expect(!valid.isAllDay)
+    #expect(valid.timeZone?.identifier == "Asia/Seoul")
+    #expect(valid.url?.absoluteString == "https://example.com/a")
+}
+
+@Test func aNewEventWithABadTitleOrderZoneOrAddressIsRejected() {
+    let (start, end) = (at("2026-03-10T14:00:00Z"), at("2026-03-10T15:00:00Z"))
+    let good = EventTime.timed(start: start, end: end, timeZone: nil)
+    let bad = [
+        NewEvent(title: " ", time: good),
+        NewEvent(title: "a", time: .timed(start: start, end: start, timeZone: nil)),
+        NewEvent(title: "a", time: .timed(start: end, end: start, timeZone: nil)),
+        NewEvent(title: "a", time: .timed(start: start, end: end, timeZone: "PST")),
+        NewEvent(title: "a", time: allDay("2026-03-10", "2026-03-09")),
+        NewEvent(title: "a", time: good, url: "file:///tmp/a"),
+        NewEvent(title: "a", time: good, url: "example.com"),
+        NewEvent(title: "a", time: good, url: "https://"),
+    ]
+    for event in bad {
+        #expect(code { _ = try event.validated(local: seoul) } == .invalidInput, "\(event)")
+    }
+}
+
+@Test(arguments: [
+    (true, false, .calDAV, true), (true, false, .local, true), (true, false, .exchange, true),
+    (false, false, .calDAV, false), (true, true, .calDAV, false), (true, false, .subscription, false),
+    (true, false, .birthday, false),
+] as [(Bool, Bool, EKCalendarType, Bool)])
+func onlyWritableCalendarsThatAreNotSubscribedOrBirthdaysTakeEvents(
+    allowsChanges: Bool, isSubscribed: Bool, type: EKCalendarType, expected: Bool
+) {
+    #expect(
+        EventCalendar.takesEvents(allowsChanges: allowsChanges, isSubscribed: isSubscribed, type: type)
+            == expected)
+}

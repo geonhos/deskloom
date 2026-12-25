@@ -46,6 +46,52 @@ public final class EventKitCalendar: @unchecked Sendable {
         }
     }
 
+    /// The calendars that take new events. There can be none.
+    public func eventCalendars() throws -> [EventCalendar] {
+        try withStore(for: .events) { eventCalendars(in: $0) }
+    }
+
+    private func eventCalendars(in store: EKEventStore) -> [EventCalendar] {
+        let calendars = store.calendars(for: .event)
+            .filter {
+                EventCalendar.takesEvents(
+                    allowsChanges: $0.allowsContentModifications, isSubscribed: $0.isSubscribed, type: $0.type)
+            }
+            .map {
+                EventCalendar(
+                    id: $0.calendarIdentifier, name: $0.title, account: $0.source?.title ?? "", isDefault: false)
+            }
+        return EventCalendar.arranged(calendars, defaultId: store.defaultCalendarForNewEvents?.calendarIdentifier)
+    }
+
+    public func addEvent(_ new: NewEvent) throws -> CalendarEvent {
+        let valid = try new.validated(local: .current)
+        return try withStore(for: .events) { store in
+            let target = EventCalendar.target(among: eventCalendars(in: store), chosen: new.calendarId)
+            guard let target, let calendar = store.calendar(withIdentifier: target.id)
+            else {
+                throw CalendarError(.noCalendar, "the calendar is gone, or no calendar takes events")
+            }
+            let event = EKEvent(eventStore: store)
+            event.title = valid.title
+            event.calendar = calendar
+            event.isAllDay = valid.isAllDay
+            event.startDate = valid.start
+            event.endDate = valid.end
+            event.timeZone = valid.timeZone
+            event.notes = new.notes
+            event.url = valid.url
+            do {
+                try store.save(event, span: .thisEvent, commit: true)
+            } catch {
+                // Otherwise the next save could commit this change too.
+                store.reset()
+                throw error
+            }
+            return CalendarEvent(event, series: nil, local: .current)
+        }
+    }
+
     public func incompleteReminders() throws -> [ReminderItem] {
         try withStore(for: .reminders) { store in
             let predicate = store.predicateForIncompleteReminders(

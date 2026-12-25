@@ -1,3 +1,4 @@
+import EventKit
 import Foundation
 
 // Conversions between EventKit's values and ours. None of these touch the event store.
@@ -86,6 +87,68 @@ extension NewReminder {
     }
 }
 
+extension NewEvent {
+    /// What to put into an EventKit event, or throws `invalidInput`. An all-day event starts at the
+    /// midnight that starts its first day and ends a second before the one that ends its last day,
+    /// which is the form EventKit returns.
+    func validated(local: TimeZone) throws -> (
+        title: String, start: Date, end: Date, isAllDay: Bool, timeZone: TimeZone?, url: URL?
+    ) {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else {
+            throw CalendarError(.invalidInput, "the title must not be empty")
+        }
+        var link: URL?
+        if let url {
+            guard let parsed = URL(string: url), ["http", "https"].contains(parsed.scheme?.lowercased()),
+                parsed.host()?.isEmpty == false
+            else {
+                throw CalendarError(.invalidInput, "not a web address: \(url)")
+            }
+            link = parsed
+        }
+        switch time {
+        case .timed(let start, let end, let identifier):
+            guard end > start else {
+                throw CalendarError(.invalidInput, "the event must end after it starts")
+            }
+            return (title, start, end, false, try identifier.map(namedTimeZone), link)
+        case .allDay(let firstDay, let lastDay):
+            let calendar = Calendar.gregorian(in: local)
+            func midnight(_ day: CalendarDay, after days: Int) -> Date {
+                // Noon exists on every day, midnight does not.
+                let noon = calendar.date(
+                    from: DateComponents(year: day.year, month: day.month, day: day.day, hour: 12))!
+                return calendar.startOfDay(for: calendar.date(byAdding: .day, value: days, to: noon)!)
+            }
+            let start = midnight(firstDay, after: 0)
+            let end = midnight(lastDay, after: 1).addingTimeInterval(-1)
+            guard end > start else {
+                throw CalendarError(.invalidInput, "the last day must not be before the first")
+            }
+            return (title, start, end, true, nil, link)
+        }
+    }
+}
+
+private func namedTimeZone(_ identifier: String) throws -> TimeZone {
+    // Foundation also accepts offsets (`GMT+9`) and abbreviations (`PST`), and its list of known
+    // names lacks valid ones such as `Asia/Kolkata`.
+    guard identifier.contains("/") || ["UTC", "GMT"].contains(identifier),
+        let known = TimeZone(identifier: identifier)
+    else {
+        throw CalendarError(.invalidInput, "not an IANA time zone name: \(identifier)")
+    }
+    return known
+}
+
+extension EventCalendar {
+    /// Whether new events can go into a calendar with these properties.
+    static func takesEvents(allowsChanges: Bool, isSubscribed: Bool, type: EKCalendarType) -> Bool {
+        allowsChanges && !isSubscribed && type != .subscription && type != .birthday
+    }
+}
+
 extension ReminderList {
     /// Orders the lists and marks the default one. EventKit can have no default list although there
     /// are lists, so then it is the first one.
@@ -150,17 +213,7 @@ extension Due {
         case .date(let day):
             return DateComponents(calendar: .gregorian, year: day.year, month: day.month, day: day.day)
         case .dateTime(let at, let identifier):
-            var timeZone: TimeZone?
-            if let identifier {
-                // Foundation also accepts offsets (`GMT+9`) and abbreviations (`PST`), and its list
-                // of known names lacks valid ones such as `Asia/Kolkata`.
-                guard identifier.contains("/") || ["UTC", "GMT"].contains(identifier),
-                    let known = TimeZone(identifier: identifier)
-                else {
-                    throw CalendarError(.invalidInput, "not an IANA time zone name: \(identifier)")
-                }
-                timeZone = known
-            }
+            let timeZone = try identifier.map(namedTimeZone)
             let calendar = Calendar.gregorian(in: timeZone ?? local)
             // Without the era, the year before 1 would silently become year 1.
             let year = calendar.dateComponents([.era, .year], from: at)
