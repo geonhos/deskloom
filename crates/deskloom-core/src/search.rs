@@ -482,6 +482,7 @@ mod tests {
             occurrence_date: Moment::Instant(at(start)),
             is_detached: false,
             is_recurring: series.is_some(),
+            url: None,
         }
     }
 

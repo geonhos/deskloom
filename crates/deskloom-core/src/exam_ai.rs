@@ -315,6 +315,12 @@ pub fn web_page(address: &str) -> Option<Url> {
     (is_web && is_public && !has_credentials && url.as_str().len() <= MAX_URL).then_some(url)
 }
 
+/// Whether two addresses are spellings of the same one. Another app can have changed the spelling.
+pub fn is_same_page(one: &str, other: &str) -> bool {
+    let key = |address| Url::parse(address).ok().map(|url| page_key(&url));
+    key(one).is_some_and(|one| key(other) == Some(one))
+}
+
 /// The same for two spellings of one address. Leaves out the scheme, a part of the page and a slash
 /// at the end of the path. `Url` has done the case of the host, its default port and its Punycode.
 fn page_key(url: &Url) -> String {

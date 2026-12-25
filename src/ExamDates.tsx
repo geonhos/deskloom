@@ -1,14 +1,17 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { addEvent, getAccess, listEventCalendars } from "./calendar.ts";
+import { getAccess, listEventCalendars } from "./calendar.ts";
 import { Connect } from "./Connect.tsx";
 import { formatDate } from "./dates.ts";
 import { ErrorNotice, errorMessage } from "./ErrorNotice.tsx";
 import {
+  addExamEvent,
   cancelExamSearch,
   eventNote,
   examMessage,
   findExamDates,
   formatWhen,
+  isSameTime,
+  mayBeAdded,
   openWebPage,
   toEvent,
   type ExamDates as Answer,
@@ -19,33 +22,49 @@ import { ignoreHeldKey, isComposing, mayMoveFocus } from "./keys.ts";
 import { useCall } from "./useCall.ts";
 import { useLoad } from "./useLoad.ts";
 
-type Item = ExamEntry & { key: number; isChosen: boolean; isAdded: boolean };
+type Item = ExamEntry & {
+  key: number;
+  isChosen: boolean;
+  /** Set once it is in the calendar, so that it cannot be added again here. */
+  inCalendar?: "added" | "alreadyThere";
+  /** An earlier search found the same date, and it went into the calendar then. */
+  wasAdded: boolean;
+};
 
-/** The dates that a search found, and what the user did with them. */
-export type FoundDates = { status: "found"; exam: string; items: Item[] };
+type Found = { status: "found"; exam: string; items: Item[] };
 
-type Result = FoundDates | Exclude<Answer, { status: "found" }>;
+/** The dates that a search found, and what is in the calendar from it and the searches before. */
+export type FoundDates = { found?: Found; added: string[] };
 
-type Outcome = { added: number; failed: { title: string; error: unknown }[] };
+type Result = Found | Exclude<Answer, { status: "found" }>;
 
-const toResult = (answer: Answer): Result =>
+type Outcome = Record<"added" | "alreadyThere", number> & {
+  failed: { title: string; error: unknown }[];
+};
+
+/** Tells a date from the others of a goal, also if another search gives it another title. */
+const dateKey = ({ kind, start, end }: ExamEntry) =>
+  [kind, start.day, start.time, end?.day, end?.time].join(" ");
+
+const toResult = (answer: Answer, added: string[]): Result =>
   answer.status !== "found"
     ? answer
     : {
         status: "found",
         exam: answer.exam,
-        items: answer.entries.map((entry, key) => ({
-          ...entry,
-          key,
-          isChosen: entry.kind === "application" || entry.kind === "exam",
-          isAdded: false,
-        })),
+        items: answer.entries.map((entry, key) => {
+          const wasAdded = added.includes(dateKey(entry));
+          const isWanted = entry.kind === "application" || entry.kind === "exam";
+          return { ...entry, key, wasAdded, isChosen: isWanted && !wasAdded };
+        }),
       };
 
 /** A search for the dates of an exam and its result, which stays until another one replaces it. */
 export function useExamSearch(start?: FoundDates) {
   const call = useCall(cancelExamSearch);
-  const [result, setResult] = useState<Result | undefined>(start);
+  const [result, setResult] = useState<Result | undefined>(start?.found);
+  /** The dates of all searches that are in the calendar. */
+  const [added, setAdded] = useState(start?.added ?? []);
   const [isAdding, setIsAdding] = useState(false);
   const [outcome, setOutcome] = useState<Outcome>();
   // A second click can arrive before the state above is rendered.
@@ -59,7 +78,7 @@ export function useExamSearch(start?: FoundDates) {
     void call.ask(
       (requestId) => findExamDates(requestId, name),
       (answer) => {
-        setResult(toResult(answer));
+        setResult(toResult(answer, added));
         setOutcome(undefined);
         setFocusRequest({ target: "result" });
       },
@@ -79,18 +98,21 @@ export function useExamSearch(start?: FoundDates) {
 
   /** Adds the chosen dates that are not in the calendar yet. One that fails does not stop the others. */
   async function add(calendarId: string | null) {
-    const chosen = found?.items.filter((item) => item.isChosen && !item.isAdded) ?? [];
+    const chosen = found?.items.filter((item) => item.isChosen && !item.inCalendar) ?? [];
     if (!found || chosen.length === 0 || inFlight.current || call.isAsking) return;
     inFlight.current = true;
     setIsAdding(true);
     setOutcome(undefined);
     call.setNote(undefined);
-    const outcome: Outcome = { added: 0, failed: [] };
+    const outcome: Outcome = { added: 0, alreadyThere: 0, failed: [] };
     for (const item of chosen) {
+      const others = found.items.filter((other) => other !== item && isSameTime(other, item));
+      const otherTitles = others.map((other) => toEvent(found.exam, other, calendarId).title);
       try {
-        await addEvent(toEvent(found.exam, item, calendarId));
-        change(item.key, { isAdded: true });
-        outcome.added++;
+        const inCalendar = await addExamEvent(toEvent(found.exam, item, calendarId), otherTitles);
+        change(item.key, { inCalendar });
+        setAdded((all) => [...all, dateKey(item)]);
+        outcome[inCalendar]++;
       } catch (error) {
         outcome.failed.push({ title: item.title, error });
       }
@@ -106,6 +128,7 @@ export function useExamSearch(start?: FoundDates) {
     cancel,
     result,
     found,
+    added,
     choose: (key: number, isChosen: boolean) => change(key, { isChosen }),
     add,
     isAdding,
@@ -125,10 +148,13 @@ type ExamDatesProps = {
   /** The calendar or the access to it can be different now. */
   onChange: () => void;
   goalEnd?: GoalEnd;
+  /** Set while the goal is being saved, because what happens here now would not go along. */
+  isSaving?: boolean;
 };
 
 /** Not a form, because it can be part of one. */
-export function ExamDates({ exam, title, version, onChange, goalEnd }: ExamDatesProps) {
+export function ExamDates(props: ExamDatesProps) {
+  const { exam, title, version, onChange, goalEnd, isSaving = false } = props;
   const { isAsking, isAdding, note, error, result, found, focusRequest } = exam;
   /** What the user made of the name. */
   const [typed, setTyped] = useState<string>();
@@ -139,7 +165,7 @@ export function ExamDates({ exam, title, version, onChange, goalEnd }: ExamDates
   const findButton = useRef<HTMLButtonElement>(null);
   const resultStart = useRef<HTMLParagraphElement & HTMLHeadingElement>(null);
   const name = typed ?? title;
-  const isBusy = isAsking || isAdding;
+  const isBusy = isAsking || isAdding || isSaving;
 
   useEffect(() => {
     if (focusRequest?.target === "find") findButton.current?.focus();
@@ -147,6 +173,7 @@ export function ExamDates({ exam, title, version, onChange, goalEnd }: ExamDates
   }, [focusRequest]);
 
   function find(name: string) {
+    if (isBusy) return;
     setOpenError(undefined);
     exam.find(name);
   }
@@ -266,7 +293,7 @@ export function ExamDates({ exam, title, version, onChange, goalEnd }: ExamDates
             ))}
           </ul>
           {openError !== undefined && <ExamError error={openError} />}
-          <AddToCalendar exam={exam} version={version} onChange={onChange} />
+          <AddToCalendar exam={exam} version={version} isBusy={isBusy} onChange={onChange} />
         </div>
       )}
     </section>
@@ -288,7 +315,7 @@ type DateRowProps = {
 };
 
 function DateRow({ item, isBusy, goalEnd, onChoose, onOpen }: DateRowProps) {
-  const { title, source, isAdded } = item;
+  const { title, source, inCalendar } = item;
   const note = eventNote(item);
   return (
     <li className="exam-date">
@@ -297,9 +324,9 @@ function DateRow({ item, isBusy, goalEnd, onChoose, onOpen }: DateRowProps) {
           type="checkbox"
           checked={item.isChosen}
           // Not `disabled`, which would drop the focus in WebKit.
-          aria-disabled={isBusy || isAdded}
+          aria-disabled={isBusy || inCalendar !== undefined}
           onChange={(event) => {
-            if (!isBusy && !isAdded) onChoose(event.target.checked);
+            if (!isBusy && !inCalendar) onChoose(event.target.checked);
           }}
         />
         <span>
@@ -308,7 +335,12 @@ function DateRow({ item, isBusy, goalEnd, onChoose, onOpen }: DateRowProps) {
         </span>
       </label>
       <div className="about-date">
-        {isAdded ? <p className="added">캘린더에 넣었습니다.</p> : note && <p>{note}</p>}
+        {inCalendar === "added" && <p className="added">캘린더에 넣었습니다.</p>}
+        {inCalendar === "alreadyThere" && <p className="added">이미 캘린더에 있습니다.</p>}
+        {!inCalendar && item.wasAdded && (
+          <p className="added">전에 캘린더에 넣은 날짜입니다. 다시 골라도 캘린더에 없을 때만 넣습니다.</p>
+        )}
+        {!inCalendar && note && <p>{note}</p>}
         <p>
           출처{" "}
           {/* Without an address in it, so that the window of the app can never go there. */}
@@ -345,32 +377,34 @@ function UseAsEnd({ day, goalEnd }: { day: string; goalEnd: GoalEnd }) {
   );
 }
 
-type AddProps = Pick<ExamDatesProps, "exam" | "version" | "onChange">;
+type AddProps = Pick<ExamDatesProps, "exam" | "version" | "onChange"> & { isBusy: boolean };
 
-function AddToCalendar({ exam, version, onChange }: AddProps) {
-  const access = useLoad(getAccess, version);
-  if (access.error !== undefined) {
-    return <ErrorNotice error={access.error} onRetry={access.reload} />;
-  }
+function AddToCalendar({ exam, version, isBusy, onChange }: AddProps) {
+  const { data, error, reload } = useLoad(getAccess, version);
+  const status = error === undefined ? data?.events : undefined;
   return (
     <div className="exam-add">
       {exam.outcome && <AddOutcome outcome={exam.outcome} />}
-      {access.data?.events === "fullAccess" && (
-        <CalendarChoice exam={exam} version={version} onChange={onChange} />
+      {error !== undefined && <ErrorNotice error={error} onRetry={reload} />}
+      {status === "fullAccess" && (
+        <CalendarChoice exam={exam} version={version} isBusy={isBusy} onChange={onChange} />
       )}
-      {access.data && access.data.events !== "fullAccess" && (
+      {status && status !== "fullAccess" && (
         <>
           <p>
             <strong>캘린더에 접근할 수 없어 아직 넣을 수 없습니다.</strong>
           </p>
-          <Connect kind="events" status={access.data.events} onAnswer={onChange} />
+          <Connect kind="events" status={status} onAnswer={onChange} />
         </>
       )}
     </div>
   );
 }
 
-function AddOutcome({ outcome: { added, failed } }: { outcome: Outcome }) {
+function AddOutcome({ outcome }: { outcome: Outcome }) {
+  const { added, alreadyThere } = outcome;
+  const unsure = outcome.failed.filter(({ error }) => mayBeAdded(error));
+  const failed = outcome.failed.filter(({ error }) => !mayBeAdded(error));
   /** The titles that failed for each reason. */
   const reasons = new Map<string, string[]>();
   for (const { title, error } of failed) {
@@ -379,9 +413,10 @@ function AddOutcome({ outcome: { added, failed } }: { outcome: Outcome }) {
   }
   return (
     <>
-      {added > 0 && (
+      {added + alreadyThere > 0 && (
         <p className="notice" role="status">
-          일정 {added}개를 캘린더에 넣었습니다.
+          {added > 0 && `일정 ${added}개를 캘린더에 넣었습니다. `}
+          {alreadyThere > 0 && `일정 ${alreadyThere}개는 이미 캘린더에 있어 넣지 않았습니다.`}
         </p>
       )}
       {failed.length > 0 && (
@@ -396,18 +431,26 @@ function AddOutcome({ outcome: { added, failed } }: { outcome: Outcome }) {
           </ul>
         </div>
       )}
+      {unsure.length > 0 && (
+        <div className="error" role="alert">
+          <p>
+            {unsure.map(({ title }) => `‘${title}’`).join(", ")}: 문제가 생겨 결과를 알 수 없으며, 이미 캘린더에
+            들어갔을 수 있습니다. 다시 누르면 캘린더를 먼저 확인하고 없을 때만 넣습니다.
+          </p>
+        </div>
+      )}
     </>
   );
 }
 
-function CalendarChoice({ exam, version, onChange }: AddProps) {
+function CalendarChoice({ exam, version, isBusy, onChange }: AddProps) {
   const { data: calendars, error, reload } = useLoad(listEventCalendars, version);
   /** Stays as it is when the calendars change, so that an event never goes to one the user did not see. */
   const [calendarId, setCalendarId] = useState<string>();
   const defaultCalendar = calendars?.find(({ isDefault }) => isDefault);
   if (calendarId === undefined && defaultCalendar) setCalendarId(defaultCalendar.id);
-  const hasChosen = exam.found?.items.some(({ isChosen, isAdded }) => isChosen && !isAdded);
-  const canAdd = hasChosen && calendars && !exam.isAsking && !exam.isAdding;
+  const hasChosen = exam.found?.items.some(({ isChosen, inCalendar }) => isChosen && !inCalendar);
+  const canAdd = hasChosen && calendars && !isBusy;
   return (
     <>
       <div className="exam-calendar">

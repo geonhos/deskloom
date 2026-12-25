@@ -279,6 +279,7 @@ extension CalendarEvent {
         isDetached = event.isDetached
         // A detached occurrence has no rules of its own but still belongs to a series.
         isRecurring = event.hasRecurrenceRules || event.isDetached
+        url = event.url?.absoluteString
     }
 }
 

@@ -54,7 +54,8 @@ export function NewGoal(props: NewGoalProps) {
     setIsSaving(true);
     setSaveError(undefined);
     try {
-      onCreated(await createGoal(detailsOf(fields), tasks), exam.found);
+      const goal = await createGoal(detailsOf(fields), tasks);
+      onCreated(goal, { found: exam.found, added: exam.added });
     } catch (cause) {
       setSaveError(cause);
       inFlight.current = false;
@@ -84,6 +85,7 @@ export function NewGoal(props: NewGoalProps) {
           title={fields.title}
           version={version}
           onChange={onChange}
+          isSaving={isSaving}
           goalEnd={{
             day: fields.end,
             isBusy: isAsking || isSaving,

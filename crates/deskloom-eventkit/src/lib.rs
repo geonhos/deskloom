@@ -142,7 +142,7 @@ mod tests {
             r#"{"ok":[
                 {"externalId":"a","title":"회의","calendarName":"업무","isDetached":true,"isRecurring":true,
                  "time":{"kind":"timed","start":"2026-03-10T05:00:00Z","end":"2026-03-10T06:00:00Z","timeZone":"Asia/Seoul"},
-                 "occurrenceDate":"2026-03-09T01:00:00Z"},
+                 "occurrenceDate":"2026-03-09T01:00:00Z","url":"https://exam.example/a"},
                 {"externalId":null,"title":"휴가","calendarName":"개인","isDetached":false,"isRecurring":false,
                  "time":{"kind":"allDay","firstDay":"2026-03-10","lastDay":"2026-03-12"},
                  "occurrenceDate":"2026-03-10"},
@@ -170,9 +170,11 @@ mod tests {
                 occurrence_date: Moment::Instant("2026-03-09T01:00:00Z".parse().unwrap()),
                 is_detached: true,
                 is_recurring: true,
+                url: Some("https://exam.example/a".into()),
             }
         );
         assert_eq!(events[1].external_id, None);
+        assert_eq!(events[1].url, None);
         assert_eq!(
             events[1].time,
             EventTime::AllDay {

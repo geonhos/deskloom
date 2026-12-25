@@ -1,21 +1,22 @@
 //! The commands that find the dates of an exam on the web. They need a managed [`ExamSearch`],
-//! [`Browser`] and [`Clock`]. They save nothing: the user puts the dates into a calendar with
-//! `add_event`.
+//! [`Browser`] and [`Clock`]. Only [`add_exam_event`] saves something, when the user asks for it.
 
 use std::io;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use chrono::NaiveTime;
+use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
 use deskloom_core::ai::{AiError, Permission};
-use deskloom_core::calendar::EventTime;
+use deskloom_core::calendar::{
+    CalendarError, CalendarProvider, ErrorCode, Event, EventRange, EventTime, NewEvent,
+};
 use deskloom_core::exam_ai::{
-    web_page, ExamDates, ExamEntry, ExamEntryKind, ExamRequest, ExamSource, ExamTime,
+    is_same_page, web_page, ExamDates, ExamEntry, ExamEntryKind, ExamRequest, ExamSource, ExamTime,
 };
 use serde::Serialize;
 use tauri::State;
 
-use crate::commands::Arg;
+use crate::commands::{self, Arg, Provider};
 use crate::goal_commands::{blocking, not_available, Calls, GoalFailure, GoalFailureCode};
 use crate::todo_commands::Clock;
 
@@ -87,6 +88,99 @@ pub async fn open_web_page(
     .await
 }
 
+/// Puts a date of an exam into the calendar, unless it is there already. The calendar itself is asked,
+/// because only it knows what an earlier call saved without an answer, and what the user moved or
+/// deleted since. Takes what `add_event` takes, and the event titles of the other dates at this time
+/// in the same search result.
+#[tauri::command]
+pub async fn add_exam_event(
+    provider: State<'_, Provider>,
+    title: Arg<String>,
+    time: Arg<EventTime>,
+    calendar_id: Arg<Option<String>>,
+    notes: Arg<Option<String>>,
+    url: Arg<Option<String>>,
+    other_titles: Arg<Vec<String>>,
+) -> Result<Added, CalendarError> {
+    let event = NewEvent::new(&read(title)?, read(time)?)?
+        .in_calendar(read(calendar_id)?)
+        .with_notes(read(notes)?)
+        .with_url(read(url)?)?;
+    let other_titles = read(other_titles)?;
+    let add = move |provider: &dyn CalendarProvider| add_once(provider, &event, &other_titles);
+    commands::blocking(&provider, add).await
+}
+
+/// Without the error of the argument, which can quote it.
+fn read<T>(argument: Arg<T>) -> Result<T, CalendarError> {
+    argument.0.map_err(|_| {
+        let message = "an argument is missing or not of its type";
+        CalendarError::new(ErrorCode::InvalidInput, message)
+    })
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Added {
+    Added,
+    AlreadyThere,
+}
+
+fn add_once(
+    provider: &dyn CalendarProvider,
+    event: &NewEvent,
+    other_titles: &[String],
+) -> Result<Added, CalendarError> {
+    /// From the check to the save, so that of two calls at once one sees the event of the other.
+    static ADDING: Mutex<()> = Mutex::new(());
+    let _guard = ADDING.lock().unwrap_or_else(PoisonError::into_inner);
+    let events = provider.events(&around_start(event.time())?)?;
+    if events
+        .iter()
+        .any(|other| is_same_date(event, other, other_titles))
+    {
+        return Ok(Added::AlreadyThere);
+    }
+    provider.add_event(event)?;
+    Ok(Added::Added)
+}
+
+/// A range that any event with this time overlaps. Its start is enough, and a long event could be
+/// longer than a range. An all-day event starts up to 14 hours before or 12 hours after midnight in
+/// UTC, depending on the time zone of the device.
+fn around_start(time: &EventTime) -> Result<EventRange, CalendarError> {
+    let start: DateTime<Utc> = match time {
+        EventTime::Timed { start, .. } => *start,
+        EventTime::AllDay { first_day, .. } => first_day.and_time(NaiveTime::MIN).and_utc(),
+    };
+    EventRange::new(start - TimeDelta::days(1), start + TimeDelta::days(2))
+}
+
+/// Whether both are at the same time and have the same title or the same source. One page can have
+/// several dates at one time, so the source does not count if the event is another one of them.
+fn is_same_date(new: &NewEvent, event: &Event, other_titles: &[String]) -> bool {
+    let is_same_time = match (new.time(), &event.time) {
+        // The zone only says how the time is shown.
+        (
+            EventTime::Timed { start, end, .. },
+            EventTime::Timed {
+                start: other_start,
+                end: other_end,
+                ..
+            },
+        ) => (start, end) == (other_start, other_end),
+        (days @ EventTime::AllDay { .. }, other) => days == other,
+        _ => false,
+    };
+    let is_same_source = new
+        .url()
+        .zip(event.url.as_deref())
+        .is_some_and(|(one, other)| is_same_page(one, other));
+    let title = event.title.trim();
+    let is_other = other_titles.iter().any(|other| other.trim() == title);
+    is_same_time && (new.title() == title || is_same_source && !is_other)
+}
+
 /// Clones share the calls.
 #[derive(Clone)]
 pub struct ExamSearch {
@@ -153,7 +247,7 @@ pub struct EntryView {
     end: Option<TimeView>,
     time_zone: Option<String>,
     source: SourceView,
-    /// What `add_event` takes.
+    /// What `add_exam_event` takes.
     event_time: EventTime,
 }
 
@@ -227,7 +321,9 @@ impl From<ExamTime> for TimeView {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::{mpsc, OnceLock};
+    use std::thread;
+    use std::time::Duration;
 
     use deskloom_core::calendar::{Access, AccessStatus};
     use deskloom_core::fake::FakeCalendar;
@@ -247,6 +343,7 @@ mod tests {
 
     struct App {
         window: WebviewWindow<MockRuntime>,
+        calendar: Arc<FakeCalendar>,
         /// The input of each search.
         asked: Log<Value>,
         /// The addresses that the browser got.
@@ -286,7 +383,7 @@ mod tests {
                 log.lock().unwrap().push(url.to_owned());
                 Ok(())
             }));
-            let app = crate::commands::register(mock_builder(), calendar)
+            let app = crate::commands::register(mock_builder(), calendar.clone())
                 .manage(ExamSearch::with(ask))
                 .manage(browser)
                 // Still 10 March in UTC.
@@ -298,6 +395,7 @@ mod tests {
                 .unwrap();
             Self {
                 window,
+                calendar,
                 asked,
                 opened,
             }
@@ -305,6 +403,25 @@ mod tests {
 
         fn call(&self, command: &str, args: Value) -> Result<Value, Value> {
             invoke(&self.window, command, args)
+        }
+
+        fn add(&self, title: &str, time: &Value, url: &str) -> Result<Value, Value> {
+            self.call("add_exam_event", event(title, time, url))
+        }
+
+        /// The title and the time of what is in the calendar.
+        fn events(&self) -> Vec<(String, Value)> {
+            let year = json!({ "start": "2026-01-01T00:00:00Z", "end": "2027-01-01T00:00:00Z" });
+            let events = self.call("list_events", year).unwrap();
+            let events = events.as_array().unwrap().iter();
+            events
+                .map(|event| {
+                    (
+                        event["title"].as_str().unwrap().into(),
+                        event["time"].clone(),
+                    )
+                })
+                .collect()
         }
 
         fn find(&self, request_id: &str) -> Result<Value, Value> {
@@ -324,6 +441,21 @@ mod tests {
             invoke_key: tauri::test::INVOKE_KEY.to_string(),
         };
         get_ipc_response(window, request).map(|body| body.deserialize().unwrap())
+    }
+
+    fn event(title: &str, time: &Value, url: &str) -> Value {
+        json!({ "title": title, "time": time, "calendarId": null, "notes": null, "url": url, "otherTitles": [] })
+    }
+
+    const PAGE: &str = "https://www.exam.example/a";
+    const OTHER_PAGE: &str = "https://www.exam.example/b";
+
+    fn days(first: &str, last: &str) -> Value {
+        json!({ "kind": "allDay", "firstDay": first, "lastDay": last })
+    }
+
+    fn timed(start: &str, end: &str) -> Value {
+        json!({ "kind": "timed", "start": start, "end": end, "timeZone": "Asia/Seoul" })
     }
 
     fn cancel(window: &WebviewWindow<MockRuntime>, request_id: &str) {
@@ -420,13 +552,11 @@ mod tests {
         let year = json!({ "start": "2026-01-01T00:00:00Z", "end": "2027-01-01T00:00:00Z" });
         assert_eq!(app.call("list_events", year.clone()), Ok(json!([])));
 
-        // `add_event` takes the time as it is.
+        // `add_exam_event` takes the time as it is.
         for entry in answer["entries"].as_array().unwrap() {
-            let args = json!({
-                "title": entry["title"], "time": entry["eventTime"], "calendarId": null,
-                "notes": null, "url": entry["source"]["url"],
-            });
-            app.call("add_event", args).unwrap();
+            let title = entry["title"].as_str().unwrap();
+            let added = app.add(title, &entry["eventTime"], PAGE);
+            assert_eq!(added, Ok(json!("added")));
         }
         let events = app.call("list_events", year).unwrap();
         assert_eq!(events[0]["time"], answer["entries"][0]["eventTime"]);
@@ -496,6 +626,16 @@ mod tests {
             ),
             ("cancel_exam_search", json!({}), "invalidInput"),
             (
+                "add_exam_event",
+                event("a", &json!("비밀"), PAGE),
+                "invalidInput",
+            ),
+            (
+                "add_exam_event",
+                event("a", &days("2026-04-18", "2026-04-18"), "비밀"),
+                "invalidInput",
+            ),
+            (
                 "open_web_page",
                 json!({ "url": "file:///비밀" }),
                 "invalidInput",
@@ -544,5 +684,167 @@ mod tests {
                 "http://exam.example/%EC%8B%9C%ED%97%98",
             ]
         );
+    }
+
+    #[test]
+    fn a_date_is_already_there_if_its_time_and_its_source_or_title_are_in_the_calendar() {
+        let morning = timed("2026-04-18T00:00:00Z", "2026-04-18T01:00:00Z");
+        let period = days("2026-03-23", "2026-03-26");
+        // The same instants, shown in another zone.
+        let mut elsewhere = morning.clone();
+        elsewhere["timeZone"] = json!("Asia/Tokyo");
+        // Another app can spell the address in another way.
+        let spelled = "https://WWW.exam.example/%61/";
+        for (time, title, url, expected) in [
+            (&morning, "필기", OTHER_PAGE, "alreadyThere"),
+            (&morning, "다른 제목", PAGE, "alreadyThere"),
+            (&elsewhere, "다른 제목", spelled, "alreadyThere"),
+            (&period, "다른 제목", PAGE, "alreadyThere"),
+            (&period, " 필기 ", OTHER_PAGE, "alreadyThere"),
+            (&morning, "다른 제목", OTHER_PAGE, "added"),
+            // Another time on the same day, another length, and another kind.
+            (
+                &timed("2026-04-18T04:00:00Z", "2026-04-18T05:00:00Z"),
+                "필기",
+                PAGE,
+                "added",
+            ),
+            (
+                &timed("2026-04-18T00:00:00Z", "2026-04-18T02:00:00Z"),
+                "필기",
+                PAGE,
+                "added",
+            ),
+            (&days("2026-04-18", "2026-04-18"), "필기", PAGE, "added"),
+            (&days("2026-03-23", "2026-03-27"), "필기", PAGE, "added"),
+            (&days("2026-03-24", "2026-03-26"), "필기", PAGE, "added"),
+        ] {
+            let app = App::new(|_, _| found());
+            for time in [&morning, &period] {
+                assert_eq!(app.add("필기", time, PAGE), Ok(json!("added")));
+            }
+            assert_eq!(
+                app.add(title, time, url),
+                Ok(json!(expected)),
+                "{title} {time}"
+            );
+            let count = if expected == "added" { 3 } else { 2 };
+            assert_eq!(app.events().len(), count, "{title} {time}");
+        }
+    }
+
+    #[test]
+    fn two_dates_at_one_time_from_one_page_are_both_added() {
+        let time = days("2026-05-08", "2026-05-08");
+        let (result, application) = ("합격자 발표", "원서접수 (5월 8일 18:00까지)");
+        for (first, second) in [(result, application), (application, result)] {
+            let app = App::new(|_, _| found());
+            let add = |title: &str, other: &str| {
+                let mut args = event(title, &time, PAGE);
+                args["otherTitles"] = json!([other]);
+                app.call("add_exam_event", args)
+            };
+            // The answer of the second one is lost, so the user tries again.
+            assert_eq!(add(first, second), Ok(json!("added")));
+            app.calendar
+                .after_next_add(|| Err(CalendarError::new(ErrorCode::Internal, "lost")));
+            assert_eq!(add(second, first).unwrap_err()["code"], "internal");
+            assert_eq!(app.events().len(), 2, "{first}");
+            for (title, other) in [(first, second), (second, first)] {
+                assert_eq!(add(title, other), Ok(json!("alreadyThere")), "{title}");
+            }
+            // A new search gives one of them another title.
+            assert_eq!(add("발표와 접수", "면접"), Ok(json!("alreadyThere")));
+            assert_eq!(app.events().len(), 2, "{first}");
+        }
+    }
+
+    #[test]
+    fn the_calendar_is_read_wherever_the_event_can_start() {
+        let range = |time: Value| {
+            let range = around_start(&serde_json::from_value(time).unwrap()).unwrap();
+            json!(range)
+        };
+        // From before midnight in UTC+14 to after it in UTC-12, also for an endless period.
+        assert_eq!(
+            range(days("2026-03-23", "2036-03-26")),
+            json!({ "start": "2026-03-22T00:00:00Z", "end": "2026-03-25T00:00:00Z" })
+        );
+        assert_eq!(
+            range(timed("2026-03-23T15:00:00Z", "2026-03-23T16:00:00Z")),
+            json!({ "start": "2026-03-22T15:00:00Z", "end": "2026-03-25T15:00:00Z" })
+        );
+    }
+
+    #[test]
+    fn a_date_that_the_user_moved_or_deleted_can_be_added_again() {
+        let app = App::new(|_, _| found());
+        let time = days("2026-04-18", "2026-04-18");
+        app.add("필기", &time, PAGE).unwrap();
+        let year = EventRange::new(
+            "2026-01-01T00:00:00Z".parse().unwrap(),
+            "2027-01-01T00:00:00Z".parse().unwrap(),
+        );
+        let mut moved = app.calendar.events(&year.unwrap()).unwrap();
+        moved[0].time = serde_json::from_value(days("2026-04-19", "2026-04-19")).unwrap();
+        app.calendar.set_events(moved);
+        assert_eq!(app.add("필기", &time, PAGE), Ok(json!("added")));
+        assert_eq!(app.events().len(), 2);
+
+        app.calendar.set_events(vec![]);
+        assert_eq!(app.add("필기", &time, PAGE), Ok(json!("added")));
+        assert_eq!(app.events(), [("필기".into(), time)]);
+    }
+
+    #[test]
+    fn nothing_is_added_if_the_calendar_cannot_be_read() {
+        let app = App::new(|_, _| found());
+        app.calendar
+            .during_next_read(|| Err(CalendarError::new(ErrorCode::EventKit, "no")));
+        let time = days("2026-04-18", "2026-04-18");
+        assert_eq!(
+            app.add("필기", &time, PAGE).unwrap_err()["code"],
+            "eventKit"
+        );
+        assert_eq!(app.events(), []);
+    }
+
+    #[test]
+    fn a_retry_finds_the_event_of_a_save_whose_answer_was_lost() {
+        let app = App::new(|_, _| found());
+        app.calendar
+            .after_next_add(|| Err(CalendarError::new(ErrorCode::Internal, "lost")));
+        let time = days("2026-04-18", "2026-04-18");
+        assert_eq!(
+            app.add("필기", &time, PAGE).unwrap_err()["code"],
+            "internal"
+        );
+        assert_eq!(app.add("필기", &time, PAGE), Ok(json!("alreadyThere")));
+        assert_eq!(app.events().len(), 1);
+    }
+
+    #[test]
+    fn of_two_adds_at_once_one_sees_the_event_of_the_other() {
+        let app = App::new(|_, _| found());
+        let time = days("2026-04-18", "2026-04-18");
+        let (window, args) = (app.window.clone(), event("필기", &time, PAGE));
+        let (done, second) = mpsc::channel();
+        // The second call comes when the first one has read the calendar and not saved yet. It has to
+        // wait for the first one, so this goes on after the limit. If it did not have to, it would be
+        // done long before that.
+        app.calendar.during_next_read(move || {
+            let (answered, answer) = mpsc::channel();
+            thread::spawn(move || {
+                let answer = invoke(&window, "add_exam_event", args);
+                let _ = answered.send(());
+                done.send(answer).unwrap();
+            });
+            let _ = answer.recv_timeout(Duration::from_millis(300));
+            Ok(())
+        });
+
+        assert_eq!(app.add("필기", &time, PAGE), Ok(json!("added")));
+        assert_eq!(second.recv().unwrap(), Ok(json!("alreadyThere")));
+        assert_eq!(app.events().len(), 1);
     }
 }
