@@ -104,6 +104,9 @@ pub struct Event {
     pub occurrence_date: Moment,
     pub is_detached: bool,
     pub is_recurring: bool,
+    /// Only for telling whether an event is there already. The UI does not get it.
+    #[serde(skip_serializing)]
+    pub url: Option<String>,
 }
 
 impl Event {
@@ -645,6 +648,7 @@ mod tests {
             occurrence_date: Moment::Instant(at(original)),
             is_detached: start != original,
             is_recurring: true,
+            url: None,
         };
         let first = occurrence("2026-03-02T01:00:00Z", "2026-03-02T01:00:00Z");
         let second = occurrence("2026-03-09T01:00:00Z", "2026-03-09T01:00:00Z");

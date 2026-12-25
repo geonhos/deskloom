@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { errorCode } from "./calendar.ts";
 import { formatDueDay, localDay, mondayOf } from "./dates.ts";
+import type { FoundDates } from "./ExamDates.tsx";
 import { GoalDetail } from "./GoalDetail.tsx";
 import { GoalError } from "./GoalError.tsx";
 import { deleteGoal, listGoals, restoreGoal, type Goal } from "./goals.ts";
@@ -10,9 +11,12 @@ import { Trash } from "./Trash.tsx";
 import { useLoad } from "./useLoad.ts";
 import "./todos.css";
 import "./goals.css";
+import "./exams.css";
 
 /** What is on screen. A goal is given by its id. */
 type Screen = "list" | "new" | "trash" | { id: string };
+
+type Opened = { goal: Goal; isNew: boolean; dates?: FoundDates };
 
 /** The goal that was deleted last. `revision` is the one it has in the trash. */
 type Deleted = { goal: Goal; revision: string; isBusy?: boolean; error?: unknown };
@@ -23,7 +27,7 @@ type GoalsProps = {
   asked: { id: string } | undefined;
   /** A goal was saved. It makes `version` go up. */
   onSaved: () => void;
-  /** The trash can be different now. */
+  /** The trash, the calendar or the access to it can be different now. */
   onChange: () => void;
   /** The revision of the item that was last taken out of the trash, in any view. */
   taken: string | undefined;
@@ -35,7 +39,7 @@ export function Goals(props: GoalsProps) {
   const { data, error, reload, update } = useLoad(listGoals, version);
   const [screen, setScreen] = useState<Screen>("list");
   /** The goals that were opened, as they were then. Each stays mounted with its unsaved work. */
-  const [opened, setOpened] = useState<{ goal: Goal; isNew: boolean }[]>([]);
+  const [opened, setOpened] = useState<Opened[]>([]);
   /** The number of the new goal that the form is for, once it was opened. */
   const [draft, setDraft] = useState<number>();
   const [lastDeleted, setDeleted] = useState<Deleted>();
@@ -57,13 +61,13 @@ export function Goals(props: GoalsProps) {
     node.focus();
   };
 
-  const mount = (goal: Goal, isNew: boolean) =>
+  const mount = (opened: Opened) =>
     setOpened((all) =>
-      all.some((other) => other.goal.id === goal.id) ? all : [...all, { goal, isNew }],
+      all.some((other) => other.goal.id === opened.goal.id) ? all : [...all, opened],
     );
 
   function open(goal: Goal) {
-    mount(goal, false);
+    mount({ goal, isNew: false });
     setScreen({ id: goal.id });
   }
 
@@ -95,10 +99,10 @@ export function Goals(props: GoalsProps) {
     onSaved();
   }
 
-  function created(goal: Goal) {
+  function created(goal: Goal, dates?: FoundDates) {
     show(goal);
     setDraft(undefined);
-    mount(goal, true);
+    mount({ goal, isNew: true, dates });
     // The user can have left the form during the save.
     setScreen((now) => (now === "new" ? { id: goal.id } : now));
   }
@@ -241,26 +245,31 @@ export function Goals(props: GoalsProps) {
         <div hidden={screen !== "new"}>
           <NewGoal
             key={draft}
+            version={version}
             isShown={screen === "new"}
             onCreated={created}
+            onChange={onChange}
             onClose={() => close("new")}
           />
         </div>
       )}
-      {opened.map(({ goal, isNew }) => {
+      {opened.map(({ goal, isNew, dates }) => {
         const listed = goals.find((other) => other.id === goal.id);
         return (
           <div key={goal.id} hidden={openId !== goal.id}>
             <GoalDetail
+              version={version}
               opened={goal}
               listed={listed}
               isGone={data !== undefined && !listed}
               isNew={isNew}
+              dates={dates}
               isShown={openId === goal.id}
               asked={asked}
               onSaved={show}
               onDelete={remove}
               onReload={reload}
+              onChange={onChange}
               onClose={() => close(goal.id)}
             />
           </div>

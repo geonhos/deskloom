@@ -1,4 +1,5 @@
 mod commands;
+mod exam_commands;
 mod goal_commands;
 mod reminder_commands;
 mod search_commands;
@@ -21,6 +22,8 @@ fn main() {
         .manage(move_to_trash)
         .manage::<todo_commands::Clock>(|| Local::now().fixed_offset())
         .manage(goal_commands::Planner::new())
+        .manage(exam_commands::ExamSearch::new())
+        .manage(exam_commands::Browser::new())
         .setup(|app| {
             // The folder that holds the user's files.
             let root = app.path().app_data_dir()?;

@@ -9,12 +9,17 @@ use crate::calendar::{
     EventCalendar, EventRange, EventTime, Moment, NewEvent, NewReminder, Reminder, ReminderList,
 };
 
+/// What another app or a failure does at a certain moment.
+type Hook = Box<dyn FnOnce() -> Result<(), CalendarError> + Send>;
+
 /// Grants access when asked for the first time. Reads all-day dates as UTC days.
 pub struct FakeCalendar {
     events: Mutex<Vec<Event>>,
     access: Mutex<Access>,
     /// Each with whether it is completed.
     reminders: Mutex<Vec<(Reminder, bool)>>,
+    during_read: Mutex<Option<Hook>>,
+    after_add: Mutex<Option<Hook>>,
 }
 
 impl FakeCalendar {
@@ -23,7 +28,31 @@ impl FakeCalendar {
             events: Mutex::new(events),
             access: Mutex::new(access),
             reminders: Mutex::default(),
+            during_read: Mutex::default(),
+            after_add: Mutex::default(),
         }
+    }
+
+    /// Replaces all events, as another app could.
+    pub fn set_events(&self, events: Vec<Event>) {
+        *self.events.lock().unwrap() = events;
+    }
+
+    /// Runs `hook` once, between the next read of the events and its answer. An error of it is the
+    /// answer.
+    pub fn during_next_read(
+        &self,
+        hook: impl FnOnce() -> Result<(), CalendarError> + Send + 'static,
+    ) {
+        *self.during_read.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    /// Runs `hook` once, after the next event is saved. An error of it is the answer.
+    pub fn after_next_add(
+        &self,
+        hook: impl FnOnce() -> Result<(), CalendarError> + Send + 'static,
+    ) {
+        *self.after_add.lock().unwrap() = Some(Box::new(hook));
     }
 
     /// Replaces all reminders, as another app could.
@@ -76,6 +105,7 @@ impl CalendarProvider for FakeCalendar {
             .cloned()
             .collect();
         events.sort_by_key(|event| span(&event.time).0);
+        run(&self.during_read)?;
         Ok(events)
     }
 
@@ -94,7 +124,7 @@ impl CalendarProvider for FakeCalendar {
         ])
     }
 
-    /// Keeps no notes and no address, which events do not show.
+    /// Keeps no notes, which events do not have here.
     fn add_event(&self, new: &NewEvent) -> Result<Event, CalendarError> {
         self.require(AccessKind::Events)?;
         let chosen = self.event_calendars()?.into_iter().find(|calendar| {
@@ -116,8 +146,11 @@ impl CalendarProvider for FakeCalendar {
             },
             is_detached: false,
             is_recurring: false,
+            url: new.url().map(str::to_owned),
         };
         events.push(event.clone());
+        drop(events);
+        run(&self.after_add)?;
         Ok(event)
     }
 
@@ -194,6 +227,12 @@ impl CalendarProvider for FakeCalendar {
         reminders.remove(index);
         Ok(())
     }
+}
+
+/// Without the lock during the hook, so that it can use the calendar.
+fn run(hook: &Mutex<Option<Hook>>) -> Result<(), CalendarError> {
+    let hook = hook.lock().unwrap().take();
+    hook.map_or(Ok(()), |hook| hook())
 }
 
 fn span(time: &EventTime) -> (DateTime<Utc>, DateTime<Utc>) {

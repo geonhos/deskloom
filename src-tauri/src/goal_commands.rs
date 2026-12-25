@@ -127,7 +127,7 @@ pub async fn cancel_proposal(
     planner: State<'_, Planner>,
     request_id: Arg<String>,
 ) -> Result<(), GoalFailure> {
-    planner.cancel(request_id.0?);
+    planner.calls.cancel(request_id.0?);
     Ok(())
 }
 
@@ -313,12 +313,16 @@ pub async fn uncomplete_goal_task(
 pub struct Planner {
     /// `None` where no AI can run.
     ask: Option<AskAi>,
-    calls: Arc<Mutex<Calls>>,
+    calls: Calls,
 }
+
+/// The calls to an AI that the user can cancel. Clones are the same ones.
+#[derive(Clone, Default)]
+pub(crate) struct Calls(Arc<Mutex<CallIds>>);
 
 /// By the id of the request.
 #[derive(Default)]
-struct Calls {
+struct CallIds {
     running: HashMap<String, Cancellable>,
     /// Those cancelled while they did not run, because a cancel can overtake its call. An id stays
     /// for as long as the app runs, which costs a few bytes.
@@ -333,24 +337,40 @@ impl Planner {
     fn with(ask: Option<AskAi>) -> Self {
         Self {
             ask,
-            calls: Arc::default(),
+            calls: Calls::default(),
         }
     }
 
     fn propose(&self, request_id: String, request: &PlanRequest) -> Result<Proposal, GoalFailure> {
-        let ask = self.ask.as_ref().ok_or_else(|| {
-            let message = "this device cannot run the AI CLI";
-            GoalFailure::new(GoalFailureCode::NotAvailable, message)
-        })?;
-        let call = self.start(request_id)?;
-        let tasks = ask(request, &call.permission)?;
-        // The user can cancel after the AI has answered.
-        call.permission.check()?;
+        let ask = self.ask.as_ref().ok_or_else(not_available)?;
+        let tasks = self
+            .calls
+            .run(request_id, |permission| ask(request, permission))?;
         Ok(Proposal {
             weeks: request.weeks().iter().map(WeekView::new).collect(),
             tasks: tasks.iter().map(ProposedTask::new).collect(),
             done: Vec::new(),
         })
+    }
+}
+
+pub(crate) fn not_available() -> GoalFailure {
+    let message = "this device cannot run the AI CLI";
+    GoalFailure::new(GoalFailureCode::NotAvailable, message)
+}
+
+impl Calls {
+    /// Waits for the answer, which does not count if the call was cancelled.
+    pub(crate) fn run<T>(
+        &self,
+        id: String,
+        ask: impl FnOnce(&dyn Permission) -> Result<T, AiError>,
+    ) -> Result<T, GoalFailure> {
+        let call = self.start(id)?;
+        let answer = ask(&call.permission)?;
+        // The user can cancel after the AI has answered.
+        call.permission.check()?;
+        Ok(answer)
     }
 
     fn start(&self, id: String) -> Result<Call<'_>, GoalFailure> {
@@ -365,13 +385,14 @@ impl Planner {
         let permission = Cancellable::default();
         calls.running.insert(id.clone(), permission.clone());
         Ok(Call {
-            planner: self,
+            calls: self,
             id,
             permission,
         })
     }
 
-    fn cancel(&self, id: String) {
+    /// Also if the call has not started yet.
+    pub(crate) fn cancel(&self, id: String) {
         let mut calls = self.lock();
         match calls.running.get(&id) {
             Some(permission) => permission.cancel(),
@@ -381,21 +402,21 @@ impl Planner {
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Calls> {
-        self.calls.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, CallIds> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 /// Counts as running until it is dropped, also by a panic.
 struct Call<'a> {
-    planner: &'a Planner,
+    calls: &'a Calls,
     id: String,
     permission: Cancellable,
 }
 
 impl Drop for Call<'_> {
     fn drop(&mut self) {
-        self.planner.lock().running.remove(&self.id);
+        self.calls.lock().running.remove(&self.id);
     }
 }
 
@@ -607,7 +628,7 @@ impl ProposedTask {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum GoalFailureCode {
+pub(crate) enum GoalFailureCode {
     InvalidInput,
     EmptyTitle,
     InvalidHours,
@@ -630,6 +651,7 @@ enum GoalFailureCode {
     Timeout,
     CliFailed,
     UnusableAnswer,
+    BrowserFailed,
     NotUtf8,
     OutsideRoot,
     Io,
@@ -644,7 +666,7 @@ pub struct GoalFailure {
 }
 
 impl GoalFailure {
-    fn new(code: GoalFailureCode, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: GoalFailureCode, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -720,19 +742,23 @@ impl From<BadArgument> for GoalFailure {
     }
 }
 
-/// The CLI and file access block.
 async fn with_store<T: Send + 'static>(
     store: &GoalStore,
     call: impl FnOnce(&GoalStore) -> Result<T, GoalFailure> + Send + 'static,
 ) -> Result<T, GoalFailure> {
     let store = store.clone();
-    spawn_blocking(move || call(&store))
-        .await
-        .unwrap_or_else(|_| {
-            // The error itself could quote what a panic said.
-            let message = "the command stopped unexpectedly";
-            Err(GoalFailure::new(GoalFailureCode::Internal, message))
-        })
+    blocking(move || call(&store)).await
+}
+
+/// The CLI and file access block.
+pub(crate) async fn blocking<T: Send + 'static>(
+    call: impl FnOnce() -> Result<T, GoalFailure> + Send + 'static,
+) -> Result<T, GoalFailure> {
+    spawn_blocking(call).await.unwrap_or_else(|_| {
+        // The error itself could quote what a panic said.
+        let message = "the command stopped unexpectedly";
+        Err(GoalFailure::new(GoalFailureCode::Internal, message))
+    })
 }
 
 #[cfg(test)]

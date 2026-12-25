@@ -33,6 +33,8 @@ public struct CalendarEvent: Encodable, Sendable {
     public let occurrenceDate: Moment
     public let isDetached: Bool
     public let isRecurring: Bool
+    /// The web page that the event links to, or any other address.
+    public let url: String?
 }
 
 public enum EventTime: Equatable, Sendable {
