@@ -58,9 +58,30 @@ extension Moment: Encodable {
     }
 }
 
-extension EventTime: Encodable {
+extension EventTime: Codable {
     private enum Key: String, CodingKey {
         case kind, start, end, timeZone, firstDay, lastDay
+    }
+
+    private enum Kind: String, Codable {
+        case timed, allDay
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: Key.self)
+        switch try container.decode(Kind.self, forKey: .kind) {
+        case .timed:
+            self = .timed(
+                start: try container.decode(Date.self, forKey: .start),
+                end: try container.decode(Date.self, forKey: .end),
+                timeZone: try container.decodeIfPresent(String.self, forKey: .timeZone)
+            )
+        case .allDay:
+            self = .allDay(
+                firstDay: try container.decode(CalendarDay.self, forKey: .firstDay),
+                lastDay: try container.decode(CalendarDay.self, forKey: .lastDay)
+            )
+        }
     }
 
     public func encode(to encoder: Encoder) throws {

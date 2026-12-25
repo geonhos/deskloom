@@ -3,6 +3,7 @@ import { addReminder, errorCode, listReminderLists, listReminders, type Repeat }
 import { DeleteButton, DeleteNotice, reminderKey, useReminderDelete } from "./DeleteReminder.tsx";
 import { dueFromInput, formatDue, localDay, sortByDue } from "./dates.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
+import { HOURS, ListSelect, MINUTES } from "./FormControls.tsx";
 import { singleClicks } from "./keys.ts";
 import { useLoad } from "./useLoad.ts";
 
@@ -51,11 +52,6 @@ export function Reminders({ version }: { version: number }) {
     </>
   );
 }
-
-const twoDigits = (count: number, step: number) =>
-  Array.from({ length: count }, (_, index) => String(index * step).padStart(2, "0"));
-const HOURS = twoDigits(24, 1);
-const MINUTES = twoDigits(12, 5);
 
 type AddReminderProps = { version: number; onAdded: () => void };
 
@@ -154,21 +150,7 @@ function AddReminder({ version, onAdded }: AddReminderProps) {
           </select>
         )}
       </div>
-      {lists && lists.length > 0 && (
-        <label>
-          목록
-          <select value={listId} onChange={(event) => setListId(event.target.value)}>
-            {!lists.some(({ id }) => id === listId) && <option value={listId}>없어진 목록</option>}
-            {lists.map(({ id, name, account }) => (
-              <option key={id} value={id}>
-                {lists.some((other) => other.id !== id && other.name === name)
-                  ? `${name} (${account})`
-                  : name}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
+      <ListSelect label="목록" gone="없어진 목록" lists={lists} value={listId} onChange={setListId} />
       <label>
         반복
         <select
