@@ -148,9 +148,13 @@ export function GoalDetail(props: GoalDetailProps) {
     const { id, planToken } = goal;
     const done = new Set(goal.tasks.filter((task) => task.done).map((task) => task.id));
     askedDone.current = done;
-    void proposal
-      .ask((requestId) => proposeGoalAgain(requestId, id, planToken), { planToken, done })
-      .then(onReload);
+    const propose = async (requestId: string) => {
+      const answer = await proposeGoalAgain(requestId, id, planToken);
+      // This screen can be older than what Claude was told.
+      for (const taskId of answer.done) done.add(taskId);
+      return answer;
+    };
+    void proposal.ask(propose, { planToken, done }).then(onReload);
   }
 
   async function approve(tasks: NewTask[]) {

@@ -297,7 +297,9 @@ export function PlanEditor(props: PlanEditorProps) {
       <p>
         {plan.saved === undefined
           ? "저장하기 전입니다. 할 일을 고치거나 더할 수 있습니다."
-          : "저장하기 전입니다. 승인하면 완료하지 않은 할 일을 모두 이 계획으로 바꿉니다."}
+          : kept.length > 0
+            ? "저장하기 전입니다. 승인하면 그대로 두는 할 일을 뺀 나머지를 이 계획으로 바꿉니다."
+            : "저장하기 전입니다. 승인하면 지금 있는 할 일을 모두 이 계획으로 바꿉니다."}
       </p>
       {kept.length > 0 && (
         <div className="kept">

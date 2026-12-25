@@ -108,7 +108,14 @@ pub async fn propose_goal_again(
             return Err(changed());
         }
         let request = PlanRequest::new(goal.details(), goal.tasks(), today)?;
-        planner.propose(request_id, &request)
+        let mut proposal = planner.propose(request_id, &request)?;
+        // From the same load as the request, so these are what the AI was told is done.
+        let done = goal
+            .tasks()
+            .iter()
+            .filter(|task| task.completed_at().is_some());
+        proposal.done = done.map(|task| task.id()).collect();
+        Ok(proposal)
     })
     .await
 }
@@ -342,6 +349,7 @@ impl Planner {
         Ok(Proposal {
             weeks: request.weeks().iter().map(WeekView::new).collect(),
             tasks: tasks.iter().map(ProposedTask::new).collect(),
+            done: Vec::new(),
         })
     }
 
@@ -562,6 +570,8 @@ pub struct Proposal {
     /// All that the plan covers, also those without a task.
     weeks: Vec<WeekView>,
     tasks: Vec<ProposedTask>,
+    /// The tasks of the saved goal that the AI was told are done.
+    done: Vec<Uuid>,
 }
 
 #[derive(Debug, Serialize)]
@@ -909,6 +919,7 @@ mod tests {
                     { "week": "2026-03-09", "title": "시험 범위 확인" },
                     { "week": "2026-03-16", "title": "기출 풀기" },
                 ],
+                "done": [],
             })
         );
         assert_eq!(fs::read_dir(root.folder.path()).unwrap().count(), 0);
@@ -1001,6 +1012,25 @@ mod tests {
         assert_eq!(approved["tasks"][0]["title"], "책 사기");
         assert_eq!(approved["tasks"][0]["done"], true);
         assert_eq!(approved["tasks"][1]["title"], "시험 범위 확인");
+    }
+
+    #[test]
+    fn a_proposal_names_the_done_tasks_it_was_made_with_and_they_stay_when_unchecked() {
+        let root = Root::new(|_, _| answer());
+        let seen = root.create(json!([task("2026-03-09", "책 사기")]));
+        let args = json!({ "id": seen["id"], "taskId": seen["tasks"][0]["id"] });
+        // Another device, so the screen still shows the task as open.
+        root.call("complete_goal_task", args.clone()).unwrap();
+
+        let again = json!({ "requestId": "1", "id": seen["id"], "planToken": seen["planToken"] });
+        let proposal = root.call("propose_goal_again", again).unwrap();
+        assert_eq!(proposal["done"], json!([seen["tasks"][0]["id"]]));
+        root.call("uncomplete_goal_task", args).unwrap();
+        let approved = root.approve(&seen, proposal["done"].clone(), proposal["tasks"].clone());
+
+        let approved = approved.unwrap();
+        assert_eq!(approved["tasks"][0]["title"], "책 사기");
+        assert_eq!(approved["tasks"][0]["done"], false);
     }
 
     #[test]

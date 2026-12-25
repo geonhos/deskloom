@@ -1011,6 +1011,38 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_any_detail_alone_makes_a_plan_conflict() {
+        let old = details("a", "2026-03-31");
+        let changes = [
+            details("b", "2026-03-31"),
+            details("a", "2026-04-30"),
+            GoalDetails {
+                hours_per_week: Some(5),
+                ..old.clone()
+            },
+            GoalDetails {
+                notes: Some("주말만".into()),
+                ..old.clone()
+            },
+        ];
+        for changed in changes {
+            let root = Root::new();
+            let goal = root.store.create(&old, &[], t0()).unwrap();
+            root.store
+                .edit(goal.id(), &goal.revision(), &changed)
+                .unwrap();
+
+            let approved = root.store.approve(goal.id(), &goal.plan_token(), &[], &[]);
+
+            assert_eq!(
+                storage_code(approved),
+                StorageErrorCode::Conflict,
+                "{changed:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_user_changes_a_goal_and_its_tasks() {
         let root = Root::new();
         let seen = || root.only_goal().revision();

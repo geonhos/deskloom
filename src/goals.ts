@@ -41,7 +41,12 @@ export type TodayGoalTask = Task & { goalId: string; goalTitle: string; carriedO
 export type TodayGoalTaskList = { tasks: TodayGoalTask[]; unreadable: number };
 
 /** What Claude proposes. Nothing of it is saved. */
-export type Proposal = { weeks: Week[]; tasks: NewTask[] };
+export type Proposal = {
+  weeks: Week[];
+  tasks: NewTask[];
+  /** The tasks of the saved goal that Claude was told are done. */
+  done: string[];
+};
 
 export const listGoals = () => invoke<GoalList>("list_goals");
 

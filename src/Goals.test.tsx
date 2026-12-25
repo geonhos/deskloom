@@ -17,6 +17,8 @@ let trashed: Map<string, Goal>;
 let failures: Record<string, string>;
 /** What Claude proposes next. */
 let proposed: NewTask[];
+/** What happens elsewhere right after Claude was asked. */
+let afterProposal: (() => void) | undefined;
 /** When set, the commands here answer only when the test runs what is pushed here. */
 let held: { commands: string[]; answers: (() => void)[] } | undefined;
 
@@ -75,8 +77,11 @@ function run(command: string, args: Record<string, unknown>): unknown {
     (args.tasks as NewTask[]).map(({ week, title }, index) => task(`n${index}`, week, title));
   switch (command) {
     case "propose_goal":
-    case "propose_goal_again":
-      return { weeks: WEEKS, tasks: proposed };
+    case "propose_goal_again": {
+      const done = current?.tasks.filter((task) => task.done).map((task) => task.id) ?? [];
+      afterProposal?.();
+      return { weeks: WEEKS, tasks: proposed, done };
+    }
     case "create_goal": {
       const { title, end } = args.goal as Goal;
       const created = goal("new", title, end, newTasks());
@@ -141,6 +146,7 @@ beforeEach(() => {
     { week: "2026-03-16", title: "기출 풀기" },
   ];
   held = undefined;
+  afterProposal = undefined;
   localStorage.clear();
   mockIPC(
     async (command, args) => {
@@ -537,6 +543,27 @@ test("a task checked or unchecked after asking is kept, and the plan can be appr
     ["시험 범위 확인", false],
     ["기출 풀기", false],
   ]);
+});
+
+test("a task that Claude was told is done is kept, though this screen never showed it so", async () => {
+  await openGoal("자격증");
+  const setDone = (done: boolean) =>
+    change("a", ({ tasks }) => ({
+      tasks: tasks.map((task) => (task.id === "t2" ? { ...task, done } : task)),
+    }));
+  // Another device checks it, and unchecks it before this window reads the list again.
+  setDone(true);
+  afterProposal = () => setDone(false);
+
+  await click("다시 제안받기");
+  expect(find(".kept li").map((item) => item.textContent)).toEqual([
+    "책 사기",
+    "1장 읽기 · 완료를 취소했지만 그대로 둡니다",
+  ]);
+  await click("승인");
+
+  expect(called("approve_goal_plan")[0].kept).toEqual(["t1", "t2"]);
+  expect(stored.goals[0].tasks.map(({ title }) => title)).toContain("1장 읽기");
 });
 
 test("a conflict on approval keeps the plan, and the user can ask again", async () => {
