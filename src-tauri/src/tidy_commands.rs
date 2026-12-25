@@ -367,38 +367,47 @@ impl From<AiError> for TidyFailure {
             AiError::CliNotInstalled => TidyFailureCode::CliNotInstalled,
             AiError::NotLoggedIn => TidyFailureCode::NotLoggedIn,
             AiError::NotSubscription => TidyFailureCode::NotSubscription,
-            AiError::CustomEnvironment(_) => {
-                let message = "the configuration of the AI CLI sets variables or cannot be read";
-                return Self::new(TidyFailureCode::CustomEnvironment, message);
-            }
+            AiError::CustomEnvironment(_) => TidyFailureCode::CustomEnvironment,
             AiError::UsageLimit => TidyFailureCode::UsageLimit,
             AiError::Timeout => TidyFailureCode::Timeout,
-            // What it holds can name a path too.
-            AiError::CliFailed(_) => {
-                return Self::new(TidyFailureCode::CliFailed, "the AI CLI failed");
-            }
+            AiError::CliFailed(_) => TidyFailureCode::CliFailed,
             AiError::UnusableAnswer => TidyFailureCode::UnusableAnswer,
         };
-        Self::new(code, error.to_string())
+        Self::new(code, ai_message(&error))
     }
 }
 
 impl From<StorageError> for TidyFailure {
     fn from(error: StorageError) -> Self {
-        // Not the error's own message, because that of an unreadable record can quote the record.
-        let (code, message) = match error.code {
-            StorageErrorCode::Conflict => (TidyFailureCode::Conflict, "a file changed"),
-            StorageErrorCode::NotUtf8 => (TidyFailureCode::NotUtf8, "a file is not UTF-8"),
-            StorageErrorCode::OutsideRoot => {
-                let message = "a file is a symbolic link or has an unexpected name";
-                (TidyFailureCode::OutsideRoot, message)
-            }
-            StorageErrorCode::Io => {
-                let message = "a file could not be read or written";
-                (TidyFailureCode::Io, message)
-            }
+        let code = match error.code {
+            StorageErrorCode::Conflict => TidyFailureCode::Conflict,
+            StorageErrorCode::NotUtf8 => TidyFailureCode::NotUtf8,
+            StorageErrorCode::OutsideRoot => TidyFailureCode::OutsideRoot,
+            StorageErrorCode::Io => TidyFailureCode::Io,
         };
-        Self::new(code, message)
+        Self::new(code, storage_message(error.code))
+    }
+}
+
+/// The error's own message, but without a path.
+pub(crate) fn ai_message(error: &AiError) -> String {
+    match error {
+        AiError::CustomEnvironment(_) => {
+            "the configuration of the AI CLI sets variables or cannot be read".into()
+        }
+        // What it holds can name a path too.
+        AiError::CliFailed(_) => "the AI CLI failed".into(),
+        error => error.to_string(),
+    }
+}
+
+/// In place of the error's own message, because that of an unreadable file can quote the file.
+pub(crate) fn storage_message(code: StorageErrorCode) -> &'static str {
+    match code {
+        StorageErrorCode::Conflict => "a file changed",
+        StorageErrorCode::NotUtf8 => "a file is not UTF-8",
+        StorageErrorCode::OutsideRoot => "a file is a symbolic link or has an unexpected name",
+        StorageErrorCode::Io => "a file could not be read or written",
     }
 }
 

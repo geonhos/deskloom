@@ -3,13 +3,18 @@ import {
   useRef,
   useState,
   type FormEvent,
-  type KeyboardEvent,
   type ReactNode,
   type RefObject,
 } from "react";
 import { errorCode, type TodayReminder } from "./calendar.ts";
 import { dueLabel, formatDueDay } from "./dates.ts";
-import { isDeleteKey, onKey, singleClicks } from "./keys.ts";
+import {
+  isComposing,
+  isDeleteKey,
+  mayMoveFocus,
+  onKey,
+  submitOnEnter,
+} from "./keys.ts";
 import { reminderKey } from "./DeleteReminder.tsx";
 import { ReminderNotices, ReminderRow, useTodayReminders } from "./TodayReminders.tsx";
 import { TodoError } from "./TodoError.tsx";
@@ -25,23 +30,6 @@ import {
 import { Trash } from "./Trash.tsx";
 import { useLoad } from "./useLoad.ts";
 import "./todos.css";
-
-/** Whether the Korean input method is still composing a syllable. */
-const isComposing = (event: KeyboardEvent) =>
-  // WebKit marks the key that ends a composition only with code 229.
-  event.nativeEvent.isComposing || event.keyCode === 229;
-
-/** Submits the form on Enter, except during a composition. */
-function submitOnEnter(event: KeyboardEvent<HTMLInputElement>) {
-  if (event.key !== "Enter") return;
-  event.preventDefault();
-  if (isComposing(event) || event.repeat) return;
-  event.currentTarget.form!.requestSubmit();
-}
-
-/** Whether a finished write may move the focus: the user has not gone to another part since. */
-const mayMoveFocus = (part: Element | null | undefined) =>
-  document.activeElement === document.body || !!part?.contains(document.activeElement);
 
 /** What decides the place of a todo or a reminder. */
 type Placed = Pick<Todo, "done" | "overdue" | "later"> & { day: string | null };
@@ -113,7 +101,7 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
   const [isTrashOpen, setIsTrashOpen] = useState(false);
   // One delete or undo at a time: the notice is about one todo.
   const isTrashBusy = useRef(false);
-  /** The todo whose edit button gets the focus back, once. */
+  /** The todo whose edit button gets the focus back, or `"trash"` for the button of the trash, once. */
   const refocus = useRef<string>(undefined);
   const deletedNotice = useRef<HTMLDivElement>(null);
   const addInput = useRef<HTMLInputElement>(null);
@@ -425,6 +413,11 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
         <h1>오늘 할 일</h1>
         <button
           type="button"
+          ref={(node) => {
+            if (!node || isTrashOpen || refocus.current !== "trash") return;
+            refocus.current = undefined;
+            node.focus();
+          }}
           disabled={deleting?.isBusy || deleted?.isBusy}
           onClick={() => setIsTrashOpen(true)}
         >
@@ -491,7 +484,7 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
           <p>오늘 할 일이 없습니다. 위 칸에 할 일을 적어 보십시오.</p>
         ))
       )}
-      {rows.length > 0 && <ul {...singleClicks}>{rows}</ul>}
+      {rows.length > 0 && <ul>{rows}</ul>}
       {/* Nothing to connect on a Mac that forbids it. */}
       {apple.access && !["fullAccess", "restricted"].includes(apple.access) && (
         <p className="connect">
@@ -508,7 +501,10 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
         <Trash
           version={version}
           closeLabel="할 일로 돌아가기"
-          onClose={() => setIsTrashOpen(false)}
+          onClose={() => {
+            refocus.current = "trash";
+            setIsTrashOpen(false);
+          }}
           onTaken={(revision) => {
             onTaken(revision);
             void reload();

@@ -81,6 +81,44 @@ export function localDay(date: Date): string {
   return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1, 2)}-${pad(date.getDate(), 2)}`;
 }
 
+export type Week = {
+  /** The Monday, `YYYY-MM-DD`. */
+  start: string;
+  /** The last day, which is not after the end of the goal. */
+  end: string;
+};
+
+/** The first weeks are enough to choose from, and an end can be thousands of years away. */
+const MAX_WEEKS = 53;
+
+const addDays = (day: string, days: number) => localDay(startOfDay(parseDay(day), days));
+
+/** The Monday of the week of a day, both `YYYY-MM-DD`. */
+export const mondayOf = (day: string) => addDays(day, -((parseDay(day).getDay() + 6) % 7));
+
+/** The weeks from today to a last day, or only the week of that day if it has passed. */
+export function weeksUntil(end: string, today: string): Week[] {
+  const weeks: Week[] = [];
+  if (!end) return weeks;
+  let start = mondayOf(today < end ? today : end);
+  while (start <= end && weeks.length < MAX_WEEKS) {
+    weeks.push(weekOf(start, end));
+    start = addDays(start, 7);
+  }
+  return weeks;
+}
+
+/** The week from a Monday, up to `end` if that is in it. */
+export function weekOf(start: string, end: string): Week {
+  const sunday = addDays(start, 6);
+  return { start, end: start <= end && end < sunday ? end : sunday };
+}
+
+export function formatWeek({ start, end }: Week): string {
+  const [first, last] = [start, end].map((day) => shortDayFormat.format(parseDay(day)));
+  return first === last ? first : `${first} – ${last}`;
+}
+
 export const formatTime = (at: string) => timeFormat.format(new Date(at));
 
 /** What a row says about its due day. */

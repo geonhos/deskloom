@@ -2,6 +2,8 @@ import { useState } from "react";
 import { errorCode } from "./calendar.ts";
 import { formatDueDay, formatUpdated } from "./dates.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
+import { GoalError } from "./GoalError.tsx";
+import { discardGoal, restoreGoal } from "./goals.ts";
 import { discardMemo, restoreMemo, titleOf } from "./memos.ts";
 import { TodoError } from "./TodoError.tsx";
 import { discardTodo, restoreTodo } from "./todos.ts";
@@ -26,6 +28,15 @@ const KINDS = {
     discarded: "할 일을 Mac 휴지통으로 옮겼습니다.",
     changed: "휴지통의 할 일이 바뀌었거나 없어져 옮기지 않았습니다. 목록을 다시 확인하십시오.",
     Failure: TodoError,
+  },
+  goal: {
+    name: "목표",
+    restore: restoreGoal,
+    restored: "목표를 되돌렸습니다.",
+    discard: discardGoal,
+    discarded: "목표를 Mac 휴지통으로 옮겼습니다.",
+    changed: "휴지통의 목표가 바뀌었거나 없어져 옮기지 않았습니다. 목록을 다시 확인하십시오.",
+    Failure: GoalError,
   },
 };
 
@@ -160,8 +171,16 @@ export function Trash({ version, closeLabel, onClose, onTaken }: TrashProps) {
               <>
                 <p>{item.title}</p>
                 <p className="detail">
-                  {item.due ? `마감 · ${formatDueDay(item.due)}` : "마감일 없음"}
-                  {item.done && " · 완료함"}
+                  {item.kind === "goal" ? (
+                    <>
+                      {formatDueDay(item.end)}까지 · 할 일 {item.total}개 중 {item.done}개 완료
+                    </>
+                  ) : (
+                    <>
+                      {item.due ? `마감 · ${formatDueDay(item.due)}` : "마감일 없음"}
+                      {item.done && " · 완료함"}
+                    </>
+                  )}
                 </p>
               </>
             )}

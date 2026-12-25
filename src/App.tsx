@@ -8,6 +8,8 @@ import {
 } from "./calendar.ts";
 import { Events } from "./Events.tsx";
 import { ErrorNotice } from "./ErrorNotice.tsx";
+import { Goals } from "./Goals.tsx";
+import { singleClicks } from "./keys.ts";
 import { Memos } from "./Memos.tsx";
 import { Reminders } from "./Reminders.tsx";
 import { Search, useSearch } from "./Search.tsx";
@@ -18,7 +20,7 @@ import { useLoad } from "./useLoad.ts";
 const CHANGE_DELAY_MS = 300;
 const DAY_CHECK_MS = 60_000;
 
-const VIEWS = { memos: "메모", calendar: "일정", todos: "오늘 할 일" };
+const VIEWS = { memos: "메모", calendar: "일정", todos: "오늘 할 일", goals: "목표" };
 
 export function App() {
   /** Goes up when access and the lists must be read again. */
@@ -32,6 +34,8 @@ export function App() {
   // Mounted on the first visit, which puts the focus in its quick add.
   const [hasShownTodos, setHasShownTodos] = useState(false);
   if (view === "todos" && !hasShownTodos) setHasShownTodos(true);
+  const [hasShownGoals, setHasShownGoals] = useState(false);
+  if (view === "goals" && !hasShownGoals) setHasShownGoals(true);
   const search = useSearch();
   const { isSearching, close: closeSearch } = search;
   /** The memo that search asked to open. */
@@ -86,7 +90,7 @@ export function App() {
   }, [refresh]);
 
   return (
-    <main>
+    <main {...singleClicks}>
       <nav aria-label="화면">
         {(Object.keys(VIEWS) as (keyof typeof VIEWS)[]).map((name, index) => (
           <button
@@ -145,6 +149,11 @@ export function App() {
             taken={taken}
             onTaken={setTaken}
           />
+        )}
+      </div>
+      <div hidden={isSearching || view !== "goals"}>
+        {hasShownGoals && (
+          <Goals version={version + tidyCount} onChange={refresh} taken={taken} onTaken={setTaken} />
         )}
       </div>
       <div hidden={isSearching || view !== "calendar"}>
