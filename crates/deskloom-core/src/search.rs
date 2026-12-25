@@ -321,7 +321,8 @@ mod tests {
 
     use super::*;
     use crate::calendar::{
-        Access, AccessKind, CalendarError, ErrorCode, Moment, NewReminder, ReminderList,
+        Access, AccessKind, CalendarError, ErrorCode, EventCalendar, Moment, NewEvent, NewReminder,
+        ReminderList,
     };
     use crate::fake::FakeCalendar;
 
@@ -552,6 +553,12 @@ mod tests {
         }
         fn incomplete_reminders(&self) -> Result<Vec<Reminder>, CalendarError> {
             Err(CalendarError::new(ErrorCode::EventKit, ""))
+        }
+        fn event_calendars(&self) -> Result<Vec<EventCalendar>, CalendarError> {
+            unreachable!()
+        }
+        fn add_event(&self, _: &NewEvent) -> Result<Event, CalendarError> {
+            unreachable!()
         }
         fn reminder_lists(&self) -> Result<Vec<ReminderList>, CalendarError> {
             unreachable!()

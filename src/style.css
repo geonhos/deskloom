@@ -187,11 +187,13 @@ form {
   margin-bottom: 16px;
 }
 
-.add-reminder {
+.add-reminder,
+.add-event {
   grid-template-columns: 1fr 1fr;
 }
 
-.add-reminder .primary {
+.add-reminder .primary,
+.add-event .primary {
   grid-column: 2;
   justify-self: end;
 }
@@ -207,7 +209,8 @@ form {
 }
 
 .wide,
-form .error {
+form .error,
+form .added {
   grid-column: 1 / -1;
 }
 
@@ -219,6 +222,18 @@ label {
   font-size: 12px;
   font-weight: 500;
   line-height: 1.4;
+}
+
+label.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
 }
 
 nav {

@@ -6,12 +6,12 @@ use chrono::{DateTime, Days, NaiveDate, NaiveTime, Utc};
 
 use crate::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, ErrorCode, Event,
-    EventRange, EventTime, NewReminder, Reminder, ReminderList,
+    EventCalendar, EventRange, EventTime, Moment, NewEvent, NewReminder, Reminder, ReminderList,
 };
 
 /// Grants access when asked for the first time. Reads all-day dates as UTC days.
 pub struct FakeCalendar {
-    events: Vec<Event>,
+    events: Mutex<Vec<Event>>,
     access: Mutex<Access>,
     /// Each with whether it is completed.
     reminders: Mutex<Vec<(Reminder, bool)>>,
@@ -20,7 +20,7 @@ pub struct FakeCalendar {
 impl FakeCalendar {
     pub fn new(access: Access, events: Vec<Event>) -> Self {
         Self {
-            events,
+            events: Mutex::new(events),
             access: Mutex::new(access),
             reminders: Mutex::default(),
         }
@@ -66,6 +66,8 @@ impl CalendarProvider for FakeCalendar {
         self.require(AccessKind::Events)?;
         let mut events: Vec<_> = self
             .events
+            .lock()
+            .unwrap()
             .iter()
             .filter(|event| {
                 let (start, end) = span(&event.time);
@@ -75,6 +77,48 @@ impl CalendarProvider for FakeCalendar {
             .collect();
         events.sort_by_key(|event| span(&event.time).0);
         Ok(events)
+    }
+
+    /// Always the same two calendars.
+    fn event_calendars(&self) -> Result<Vec<EventCalendar>, CalendarError> {
+        self.require(AccessKind::Events)?;
+        let calendar = |id: &str, name: &str, is_default| EventCalendar {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            account: "iCloud".to_owned(),
+            is_default,
+        };
+        Ok(vec![
+            calendar("calendar-1", "개인", true),
+            calendar("calendar-2", "업무", false),
+        ])
+    }
+
+    /// Keeps no notes and no address, which events do not show.
+    fn add_event(&self, new: &NewEvent) -> Result<Event, CalendarError> {
+        self.require(AccessKind::Events)?;
+        let chosen = self.event_calendars()?.into_iter().find(|calendar| {
+            new.calendar_id()
+                .map_or(calendar.is_default, |id| calendar.id == id)
+        });
+        let Some(calendar) = chosen else {
+            return Err(CalendarError::new(ErrorCode::NoCalendar, "gone"));
+        };
+        let mut events = self.events.lock().unwrap();
+        let event = Event {
+            external_id: Some(format!("fake-event-{}", events.len() + 1)),
+            title: new.title().to_owned(),
+            calendar_name: calendar.name,
+            time: new.time().clone(),
+            occurrence_date: match new.time() {
+                EventTime::Timed { start, .. } => Moment::Instant(*start),
+                EventTime::AllDay { first_day, .. } => Moment::Day(*first_day),
+            },
+            is_detached: false,
+            is_recurring: false,
+        };
+        events.push(event.clone());
+        Ok(event)
     }
 
     fn incomplete_reminders(&self) -> Result<Vec<Reminder>, CalendarError> {

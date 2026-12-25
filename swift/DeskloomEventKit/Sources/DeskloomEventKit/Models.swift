@@ -91,6 +91,28 @@ public struct ReminderList: Encodable, Equatable, Sendable {
     public var isDefault: Bool
 }
 
+/// A calendar that takes new events. It is chosen and ordered like a reminder list.
+public typealias EventCalendar = ReminderList
+
+public struct NewEvent: Decodable, Sendable {
+    public let title: String
+    /// For an all-day event only the days count.
+    public let time: EventTime
+    /// The calendar the user chose, if any.
+    public let calendarId: String?
+    public let notes: String?
+    /// A web address.
+    public let url: String?
+
+    public init(title: String, time: EventTime, calendarId: String? = nil, notes: String? = nil, url: String? = nil) {
+        self.title = title
+        self.time = time
+        self.calendarId = calendarId
+        self.notes = notes
+        self.url = url
+    }
+}
+
 public enum Repeat: String, Codable, CaseIterable, Sendable {
     case daily, weekly, monthly, yearly
 }
@@ -140,7 +162,7 @@ public struct CalendarDay: Hashable, Sendable {
 
 public struct CalendarError: Error, Codable, Equatable, Sendable {
     public enum Code: String, Codable, Sendable {
-        case invalidRange, rangeTooLong, invalidInput, notAuthorized, noReminderList, conflict, timedOut
+        case invalidRange, rangeTooLong, invalidInput, notAuthorized, noReminderList, noCalendar, conflict, timedOut
         case eventKit, `internal`
     }
 
