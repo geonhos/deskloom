@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use deskloom_core::ai::{AiError, Cancellable, Permission};
 use deskloom_core::goal::{
-    progress, Goal, GoalDetails, GoalError, GoalStore, NewTask, PlanWeek, TrashedGoal,
+    progress, today_tasks, Goal, GoalDetails, GoalError, GoalStore, NewTask, PlanWeek, TodayTask,
+    TrashedGoal,
 };
 use deskloom_core::goal_ai::PlanRequest;
 use deskloom_core::storage::{StorageError, StorageErrorCode};
@@ -52,6 +53,24 @@ pub async fn list_goals(store: State<'_, GoalStore>) -> Result<GoalList, GoalFai
     .await
 }
 
+/// The goal tasks of the today screen, in the order of [`today_tasks`].
+#[tauri::command]
+pub async fn list_today_goal_tasks(
+    store: State<'_, GoalStore>,
+    clock: State<'_, Clock>,
+) -> Result<TodayTaskList, GoalFailure> {
+    let now = clock();
+    with_store(&store, move |store| {
+        let loaded = store.load()?;
+        let tasks = today_tasks(&loaded.items, now.to_utc(), now.offset());
+        Ok(TodayTaskList {
+            tasks: tasks.iter().map(TodayTaskView::new).collect(),
+            unreadable: loaded.failures.len(),
+        })
+    })
+    .await
+}
+
 /// Asks the AI for a plan of a goal that is not saved. `request_id` is new for each call, and lets
 /// [`cancel_proposal`] stop it.
 #[tauri::command]
@@ -70,8 +89,8 @@ pub async fn propose_goal(
     .await
 }
 
-/// Asks the AI for a new plan of what is left of a saved goal. `revision` is that of the version on
-/// screen. An approval of the answer needs the same one.
+/// Asks the AI for a new plan of what is left of a saved goal. `plan_token` is that of the version
+/// on screen. An approval of the answer needs the same one.
 #[tauri::command]
 pub async fn propose_goal_again(
     store: State<'_, GoalStore>,
@@ -79,14 +98,24 @@ pub async fn propose_goal_again(
     clock: State<'_, Clock>,
     request_id: Arg<String>,
     id: Arg<Uuid>,
-    revision: Arg<String>,
+    plan_token: Arg<String>,
 ) -> Result<Proposal, GoalFailure> {
-    let (request_id, id, revision) = (request_id.0?, id.0?, revision.0?);
+    let (request_id, id, plan_token) = (request_id.0?, id.0?, plan_token.0?);
     let (planner, today) = (planner.inner().clone(), clock().date_naive());
     with_store(&store, move |store| {
-        let goal = find(store, id, &revision)?;
+        let goal = find(store, id)?;
+        if goal.plan_token() != plan_token {
+            return Err(changed());
+        }
         let request = PlanRequest::new(goal.details(), goal.tasks(), today)?;
-        planner.propose(request_id, &request)
+        let mut proposal = planner.propose(request_id, &request)?;
+        // From the same load as the request, so these are what the AI was told is done.
+        let done = goal
+            .tasks()
+            .iter()
+            .filter(|task| task.completed_at().is_some());
+        proposal.done = done.map(|task| task.id()).collect();
+        Ok(proposal)
     })
     .await
 }
@@ -118,18 +147,25 @@ pub async fn create_goal(
     .await
 }
 
-/// Replaces the open tasks with those that the user approved. `revision` is that of the goal the plan
-/// was made for.
+/// Replaces the open tasks with those that the user approved, except those in `kept`, which the user
+/// saw as done. `plan_token` is that of the goal the plan was made for.
 #[tauri::command]
 pub async fn approve_goal_plan(
     store: State<'_, GoalStore>,
     id: Arg<Uuid>,
-    revision: Arg<String>,
+    plan_token: Arg<String>,
+    kept: Arg<Vec<Uuid>>,
     tasks: Arg<Vec<TaskInput>>,
 ) -> Result<GoalView, GoalFailure> {
-    let (id, revision, tasks) = (id.0?, revision.0?, new_tasks(tasks.0?)?);
+    let (id, plan_token, kept) = (id.0?, plan_token.0?, kept.0?);
+    let tasks = new_tasks(tasks.0?)?;
     with_store(&store, move |store| {
-        Ok(GoalView::new(&store.approve(id, &revision, &tasks)?))
+        Ok(GoalView::new(&store.approve(
+            id,
+            &plan_token,
+            &kept,
+            &tasks,
+        )?))
     })
     .await
 }
@@ -160,7 +196,10 @@ pub async fn delete_goal(
     let (id, revision) = (id.0?, revision.0?);
     let now = clock().to_utc();
     with_store(&store, move |store| {
-        let goal = find(store, id, &revision)?;
+        let goal = find(store, id)?;
+        if goal.revision() != revision {
+            return Err(changed());
+        }
         Ok(store.trash(&goal, now)?.revision())
     })
     .await
@@ -310,6 +349,7 @@ impl Planner {
         Ok(Proposal {
             weeks: request.weeks().iter().map(WeekView::new).collect(),
             tasks: tasks.iter().map(ProposedTask::new).collect(),
+            done: Vec::new(),
         })
     }
 
@@ -359,14 +399,14 @@ impl Drop for Call<'_> {
     }
 }
 
-fn find(store: &GoalStore, id: Uuid, revision: &str) -> Result<Goal, GoalFailure> {
+fn find(store: &GoalStore, id: Uuid) -> Result<Goal, GoalFailure> {
     let found = store.load()?.items.into_iter().find(|goal| goal.id() == id);
-    let goal = found.ok_or(GoalError::NotFound(id))?;
-    if goal.revision() != revision {
-        let message = "the goal changed since it was read";
-        return Err(GoalFailure::new(GoalFailureCode::Conflict, message));
-    }
-    Ok(goal)
+    Ok(found.ok_or(GoalError::NotFound(id))?)
+}
+
+fn changed() -> GoalFailure {
+    let message = "the goal changed since it was read";
+    GoalFailure::new(GoalFailureCode::Conflict, message)
 }
 
 fn find_trashed(store: &GoalStore, revision: &str) -> Result<TrashedGoal, GoalFailure> {
@@ -432,11 +472,46 @@ pub struct GoalList {
 }
 
 #[derive(Debug, Serialize)]
+pub struct TodayTaskList {
+    tasks: Vec<TodayTaskView>,
+    /// How many goal files could not be read.
+    unreadable: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TodayTaskView {
+    goal_id: Uuid,
+    goal_title: String,
+    id: Uuid,
+    week: String,
+    title: String,
+    done: bool,
+    carried_over: bool,
+}
+
+impl TodayTaskView {
+    fn new(today: &TodayTask) -> Self {
+        Self {
+            goal_id: today.goal_id,
+            goal_title: today.goal_title.clone(),
+            id: today.task.id(),
+            week: today.task.week().to_string(),
+            title: today.task.title().to_owned(),
+            done: today.task.completed_at().is_some(),
+            carried_over: today.is_carried_over,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GoalView {
     id: Uuid,
     /// Of the goal with all of its tasks.
     revision: String,
+    /// Of what a plan is made from, which completion does not change.
+    plan_token: String,
     title: String,
     end: String,
     hours_per_week: Option<u8>,
@@ -478,6 +553,7 @@ impl GoalView {
         Self {
             id: goal.id(),
             revision: goal.revision(),
+            plan_token: goal.plan_token(),
             title: details.title,
             end: details.end.to_string(),
             hours_per_week: details.hours_per_week,
@@ -494,6 +570,8 @@ pub struct Proposal {
     /// All that the plan covers, also those without a task.
     weeks: Vec<WeekView>,
     tasks: Vec<ProposedTask>,
+    /// The tasks of the saved goal that the AI was told are done.
+    done: Vec<Uuid>,
 }
 
 #[derive(Debug, Serialize)]
@@ -760,6 +838,16 @@ mod tests {
             self.call(command, args)
         }
 
+        fn approve(&self, goal: &Value, kept: Value, tasks: Value) -> Result<Value, Value> {
+            let args = json!({
+                "id": goal["id"],
+                "planToken": goal["planToken"],
+                "kept": kept,
+                "tasks": tasks,
+            });
+            self.call("approve_goal_plan", args)
+        }
+
         fn goals(&self) -> Value {
             self.call("list_goals", json!({})).unwrap()["goals"].clone()
         }
@@ -831,6 +919,7 @@ mod tests {
                     { "week": "2026-03-09", "title": "시험 범위 확인" },
                     { "week": "2026-03-16", "title": "기출 풀기" },
                 ],
+                "done": [],
             })
         );
         assert_eq!(fs::read_dir(root.folder.path()).unwrap().count(), 0);
@@ -856,8 +945,8 @@ mod tests {
         let args = json!({ "id": created["id"], "taskId": created["tasks"][0]["id"] });
         let goal = root.call("complete_goal_task", args).unwrap();
 
-        let again = json!({ "requestId": "1" });
-        let proposal = root.change("propose_goal_again", &goal, again).unwrap();
+        let again = json!({ "requestId": "1", "id": goal["id"], "planToken": goal["planToken"] });
+        let proposal = root.call("propose_goal_again", again).unwrap();
 
         let asked = root.asked.lock().unwrap()[0].clone();
         assert_eq!(asked["today"], "2026-03-11");
@@ -865,8 +954,8 @@ mod tests {
         assert_eq!(asked["left"], json!(["1장 읽기"]));
         assert_eq!(root.goals(), json!([goal]));
 
-        let tasks = json!({ "tasks": proposal["tasks"] });
-        let approved = root.change("approve_goal_plan", &goal, tasks).unwrap();
+        let approved = root.approve(&goal, json!([]), proposal["tasks"].clone());
+        let approved = approved.unwrap();
         let tasks = approved["tasks"].as_array().unwrap();
         let titles: Vec<_> = tasks.iter().map(|task| &task["title"]).collect();
         assert_eq!(titles, ["책 사기", "시험 범위 확인", "기출 풀기"]);
@@ -878,12 +967,22 @@ mod tests {
     fn a_goal_that_changed_is_neither_sent_nor_given_a_plan_for_its_old_version() {
         let root = Root::new(|_, _| answer());
         let seen = root.create(json!([task("2026-03-09", "책 사기")]));
-        let args = json!({ "id": seen["id"], "taskId": seen["tasks"][0]["id"] });
-        let now = root.call("complete_goal_task", args).unwrap();
+        let renamed = json!({
+            "taskId": seen["tasks"][0]["id"],
+            "task": task("2026-03-09", "책 빌리기"),
+        });
+        let now = root.change("edit_goal_task", &seen, renamed).unwrap();
 
+        let token = seen["planToken"].clone();
         for (command, more) in [
-            ("propose_goal_again", json!({ "requestId": "1" })),
-            ("approve_goal_plan", json!({ "tasks": [] })),
+            (
+                "propose_goal_again",
+                json!({ "requestId": "1", "planToken": token }),
+            ),
+            (
+                "approve_goal_plan",
+                json!({ "planToken": token, "kept": [], "tasks": [] }),
+            ),
             ("edit_goal", json!({ "goal": goal() })),
             ("delete_goal", json!({})),
         ] {
@@ -892,6 +991,87 @@ mod tests {
         }
         assert_eq!(root.goals(), json!([now]));
         assert_eq!(*root.asked.lock().unwrap(), [json!(null); 0]);
+    }
+
+    #[test]
+    fn a_task_that_is_checked_during_a_call_is_kept_by_its_plan() {
+        let root = Root::new(|window, _| {
+            let goals = invoke(window, "list_goals", json!({})).unwrap();
+            let goal = &goals["goals"][0];
+            let args = json!({ "id": goal["id"], "taskId": goal["tasks"][0]["id"] });
+            invoke(window, "complete_goal_task", args).unwrap();
+            answer()
+        });
+        let goal = root.create(json!([task("2026-03-09", "책 사기")]));
+        let args = json!({ "requestId": "1", "id": goal["id"], "planToken": goal["planToken"] });
+        let proposal = root.call("propose_goal_again", args).unwrap();
+
+        let approved = root.approve(&goal, json!([]), proposal["tasks"].clone());
+
+        let approved = approved.unwrap();
+        assert_eq!(approved["tasks"][0]["title"], "책 사기");
+        assert_eq!(approved["tasks"][0]["done"], true);
+        assert_eq!(approved["tasks"][1]["title"], "시험 범위 확인");
+    }
+
+    #[test]
+    fn a_proposal_names_the_done_tasks_it_was_made_with_and_they_stay_when_unchecked() {
+        let root = Root::new(|_, _| answer());
+        let seen = root.create(json!([task("2026-03-09", "책 사기")]));
+        let args = json!({ "id": seen["id"], "taskId": seen["tasks"][0]["id"] });
+        // Another device, so the screen still shows the task as open.
+        root.call("complete_goal_task", args.clone()).unwrap();
+
+        let again = json!({ "requestId": "1", "id": seen["id"], "planToken": seen["planToken"] });
+        let proposal = root.call("propose_goal_again", again).unwrap();
+        assert_eq!(proposal["done"], json!([seen["tasks"][0]["id"]]));
+        root.call("uncomplete_goal_task", args).unwrap();
+        let approved = root.approve(&seen, proposal["done"].clone(), proposal["tasks"].clone());
+
+        let approved = approved.unwrap();
+        assert_eq!(approved["tasks"][0]["title"], "책 사기");
+        assert_eq!(approved["tasks"][0]["done"], false);
+    }
+
+    #[test]
+    fn today_lists_the_tasks_up_to_this_week_with_their_goal() {
+        let root = Root::new(|_, _| answer());
+        let created = root.create(json!([
+            task("2026-03-09", "책 사기"),
+            task("2026-03-02", "접수하기"),
+            task("2026-03-16", "1장 읽기"),
+        ]));
+        let args = json!({ "id": created["id"], "taskId": created["tasks"][0]["id"] });
+        root.call("complete_goal_task", args).unwrap();
+
+        let list = root.call("list_today_goal_tasks", json!({})).unwrap();
+
+        assert_eq!(
+            list,
+            json!({
+                "tasks": [
+                    {
+                        "goalId": created["id"],
+                        "goalTitle": "자격증 따기",
+                        "id": created["tasks"][1]["id"],
+                        "week": "2026-03-02",
+                        "title": "접수하기",
+                        "done": false,
+                        "carriedOver": true,
+                    },
+                    {
+                        "goalId": created["id"],
+                        "goalTitle": "자격증 따기",
+                        "id": created["tasks"][0]["id"],
+                        "week": "2026-03-09",
+                        "title": "책 사기",
+                        "done": true,
+                        "carriedOver": false,
+                    },
+                ],
+                "unreadable": 0,
+            })
+        );
     }
 
     #[test]

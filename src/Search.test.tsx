@@ -41,6 +41,7 @@ beforeEach(async () => {
       if (command === "search_files") return files(query);
       if (command === "search_calendar") return calendar(query);
       if (command === "list_memos") return list();
+      if (command === "list_today_goal_tasks") return { tasks: [], unreadable: 0 };
       if (command === "list_todos") return { todos: [], unreadable: 0 };
       if (command === "calendar_access") return { events: "denied", reminders: "denied" };
       if (command === "tidy_state") return { consent: true };

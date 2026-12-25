@@ -75,6 +75,10 @@
   text-decoration: line-through;
 }
 
+.plan .kept li.reopened {
+  text-decoration: none;
+}
+
 .plan-task {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 176px auto;

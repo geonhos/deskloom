@@ -69,6 +69,7 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             todo_commands::restore_todo,
             todo_commands::discard_todo,
             goal_commands::list_goals,
+            goal_commands::list_today_goal_tasks,
             goal_commands::propose_goal,
             goal_commands::propose_goal_again,
             goal_commands::cancel_proposal,

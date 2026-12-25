@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { errorCode } from "./calendar.ts";
 import { formatDueDay, localDay, mondayOf } from "./dates.ts";
 import { GoalDetail } from "./GoalDetail.tsx";
@@ -19,6 +19,10 @@ type Deleted = { goal: Goal; revision: string; isBusy?: boolean; error?: unknown
 
 type GoalsProps = {
   version: number;
+  /** The goal that the today view asked to open. A new object each time. */
+  asked: { id: string } | undefined;
+  /** A goal was saved. It makes `version` go up. */
+  onSaved: () => void;
   /** The trash can be different now. */
   onChange: () => void;
   /** The revision of the item that was last taken out of the trash, in any view. */
@@ -26,7 +30,8 @@ type GoalsProps = {
   onTaken: (revision: string) => void;
 };
 
-export function Goals({ version, onChange, taken, onTaken }: GoalsProps) {
+export function Goals(props: GoalsProps) {
+  const { version, asked, onSaved, onChange, taken, onTaken } = props;
   const { data, error, reload, update } = useLoad(listGoals, version);
   const [screen, setScreen] = useState<Screen>("list");
   /** The goals that were opened, as they were then. Each stays mounted with its unsaved work. */
@@ -62,6 +67,16 @@ export function Goals({ version, onChange, taken, onTaken }: GoalsProps) {
     setScreen({ id: goal.id });
   }
 
+  // Once for each request, as soon as the list is there.
+  const answered = useRef<{ id: string }>(undefined);
+  useEffect(() => {
+    if (!asked || answered.current === asked || !data) return;
+    answered.current = asked;
+    const goal = data.goals.find((other) => other.id === asked.id);
+    if (goal) open(goal);
+    else setScreen("list");
+  }, [asked, data]);
+
   function close(key: string) {
     refocus.current = key;
     setScreen("list");
@@ -77,7 +92,7 @@ export function Goals({ version, onChange, taken, onTaken }: GoalsProps) {
         goals: isListed ? all.map((goal) => (goal.id === saved.id ? saved : goal)) : [...all, saved],
       };
     });
-    void reload();
+    onSaved();
   }
 
   function created(goal: Goal) {
@@ -242,6 +257,7 @@ export function Goals({ version, onChange, taken, onTaken }: GoalsProps) {
               isGone={data !== undefined && !listed}
               isNew={isNew}
               isShown={openId === goal.id}
+              asked={asked}
               onSaved={show}
               onDelete={remove}
               onReload={reload}

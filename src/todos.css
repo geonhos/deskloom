@@ -70,6 +70,14 @@
   color: var(--status-danger);
 }
 
+/* A long goal title leaves the task its room. */
+.goal-task > button {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .todos .part {
   margin-top: 32px;
   padding-bottom: 8px;

@@ -66,6 +66,7 @@ beforeEach(() => {
       if (command === "calendar_access") return { events: "denied", reminders: "denied" };
       if (command === "list_memos") return { memos: [], unreadable: 0 };
       if (command === "list_todos") return { todos: structuredClone(todos), unreadable: 0 };
+      if (command === "list_today_goal_tasks") return { tasks: [], unreadable: 0 };
       if (command === "list_today_reminders") {
         return answerList ? answerList() : { access, reminders: structuredClone(reminders) };
       }
