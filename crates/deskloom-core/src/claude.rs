@@ -1,5 +1,5 @@
-//! Tidies a memo with the Claude Code CLI that the user installed, on the user's subscription.
-//! Not for iOS, which cannot start a process.
+//! Tidies a memo or plans a goal with the Claude Code CLI that the user installed, on the user's
+//! subscription. Not for iOS, which cannot start a process.
 
 use std::env;
 use std::ffi::OsStr;
@@ -20,6 +20,8 @@ use serde_json::{json, Map, Value};
 use tempfile::TempDir;
 
 use crate::ai::{self, AiError, Permission};
+use crate::goal::NewTask;
+use crate::goal_ai::{self, PlanRequest};
 use crate::memo::Memo;
 use crate::tidy::TidyResult;
 
@@ -105,6 +107,32 @@ impl ClaudeCli {
         permission: &dyn Permission,
     ) -> Result<TidyResult, AiError> {
         let input = ai::input(memo, today, categories)?;
+        let answer = self.ask(ai::INSTRUCTIONS, &ai::schema(), input, permission)?;
+        ai::parse_answer(&answer)
+    }
+
+    /// Sends the goal and its tasks to Anthropic like [`Self::tidy`], and returns the proposed
+    /// tasks. Saves nothing.
+    pub fn plan_goal(
+        &self,
+        request: &PlanRequest,
+        permission: &dyn Permission,
+    ) -> Result<Vec<NewTask>, AiError> {
+        let input = request.input().to_owned();
+        let schema = goal_ai::schema();
+        let answer = self.ask(goal_ai::INSTRUCTIONS, &schema, input, permission)?;
+        request.parse_answer(&answer)
+    }
+
+    /// One whole call, with every check before it. Text of the user belongs only in `input`, because
+    /// other processes may see `instructions` and `schema`.
+    fn ask(
+        &self,
+        instructions: &'static str,
+        schema: &Value,
+        input: String,
+        permission: &dyn Permission,
+    ) -> Result<Value, AiError> {
         if self.config_files.is_empty() {
             let message = "unknown configuration folder";
             return Err(AiError::CliFailed(message.into()));
@@ -127,13 +155,13 @@ impl ClaudeCli {
             .args(["--tools", "", "--strict-mcp-config"])
             .args(["--safe-mode", "--disable-slash-commands"])
             .args(["--no-session-persistence", "--output-format", "json"])
-            .args(["--json-schema", &ai::schema().to_string()])
-            .args(["--system-prompt", ai::INSTRUCTIONS]);
+            .args(["--json-schema", &schema.to_string()])
+            .args(["--system-prompt", instructions]);
         let mut child = None;
         permission.send(&mut || child = Some(start(&mut print)))?;
         let child = child.unwrap_or_else(|| Err(AiError::CliFailed("not started".into())))?;
         let (status, output) = finish(child, input, deadline, permission)?;
-        ai::parse_answer(&answer(status, &output)?)
+        answer(status, &output)
     }
 
     fn command(&self, folders: &Folders) -> Command {
@@ -147,7 +175,7 @@ impl ClaudeCli {
             // Otherwise the CLI can use a profile in the home folder, which is billed as API use,
             // even in place of an expired subscription login.
             ("ANTHROPIC_CONFIG_DIR", folders.profiles.path().as_os_str()),
-            // Otherwise the CLI sends the content of each file that the memo names as `@path`.
+            // Otherwise the CLI sends the content of each file that the input names as `@path`.
             ("CLAUDE_CODE_DISABLE_ATTACHMENTS", OsStr::new("1")),
             ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", OsStr::new("1")),
         ];
@@ -250,7 +278,7 @@ fn start(command: &mut Command) -> Result<Child, AiError> {
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        // Never read, because it could quote the memo.
+        // Never read, because it could quote the input.
         .stderr(Stdio::null())
         // Its own group, to end the processes that it starts too.
         .process_group(0)
@@ -382,8 +410,11 @@ mod tests {
     use rustix::process::test_kill_process;
 
     use super::*;
+    use crate::ai::Cancellable;
     use crate::gate::AiGate;
+    use crate::goal::GoalDetails;
     use crate::memo::MemoStore;
+    use crate::todo::Day;
 
     const LOGGED_IN: &str =
         r#"echo '{"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}'"#;
@@ -748,6 +779,120 @@ mod tests {
                 let call = gate.start(&memo).unwrap();
                 assert_eq!(tidy_with(&cli, &memo, &call), Err(expected));
             });
+        }
+    }
+
+    const PLAN: &str = r#"echo '{"structured_output":{"tasks":[{"week":1,"title":"단어"}]}}'"#;
+
+    /// For one week.
+    fn plan_goal(cli: &ClaudeCli, permission: &dyn Permission) -> Result<Vec<NewTask>, AiError> {
+        let details = GoalDetails {
+            title: "영어 시험".into(),
+            end: Day::parse("2026-03-15").unwrap(),
+            hours_per_week: None,
+            notes: Some("주말만 가능".into()),
+        };
+        let today = "2026-03-10".parse().unwrap();
+        let request = PlanRequest::new(&details, &[], today).unwrap();
+        cli.plan_goal(&request, permission)
+    }
+
+    fn planned() -> Vec<NewTask> {
+        vec![NewTask {
+            week: Day::parse("2026-03-09").unwrap(),
+            title: "단어".into(),
+        }]
+    }
+
+    #[test]
+    fn a_goal_goes_through_stdin_with_the_same_arguments_and_variables_as_a_memo() {
+        let record = |name: &str| {
+            format!(
+                r#"
+                printf '%s\0' "$@" > "$folder/{name}-args"
+                env | sed 's/=.*//' | sort > "$folder/{name}-env"
+                "#
+            )
+        };
+        let status = format!("{}{LOGGED_IN}", record("status"));
+        let print = format!("{}cat > \"$folder/stdin\"\n", record("print"));
+        let (memo_folder, cli) = fake(&status, &format!("{print}{REPLY}"));
+        assert_eq!(tidy(&cli, &memo("a")), Ok(titled("치과")));
+        let (goal_folder, cli) = fake(&status, &format!("{print}{PLAN}"));
+        assert_eq!(plan_goal(&cli, &Cancellable::default()), Ok(planned()));
+
+        let recorded = |folder: &TempDir, name| {
+            let path = folder.path().join(name);
+            fs::read_to_string(path).unwrap()
+        };
+        let input: Value = serde_json::from_str(&recorded(&goal_folder, "stdin")).unwrap();
+        assert_eq!(input["goal"], "영어 시험");
+        assert_eq!(input["notes"], "주말만 가능");
+
+        let args = |folder, name| -> Vec<String> {
+            let args = recorded(folder, name);
+            let mut args: Vec<_> = args.split('\0').map(str::to_owned).collect();
+            // The only part that differs between two calls is the name of a temporary folder.
+            let settings = args.iter().position(|arg| arg == "--settings").unwrap() + 1;
+            let mut value: Value = serde_json::from_str(&args[settings]).unwrap();
+            assert!(value["env"]["ANTHROPIC_CONFIG_DIR"].is_string());
+            value["env"]["ANTHROPIC_CONFIG_DIR"] = "".into();
+            args[settings] = value.to_string();
+            args
+        };
+        let status_args = |folder| args(folder, "status-args");
+        assert_eq!(status_args(&goal_folder), status_args(&memo_folder));
+        let mut expected = args(&memo_folder, "print-args");
+        for (name, value) in [
+            ("--json-schema", goal_ai::schema().to_string()),
+            ("--system-prompt", goal_ai::INSTRUCTIONS.to_owned()),
+        ] {
+            let index = expected.iter().position(|arg| arg == name).unwrap();
+            expected[index + 1] = value;
+        }
+        assert_eq!(args(&goal_folder, "print-args"), expected);
+        for name in ["status-env", "print-env"] {
+            assert_eq!(recorded(&goal_folder, name), recorded(&memo_folder, name));
+        }
+    }
+
+    #[test]
+    fn a_goal_is_not_sent_without_a_subscription_or_with_a_custom_configuration() {
+        let print = format!("touch \"$folder/sent\"\n{PLAN}");
+        let status = r#"echo '{"authMethod":"api_key"}'"#;
+        let (folder, cli) = fake(status, &print);
+        let refused = plan_goal(&cli, &Cancellable::default());
+        assert_eq!(refused, Err(AiError::NotSubscription));
+        assert!(!folder.path().join("sent").exists());
+
+        let (folder, cli) = fake(LOGGED_IN, &print);
+        let config = folder.path().join("config.json");
+        fs::write(&config, r#"{"env":{"SOME_VARIABLE":"1"}}"#).unwrap();
+        let refused = plan_goal(&cli, &Cancellable::default());
+        assert_eq!(refused, Err(AiError::CustomEnvironment(config)));
+        assert!(!folder.path().join("sent").exists());
+    }
+
+    #[test]
+    fn the_user_can_cancel_a_goal_call_at_any_time() {
+        let hang = "echo $$ > \"$folder/id\"; mv \"$folder/id\" \"$folder/own\"; sleep 600";
+        let print = format!("touch \"$folder/sent\"\n{hang}");
+        for (status, is_sent) in [(hang, false), (LOGGED_IN, true)] {
+            let (folder, cli) = fake(status, &print);
+            let own = folder.path().join("own");
+            let permission = Cancellable::default();
+            thread::scope(|scope| {
+                let call = scope.spawn(|| plan_goal(&cli, &permission));
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !own.exists() {
+                    assert!(Instant::now() < deadline);
+                    thread::yield_now();
+                }
+                permission.clone().cancel();
+                assert_eq!(call.join().unwrap(), Err(AiError::Cancelled));
+            });
+            assert!(is_gone(&own));
+            assert_eq!(folder.path().join("sent").exists(), is_sent);
         }
     }
 

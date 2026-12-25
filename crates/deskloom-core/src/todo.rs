@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Datelike, NaiveDate, SubsecRound, TimeZone, Utc};
 use serde::de::DeserializeOwned;
+use serde::Serialize;
 use serde_json::value::{to_raw_value, RawValue};
 use uuid::Uuid;
 
@@ -24,7 +25,7 @@ use crate::storage::{
 
 /// A calendar day of the years 1 to 9999, without a time or time zone, written as `YYYY-MM-DD`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Day(NaiveDate);
+pub struct Day(pub(crate) NaiveDate);
 
 impl Day {
     pub fn parse(text: &str) -> Option<Self> {
@@ -323,8 +324,8 @@ fn trimmed(title: &str) -> Result<String, TodoError> {
     }
 }
 
-/// Every key of the file, with its value as written.
-type Fields = BTreeMap<String, Box<RawValue>>;
+/// Every key of a JSON object, with its value as written.
+pub(crate) type Fields = BTreeMap<String, Box<RawValue>>;
 
 fn parse(path: &Path, data: &[u8]) -> Result<(Todo, Fields), StorageError> {
     let (todo, fields) = parse_under_any_name(path, data)?;
@@ -340,18 +341,10 @@ fn parse(path: &Path, data: &[u8]) -> Result<(Todo, Fields), StorageError> {
 }
 
 fn parse_under_any_name(path: &Path, data: &[u8]) -> Result<(Todo, Fields), StorageError> {
-    let error = |code, message: String| StorageError::new(code, path, message);
-    let invalid = |message: String| error(StorageErrorCode::Io, message);
-    let text = std::str::from_utf8(data)
-        .map_err(|cause| error(StorageErrorCode::NotUtf8, cause.to_string()))?;
-    let fields: Fields = serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))
-        .map_err(|cause| invalid(cause.to_string()))?;
-
+    let invalid = |message: String| StorageError::new(StorageErrorCode::Io, path, message);
+    let fields = parse_fields(path, data)?;
     let id: String = required(&fields, "id").map_err(invalid)?;
-    let id = Some(id)
-        .filter(|id| id.len() == 36)
-        .and_then(|id| Uuid::parse_str(&id).ok())
-        .ok_or_else(|| invalid("invalid id".into()))?;
+    let id = parse_id(&id).ok_or_else(|| invalid("invalid id".into()))?;
     let time = |text: String| parse_timestamp(&text).ok_or_else(|| invalid("invalid time".into()));
     let due: Option<String> = optional(&fields, "due").map_err(invalid)?;
     let completed_at: Option<String> = optional(&fields, "completedAt").map_err(invalid)?;
@@ -369,40 +362,61 @@ fn parse_under_any_name(path: &Path, data: &[u8]) -> Result<(Todo, Fields), Stor
     Ok((todo, fields))
 }
 
+pub(crate) fn parse_fields(path: &Path, data: &[u8]) -> Result<Fields, StorageError> {
+    let text = std::str::from_utf8(data)
+        .map_err(|error| StorageError::new(StorageErrorCode::NotUtf8, path, error.to_string()))?;
+    serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))
+        .map_err(|error| StorageError::new(StorageErrorCode::Io, path, error.to_string()))
+}
+
+pub(crate) fn parse_id(text: &str) -> Option<Uuid> {
+    let is_hyphenated = text.len() == 36;
+    Uuid::parse_str(text).ok().filter(|_| is_hyphenated)
+}
+
 /// `None` if the key is missing or null.
-fn optional<T: DeserializeOwned>(fields: &Fields, key: &str) -> Result<Option<T>, String> {
+pub(crate) fn optional<T: DeserializeOwned>(
+    fields: &Fields,
+    key: &str,
+) -> Result<Option<T>, String> {
     fields.get(key).map_or(Ok(None), |value| {
         serde_json::from_str(value.get()).map_err(|error| format!("{key}: {error}"))
     })
 }
 
-fn required<T: DeserializeOwned>(fields: &Fields, key: &str) -> Result<T, String> {
+pub(crate) fn required<T: DeserializeOwned>(fields: &Fields, key: &str) -> Result<T, String> {
     optional(fields, key)?.ok_or_else(|| format!("{key} is missing"))
+}
+
+fn render(todo: &Todo, mut fields: Fields) -> Vec<u8> {
+    let id = todo.id.hyphenated().to_string().to_uppercase();
+    let completed_at = todo.completed_at.map(format_timestamp);
+    set(&mut fields, "completedAt", completed_at);
+    let created_at = format_timestamp(todo.created_at);
+    set(&mut fields, "createdAt", Some(created_at));
+    set(&mut fields, "due", todo.due.map(|due| due.to_string()));
+    set(&mut fields, "id", Some(id));
+    set(&mut fields, "sourceMemoID", todo.source_memo_id.as_ref());
+    set(&mut fields, "title", Some(&todo.title));
+    render_fields(&fields)
+}
+
+/// Removes the key if there is no value.
+pub(crate) fn set(fields: &mut Fields, key: &str, value: Option<impl Serialize>) {
+    match value {
+        Some(value) => {
+            let value = to_raw_value(&value).expect("the value is always valid JSON");
+            fields.insert(key.to_owned(), value);
+        }
+        None => {
+            fields.remove(key);
+        }
+    }
 }
 
 /// The layout of the Swift app's `JSONEncoder`: sorted keys, ` : ` between key and value, no
 /// final newline, and no key for a missing value.
-fn render(todo: &Todo, mut fields: Fields) -> Vec<u8> {
-    let id = todo.id.hyphenated().to_string().to_uppercase();
-    let known = [
-        ("completedAt", todo.completed_at.map(format_timestamp)),
-        ("createdAt", Some(format_timestamp(todo.created_at))),
-        ("due", todo.due.map(|due| due.to_string())),
-        ("id", Some(id)),
-        ("sourceMemoID", todo.source_memo_id.clone()),
-        ("title", Some(todo.title.clone())),
-    ];
-    for (key, value) in known {
-        match value {
-            Some(value) => {
-                let value = to_raw_value(&value).expect("a string is always valid JSON");
-                fields.insert(key.to_owned(), value);
-            }
-            None => {
-                fields.remove(key);
-            }
-        }
-    }
+pub(crate) fn render_fields(fields: &Fields) -> Vec<u8> {
     let lines: Vec<_> = fields
         .iter()
         .map(|(key, value)| format!("  {} : {value}", serde_json::Value::from(key.as_str())))

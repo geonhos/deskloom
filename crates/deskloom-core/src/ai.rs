@@ -1,7 +1,9 @@
-//! What an AI is asked about a memo, and what is accepted from its answer. Runs nothing itself.
+//! What an AI is asked about a memo, and what is accepted from its answer. Also the errors and the
+//! permission of every call to an AI. Runs nothing itself.
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::NaiveDate;
 use serde::Serialize;
@@ -36,11 +38,13 @@ const MAX_SUMMARY: usize = 500;
 const MAX_TODOS: usize = 20;
 const MAX_TODO_TITLE: usize = 200;
 
-/// The UI chooses its own text for each. None of them holds text of the memo or the answer.
+/// The UI chooses its own text for each. None of them holds text of the user or the answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AiError {
     /// The user did not agree that memos are sent, or no longer does.
     NoConsent,
+    /// The user cancelled the call.
+    Cancelled,
     /// The memo's file changed after the memo was loaded, or cannot be read.
     MemoChanged,
     ExcludedFromAi,
@@ -52,7 +56,7 @@ pub enum AiError {
     /// use in place of one. Nothing was sent.
     NotSubscription,
     /// This configuration file of the CLI sets environment variables, or cannot be read. They could
-    /// send the memo elsewhere or bill it as API use, so nothing was started.
+    /// send the input elsewhere or bill it as API use, so nothing was started.
     CustomEnvironment(PathBuf),
     /// The subscription allows no more use until its limit resets.
     UsageLimit,
@@ -66,13 +70,14 @@ impl fmt::Display for AiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoConsent => f.write_str("the user did not agree to send memos"),
+            Self::Cancelled => f.write_str("the user cancelled the call"),
             Self::MemoChanged => f.write_str("the memo changed since it was read"),
             Self::ExcludedFromAi => f.write_str("the memo is excluded from AI"),
             Self::EmptyMemo => f.write_str("the memo is empty"),
             Self::CliNotInstalled => f.write_str("the AI CLI is not installed"),
             Self::NotLoggedIn => f.write_str("the AI CLI is not logged in"),
             Self::CustomEnvironment(path) => {
-                write!(f, "{} may change where memos go", path.display())
+                write!(f, "{} may change where the input goes", path.display())
             }
             Self::NotSubscription => f.write_str("the AI CLI could use API billing"),
             Self::UsageLimit => f.write_str("the usage limit is reached"),
@@ -87,12 +92,48 @@ impl std::error::Error for AiError {}
 
 /// The user's permission for one call, which can end while the call runs.
 pub trait Permission {
-    /// Runs `start`, which starts the process that gets the memo, only if the memo may still be
+    /// Runs `start`, which starts the process that gets the input, only if that may still be
     /// sent. The permission cannot end between that decision and the end of `start`.
     fn send(&self, start: &mut dyn FnMut()) -> Result<(), AiError>;
 
     /// Fails once the call must stop. Asked again and again while a process runs.
     fn check(&self) -> Result<(), AiError>;
+}
+
+/// The permission for a call that needs only the user's request, until the user cancels it. Clones
+/// share the state, so one can cancel while the call uses another. Use a new one for each call.
+#[derive(Debug, Clone, Default)]
+pub struct Cancellable(Arc<Mutex<bool>>);
+
+impl Cancellable {
+    /// Ends the permission for good. A call whose process has not started for the input never sends
+    /// it. A running one fails with [`AiError::Cancelled`] soon after, and can still be sending its
+    /// input until then.
+    pub fn cancel(&self) {
+        *self.lock() = true;
+    }
+
+    fn lock(&self) -> MutexGuard<'_, bool> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Permission for Cancellable {
+    fn send(&self, start: &mut dyn FnMut()) -> Result<(), AiError> {
+        let is_cancelled = self.lock();
+        if *is_cancelled {
+            return Err(AiError::Cancelled);
+        }
+        start();
+        Ok(())
+    }
+
+    fn check(&self) -> Result<(), AiError> {
+        match *self.lock() {
+            true => Err(AiError::Cancelled),
+            false => Ok(()),
+        }
+    }
 }
 
 /// The input that `INSTRUCTIONS` describe. Refuses a memo that must not or need not be sent.
@@ -172,7 +213,7 @@ pub fn parse_answer(answer: &Value) -> Result<TidyResult, AiError> {
 
 /// The text on one line and without control characters, cut after `limit` characters. `None` if
 /// nothing is left.
-fn text(value: &Value, limit: usize) -> Option<String> {
+pub(crate) fn text(value: &Value, limit: usize) -> Option<String> {
     let words: Vec<_> = value
         .as_str()?
         .split(|c: char| c.is_whitespace() || c.is_control())
@@ -188,6 +229,10 @@ fn text(value: &Value, limit: usize) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
     use tempfile::TempDir;
 
     use super::*;
@@ -307,5 +352,38 @@ mod tests {
         ] {
             assert_eq!(parse_answer(&answer), Err(AiError::UnusableAnswer));
         }
+    }
+
+    #[test]
+    fn a_cancelled_call_sends_nothing() {
+        let permission = Cancellable::default();
+        let mut sent = 0;
+        assert_eq!(permission.check(), Ok(()));
+        assert_eq!(permission.send(&mut || sent += 1), Ok(()));
+        permission.clone().cancel();
+        assert_eq!(permission.check(), Err(AiError::Cancelled));
+        let refused = permission.send(&mut || sent += 1);
+        assert_eq!(refused, Err(AiError::Cancelled));
+        assert_eq!(sent, 1);
+    }
+
+    #[test]
+    fn a_cancellation_waits_for_a_start_that_was_just_allowed() {
+        let permission = Cancellable::default();
+        let (sender, receiver) = mpsc::channel();
+        thread::scope(|scope| {
+            let sent = permission.send(&mut || {
+                let (permission, sender) = (permission.clone(), sender.clone());
+                scope.spawn(move || {
+                    permission.cancel();
+                    sender.send(()).unwrap();
+                });
+                // It can only be too early if the lock is not held.
+                let early = receiver.recv_timeout(Duration::from_millis(200));
+                assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
+            });
+            assert_eq!(sent, Ok(()));
+            receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+        });
     }
 }

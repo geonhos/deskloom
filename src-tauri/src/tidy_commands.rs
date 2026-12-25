@@ -359,7 +359,8 @@ fn nothing_to_undo() -> TidyFailure {
 impl From<AiError> for TidyFailure {
     fn from(error: AiError) -> Self {
         let code = match &error {
-            AiError::NoConsent => TidyFailureCode::NoConsent,
+            // A tidy is stopped by a withdrawal, not cancelled.
+            AiError::NoConsent | AiError::Cancelled => TidyFailureCode::NoConsent,
             AiError::MemoChanged => TidyFailureCode::Conflict,
             AiError::ExcludedFromAi => TidyFailureCode::Excluded,
             AiError::EmptyMemo => TidyFailureCode::Empty,
