@@ -478,6 +478,7 @@ test("a similar date whose answer was lost is not added again", async () => {
   lostAnswer = { code: "internal" };
   await click("1회 필기시험 그래도 넣기");
   expect(alerts()[0]).toContain("이미 캘린더에 들어갔을 수 있습니다.");
+  expect(document.body.textContent).not.toContain("비슷한 일정이 있어");
   await click("1회 필기시험 그래도 넣기");
   expect(row("필기").textContent).toContain("이미 캘린더에 있습니다.");
   expect(inCalendar).toEqual(["운전면허 1회 필기시험"]);

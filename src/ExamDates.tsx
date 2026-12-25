@@ -41,7 +41,7 @@ export type FoundDates = { found?: Found; added: string[] };
 type Result = Found | Exclude<Answer, { status: "found" }>;
 
 type Outcome = Record<"added" | "alreadyThere", number> & {
-  failed: { title: string; error: unknown }[];
+  failed: { key: number; title: string; error: unknown }[];
 };
 
 /** Tells a date from the others of a goal, also if another search gives it another title. */
@@ -127,7 +127,7 @@ export function useExamSearch(start?: FoundDates) {
         setAdded((all) => [...all, dateKey(found.exam, item)]);
         outcome[answer.status]++;
       } catch (error) {
-        outcome.failed.push({ title: item.title, error });
+        outcome.failed.push({ key: item.key, title: item.title, error });
       }
     }
     setOutcome(outcome);
@@ -420,13 +420,14 @@ function UseAsEnd({ day, goalEnd }: { day: string; goalEnd: GoalEnd }) {
 type AddProps = Pick<ExamDatesProps, "exam" | "version" | "onChange"> & { isBusy: boolean };
 
 function AddToCalendar({ exam, version, isBusy, onChange }: AddProps) {
+  const { outcome } = exam;
   const { data, error, reload } = useLoad(getAccess, version);
   const status = error === undefined ? data?.events : undefined;
   return (
     <div className="exam-add">
-      {exam.outcome && <AddOutcome
-          outcome={exam.outcome}
-          waiting={exam.found?.items.filter(isWaiting).length ?? 0}
+      {outcome && <AddOutcome
+          outcome={outcome}
+          waiting={exam.found?.items.filter((item) => isWaiting(item, outcome)).length ?? 0}
         />}
       {error !== undefined && <ErrorNotice error={error} onRetry={reload} />}
       {status === "fullAccess" && (
@@ -444,9 +445,9 @@ function AddToCalendar({ exam, version, isBusy, onChange }: AddProps) {
   );
 }
 
-/** Whether the user has yet to decide on it. */
-const isWaiting = ({ isChosen, inCalendar, similar }: Item) =>
-  isChosen && !inCalendar && similar !== undefined;
+/** Whether the user has yet to decide on it. One that failed is named with its reason instead. */
+const isWaiting = ({ key, isChosen, inCalendar, similar }: Item, { failed }: Outcome) =>
+  isChosen && !inCalendar && similar !== undefined && !failed.some((item) => item.key === key);
 
 type AddOutcomeProps = { outcome: Outcome; waiting: number };
 
