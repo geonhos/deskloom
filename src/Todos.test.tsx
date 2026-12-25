@@ -56,6 +56,7 @@ beforeEach(() => {
   mockIPC(
     (command, args) => {
       if (command === "calendar_access") return { events: "denied", reminders: "denied" };
+      if (command === "list_today_goal_tasks") return { tasks: [], unreadable: 0 };
       if (command === "list_today_reminders") return { access: "denied", reminders: [] };
       if (command === "list_memos") return { memos, unreadable: 0 };
       if (command === "list_todos") {
@@ -352,6 +353,18 @@ test("a failed load can be retried", async () => {
   failure = undefined;
   await click(button("다시 시도"));
   expect(rows()).toHaveLength(3);
+});
+
+test("the view does not say that it is empty next to a failed read", async () => {
+  stored.todos = [];
+  await open();
+  expect(text()).toContain("오늘 할 일이 없습니다.");
+
+  failure = { code: "io", of: "list" };
+  await focusWindow();
+
+  expect(text()).toContain("할 일 파일을 읽거나 쓰지 못했습니다.");
+  expect(text()).not.toContain("오늘 할 일이 없습니다.");
 });
 
 test("the list is read again when the window gets focus", async () => {

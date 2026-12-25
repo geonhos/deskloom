@@ -55,6 +55,7 @@ beforeEach(() => {
   mockIPC(
     (command, args) => {
       if (command === "calendar_access") return { events: "denied", reminders: "denied" };
+      if (command === "list_today_goal_tasks") return { tasks: [], unreadable: 0 };
       if (command === "list_today_reminders") return { access: "denied", reminders: [] };
       // Each answer is taken when the call is made, as a slow one would be.
       const answer = <T,>(value: T, queue: (() => void)[] | undefined) =>

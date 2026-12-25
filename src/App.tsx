@@ -24,6 +24,11 @@ export function App() {
   /** Goes up when the memo view can have changed the todos or the trash. */
   const [tidyCount, setTidyCount] = useState(0);
   const [taken, setTaken] = useState<string>();
+  /** Goes up when a goal or one of its tasks was saved, in either view that shows them. */
+  const [goalChanges, setGoalChanges] = useState(0);
+  const countGoalChange = useCallback(() => setGoalChanges((current) => current + 1), []);
+  /** The goal that the todos asked to open. */
+  const [openedGoal, setOpenedGoal] = useState<{ id: string }>();
   const access = useLoad(getAccess, version);
   const [view, setView] = useState<keyof typeof VIEWS>("memos");
   // Mounted on the first visit, which puts the focus in its quick add.
@@ -138,17 +143,29 @@ export function App() {
       <div hidden={isSearching || view !== "todos"}>
         {hasShownTodos && (
           <Todos
-            version={version + tidyCount}
+            version={version + tidyCount + goalChanges}
             asked={todosAsked}
             onChange={refresh}
             taken={taken}
             onTaken={setTaken}
+            onGoalsChange={countGoalChange}
+            onOpenGoal={(id) => {
+              show("goals");
+              setOpenedGoal({ id });
+            }}
           />
         )}
       </div>
       <div hidden={isSearching || view !== "goals"}>
         {hasShownGoals && (
-          <Goals version={version + tidyCount} onChange={refresh} taken={taken} onTaken={setTaken} />
+          <Goals
+            version={version + tidyCount + goalChanges}
+            asked={openedGoal}
+            onSaved={countGoalChange}
+            onChange={refresh}
+            taken={taken}
+            onTaken={setTaken}
+          />
         )}
       </div>
       <div hidden={isSearching || view !== "calendar"}>
