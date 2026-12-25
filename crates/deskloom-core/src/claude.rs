@@ -1,5 +1,5 @@
-//! Tidies a memo or plans a goal with the Claude Code CLI that the user installed, on the user's
-//! subscription. Not for iOS, which cannot start a process.
+//! Tidies a memo, plans a goal or finds the dates of an exam with the Claude Code CLI that the user
+//! installed, on the user's subscription. Not for iOS, which cannot start a process.
 
 use std::env;
 use std::ffi::OsStr;
@@ -20,6 +20,7 @@ use serde_json::{json, Map, Value};
 use tempfile::TempDir;
 
 use crate::ai::{self, AiError, Permission};
+use crate::exam_ai::{self, ExamDates, ExamRequest};
 use crate::goal::NewTask;
 use crate::goal_ai::{self, PlanRequest};
 use crate::memo::Memo;
@@ -28,9 +29,21 @@ use crate::tidy::TidyResult;
 /// An alias of the CLI for its newest model of this family.
 pub const DEFAULT_MODEL: &str = "sonnet";
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+/// Real searches took up to 64 seconds.
+pub const DEFAULT_WEB_TIMEOUT: Duration = Duration::from_secs(240);
 
 /// Real answers have a few kilobytes.
 const MAX_OUTPUT: usize = 1024 * 1024;
+/// The stream repeats all that the searches returned: about 15 KB for one, and the CLI stops after
+/// 200 of them.
+const MAX_WEB_OUTPUT: usize = 8 * 1024 * 1024;
+
+/// The only tool that a call can get. It asks Anthropic, and nothing on this computer.
+///
+/// Not `WebFetch`: the CLI tells the model the email address of the account in every call, and has
+/// no switch for that. A page could have the model put it into an address, and fetching that would
+/// send it to whoever wrote the page.
+const WEB_TOOLS: &str = "WebSearch";
 
 /// How long a call can go on after its permission ended.
 const CHECK_INTERVAL: Duration = Duration::from_millis(50);
@@ -57,14 +70,25 @@ const KEPT_VARIABLES: [&str; 16] = [
     "SSL_CERT_FILE",
 ];
 
+/// What the model can use in a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tools {
+    None,
+    /// [`WEB_TOOLS`]. Only for a call whose input may become public, because the model can put
+    /// what it knows into a search.
+    Web,
+}
+
 /// Calls block until the CLI is done, up to the timeout, so never make them on the UI thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaudeCli {
     pub program: PathBuf,
     /// An alias or a full model name.
     pub model: String,
-    /// For one whole call.
+    /// For one whole call without the web.
     pub timeout: Duration,
+    /// For one whole call that searches the web.
+    pub web_timeout: Duration,
     /// Where the CLI keeps its own configuration. A missing file is fine.
     config_files: Vec<PathBuf>,
 }
@@ -75,6 +99,7 @@ impl ClaudeCli {
             program: program.into(),
             model: DEFAULT_MODEL.to_owned(),
             timeout: DEFAULT_TIMEOUT,
+            web_timeout: DEFAULT_WEB_TIMEOUT,
             config_files: config_files(
                 env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
                 env::var_os("HOME").map(PathBuf::from),
@@ -107,8 +132,10 @@ impl ClaudeCli {
         permission: &dyn Permission,
     ) -> Result<TidyResult, AiError> {
         let input = ai::input(memo, today, categories)?;
-        let answer = self.ask(ai::INSTRUCTIONS, &ai::schema(), input, permission)?;
-        ai::parse_answer(&answer)
+        let schema = ai::schema();
+        let (status, output) =
+            self.run(Tools::None, ai::INSTRUCTIONS, &schema, input, permission)?;
+        ai::parse_answer(&answer(status, &output)?)
     }
 
     /// Sends the goal and its tasks to Anthropic like [`Self::tidy`], and returns the proposed
@@ -120,19 +147,52 @@ impl ClaudeCli {
     ) -> Result<Vec<NewTask>, AiError> {
         let input = request.input().to_owned();
         let schema = goal_ai::schema();
-        let answer = self.ask(goal_ai::INSTRUCTIONS, &schema, input, permission)?;
-        request.parse_answer(&answer)
+        let (status, output) = self.run(
+            Tools::None,
+            goal_ai::INSTRUCTIONS,
+            &schema,
+            input,
+            permission,
+        )?;
+        request.parse_answer(&answer(status, &output)?)
     }
 
-    /// One whole call, with every check before it. Text of the user belongs only in `input`, because
-    /// other processes may see `instructions` and `schema`.
-    fn ask(
+    /// Has Claude search the web for the dates of an exam. Sends the name of the exam and the day
+    /// to Anthropic like [`Self::tidy`], and Claude can put them into searches. Saves nothing.
+    pub fn find_exam_dates(
         &self,
+        request: &ExamRequest,
+        permission: &dyn Permission,
+    ) -> Result<ExamDates, AiError> {
+        let input = request.input().to_owned();
+        let schema = exam_ai::schema();
+        let (status, output) = self.run(
+            Tools::Web,
+            exam_ai::INSTRUCTIONS,
+            &schema,
+            input,
+            permission,
+        )?;
+        let (answer, pages) = web_answer(status, &output)?;
+        request.parse_answer(&answer, &pages)
+    }
+
+    /// One whole call, with every check before it. Returns what the CLI printed: one JSON object, or
+    /// with [`Tools::Web`] one on each line. Text of the user belongs only in `input`, because other
+    /// processes may see `instructions` and `schema`.
+    fn run(
+        &self,
+        tools: Tools,
         instructions: &'static str,
         schema: &Value,
         input: String,
         permission: &dyn Permission,
-    ) -> Result<Value, AiError> {
+    ) -> Result<(ExitStatus, Vec<u8>), AiError> {
+        let (names, format, timeout, limit) = match tools {
+            Tools::None => ("", "json", self.timeout, MAX_OUTPUT),
+            // Only the stream shows which tools ran and what they returned.
+            Tools::Web => (WEB_TOOLS, "stream-json", self.web_timeout, MAX_WEB_OUTPUT),
+        };
         if self.config_files.is_empty() {
             let message = "unknown configuration folder";
             return Err(AiError::CliFailed(message.into()));
@@ -140,28 +200,34 @@ impl ClaudeCli {
         self.config_files
             .iter()
             .try_for_each(|path| check_config(path))?;
-        let deadline = Instant::now() + self.timeout;
+        let deadline = Instant::now() + timeout;
         let folders = Folders::new().map_err(|error| failed("temporary folder", &error))?;
 
         let mut status = self.command(&folders);
         status.args(["auth", "status"]);
         let child = start(&mut status)?;
-        let (_, output) = finish(child, String::new(), deadline, permission)?;
+        let (_, output) = finish(child, String::new(), deadline, MAX_OUTPUT, permission)?;
         check_login(&output)?;
 
         let mut print = self.command(&folders);
         print
             .args(["--print", "--model", &self.model])
-            .args(["--tools", "", "--strict-mcp-config"])
+            .args(["--tools", names, "--strict-mcp-config"])
             .args(["--safe-mode", "--disable-slash-commands"])
-            .args(["--no-session-persistence", "--output-format", "json"])
+            .args(["--no-session-persistence", "--output-format", format])
             .args(["--json-schema", &schema.to_string()])
             .args(["--system-prompt", instructions]);
+        if tools == Tools::Web {
+            print
+                // Print mode refuses the stream without it.
+                .arg("--verbose")
+                // Print mode denies a tool that would ask, and this one asks.
+                .args(["--allowedTools", WEB_TOOLS]);
+        }
         let mut child = None;
         permission.send(&mut || child = Some(start(&mut print)))?;
         let child = child.unwrap_or_else(|| Err(AiError::CliFailed("not started".into())))?;
-        let (status, output) = finish(child, input, deadline, permission)?;
-        answer(status, &output)
+        finish(child, input, deadline, limit, permission)
     }
 
     fn command(&self, folders: &Folders) -> Command {
@@ -295,9 +361,10 @@ fn finish(
     mut child: Child,
     input: String,
     deadline: Instant,
+    limit: usize,
     permission: &dyn Permission,
 ) -> Result<(ExitStatus, Vec<u8>), AiError> {
-    let result = exchange(&mut child, input, deadline, permission);
+    let result = exchange(&mut child, input, deadline, limit, permission);
     if result.is_err() {
         // The child is not reaped yet, so the id is still its own.
         let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
@@ -310,6 +377,7 @@ fn exchange(
     child: &mut Child,
     input: String,
     deadline: Instant,
+    limit: usize,
     permission: &dyn Permission,
 ) -> Result<(ExitStatus, Vec<u8>), AiError> {
     permission.check()?;
@@ -324,7 +392,7 @@ fn exchange(
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         let mut output = Vec::new();
-        let read = stdout.take(MAX_OUTPUT as u64 + 1).read_to_end(&mut output);
+        let read = stdout.take(limit as u64 + 1).read_to_end(&mut output);
         let _ = sender.send(read.map(|_| output));
     });
     let output = loop {
@@ -335,7 +403,7 @@ fn exchange(
             Err(_) => return Err(AiError::Timeout),
         }
     };
-    if output.len() > MAX_OUTPUT {
+    if output.len() > limit {
         return Err(AiError::UnusableAnswer);
     }
     // It closed its output, so it is about to end.
@@ -374,9 +442,13 @@ fn check_login(output: &[u8]) -> Result<(), AiError> {
     }
 }
 
-/// The structured answer in the JSON that the CLI printed. A failed request is in there too.
+/// The structured answer in the JSON that the CLI printed.
 fn answer(status: ExitStatus, output: &[u8]) -> Result<Value, AiError> {
-    let mut output: Value = serde_json::from_slice(output).unwrap_or_default();
+    structured(status, serde_json::from_slice(output).unwrap_or_default())
+}
+
+/// The structured answer in the CLI's result. A failed request is in there too.
+fn structured(status: ExitStatus, mut output: Value) -> Result<Value, AiError> {
     let api_status = output["api_error_status"].as_u64();
     let message = output["result"].as_str().unwrap_or_default();
     // `api_error` is not documented. The message is, with the name of the limit after it.
@@ -402,10 +474,61 @@ fn answer(status: ExitStatus, output: &[u8]) -> Result<Value, AiError> {
     }
 }
 
+/// The structured answer in the stream that the CLI printed, and the addresses of the pages that the
+/// searches returned. Refuses an answer if the model had another tool than
+/// [`WEB_TOOLS`].
+fn web_answer(status: ExitStatus, output: &[u8]) -> Result<(Value, Vec<String>), AiError> {
+    /// The CLI's own tool, which takes the structured answer.
+    const ANSWER_TOOL: &str = "StructuredOutput";
+
+    fn list(value: &Value) -> impl Iterator<Item = &Value> {
+        value.as_array().into_iter().flatten()
+    }
+
+    let messages: Vec<Value> = output
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .collect();
+    let of_type = |name| {
+        messages
+            .iter()
+            .filter(move |message| message["type"] == name)
+    };
+    // First, because a call that failed may have printed nothing else.
+    let result = of_type("result").next_back().cloned();
+    let answer = structured(status, result.unwrap_or_default())?;
+
+    let available = of_type("system")
+        .find(|message| message["subtype"] == "init")
+        .and_then(|message| message["tools"].as_array())
+        .ok_or(AiError::UnusableAnswer)?;
+    let used = of_type("assistant")
+        .flat_map(|message| list(&message["message"]["content"]))
+        .filter(|part| part["type"] == "tool_use")
+        .map(|part| &part["name"]);
+    let is_expected = |tool: &Value| {
+        let mut expected = WEB_TOOLS.split(',').chain([ANSWER_TOOL]);
+        expected.any(|name| tool == name)
+    };
+    if !available.iter().chain(used).all(is_expected) {
+        return Err(AiError::CliFailed("unexpected tool".into()));
+    }
+
+    // Only the fields that the CLI fills in, not the text, because a page can write anything there.
+    let pages = of_type("user")
+        .flat_map(|message| list(&message["tool_use_result"]["results"]))
+        .flat_map(|search| list(&search["content"]))
+        .filter_map(|page| page["url"].as_str())
+        .map(str::to_owned)
+        .collect();
+    Ok((answer, pages))
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::symlink;
 
+    use chrono::{DateTime, Utc};
     use rustix::io::Errno;
     use rustix::process::test_kill_process;
 
@@ -856,44 +979,253 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_goal_is_not_sent_without_a_subscription_or_with_a_custom_configuration() {
-        let print = format!("touch \"$folder/sent\"\n{PLAN}");
-        let status = r#"echo '{"authMethod":"api_key"}'"#;
-        let (folder, cli) = fake(status, &print);
-        let refused = plan_goal(&cli, &Cancellable::default());
-        assert_eq!(refused, Err(AiError::NotSubscription));
-        assert!(!folder.path().join("sent").exists());
+    /// The calls that need only the user's request. They return the error of the call.
+    type Call = fn(&ClaudeCli, &dyn Permission) -> Option<AiError>;
+    const CALLS: [Call; 2] = [
+        |cli, permission| plan_goal(cli, permission).err(),
+        |cli, permission| find_exam_dates(cli, permission).err(),
+    ];
 
-        let (folder, cli) = fake(LOGGED_IN, &print);
-        let config = folder.path().join("config.json");
-        fs::write(&config, r#"{"env":{"SOME_VARIABLE":"1"}}"#).unwrap();
-        let refused = plan_goal(&cli, &Cancellable::default());
-        assert_eq!(refused, Err(AiError::CustomEnvironment(config)));
-        assert!(!folder.path().join("sent").exists());
+    #[test]
+    fn a_goal_or_an_exam_is_not_sent_without_a_subscription_or_with_a_custom_configuration() {
+        for call in CALLS {
+            let print = "touch \"$folder/sent\"";
+            let status = r#"echo '{"authMethod":"api_key"}'"#;
+            let (folder, cli) = fake(status, print);
+            let refused = call(&cli, &Cancellable::default());
+            assert_eq!(refused, Some(AiError::NotSubscription));
+            assert!(!folder.path().join("sent").exists());
+
+            let (folder, cli) = fake(LOGGED_IN, print);
+            let config = folder.path().join("config.json");
+            fs::write(&config, r#"{"env":{"SOME_VARIABLE":"1"}}"#).unwrap();
+            let refused = call(&cli, &Cancellable::default());
+            assert_eq!(refused, Some(AiError::CustomEnvironment(config)));
+            assert!(!folder.path().join("sent").exists());
+        }
     }
 
     #[test]
-    fn the_user_can_cancel_a_goal_call_at_any_time() {
+    fn the_user_can_cancel_a_goal_or_an_exam_call_at_any_time() {
         let hang = "echo $$ > \"$folder/id\"; mv \"$folder/id\" \"$folder/own\"; sleep 600";
         let print = format!("touch \"$folder/sent\"\n{hang}");
-        for (status, is_sent) in [(hang, false), (LOGGED_IN, true)] {
+        let cases = [(hang, false), (LOGGED_IN, true)];
+        for (call, (status, is_sent)) in
+            CALLS.iter().flat_map(|call| cases.map(|case| (call, case)))
+        {
             let (folder, cli) = fake(status, &print);
             let own = folder.path().join("own");
             let permission = Cancellable::default();
             thread::scope(|scope| {
-                let call = scope.spawn(|| plan_goal(&cli, &permission));
+                let call = scope.spawn(|| call(&cli, &permission));
                 let deadline = Instant::now() + Duration::from_secs(10);
                 while !own.exists() {
                     assert!(Instant::now() < deadline);
                     thread::yield_now();
                 }
                 permission.clone().cancel();
-                assert_eq!(call.join().unwrap(), Err(AiError::Cancelled));
+                assert_eq!(call.join().unwrap(), Some(AiError::Cancelled));
             });
             assert!(is_gone(&own));
             assert_eq!(folder.path().join("sent").exists(), is_sent);
         }
+    }
+
+    const INIT: &str =
+        r#"{"type":"system","subtype":"init","tools":["StructuredOutput","WebSearch"]}"#;
+    /// One search that returned `/a` and `/b`, in the form of CLI 2.1.354.
+    const SEARCHED: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"WebSearch","input":{"query":"a"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","content":"Links: []"}]},"tool_use_result":{"query":"a","results":[{"tool_use_id":"1","content":[{"title":"A","url":"https://exam.example/a"},{"title":"B","url":"https://exam.example/b"}]},"text"]}}"#;
+
+    /// The result of an answer with one entry for each of these sources.
+    fn exam_result(sources: &[&str]) -> String {
+        let entries = sources.iter().map(|url| {
+            json!({
+                "kind": "exam",
+                "title": url,
+                "start": "2026-04-18",
+                "end": null,
+                "timeZone": null,
+                "sourceUrl": url,
+                "sourceTitle": "시험일정",
+                "isOfficial": true,
+            })
+        });
+        let answer = json!({
+            "status": "found",
+            "exam": "정보처리기사",
+            "candidates": [],
+            "entries": entries.collect::<Vec<_>>(),
+        });
+        json!({ "type": "result", "is_error": false, "structured_output": answer }).to_string()
+    }
+
+    /// A script that prints these lines.
+    fn stream(lines: &[&str]) -> String {
+        format!("cat > /dev/null; cat <<'END'\n{}\nEND", lines.join("\n"))
+    }
+
+    fn find_exam_dates(cli: &ClaudeCli, permission: &dyn Permission) -> Result<ExamDates, AiError> {
+        let now: DateTime<Utc> = "2026-03-10T00:00:00Z".parse().unwrap();
+        let request = ExamRequest::new("정보처리기사", &now).unwrap();
+        cli.find_exam_dates(&request, permission)
+    }
+
+    /// The sources of the entries that were taken.
+    fn sources(cli: &ClaudeCli) -> Result<Vec<String>, AiError> {
+        match find_exam_dates(cli, &Always)? {
+            ExamDates::Found { entries, .. } => {
+                Ok(entries.into_iter().map(|entry| entry.source.url).collect())
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_an_exam_call_gets_a_tool_and_only_the_search() {
+        let record = r#"
+            printf '%s\0' "$@" > "$folder/args"
+            env | sed 's/=.*//' | sort > "$folder/env"
+            cat > "$folder/stdin"
+        "#;
+        let exam = [INIT, SEARCHED, &exam_result(&["https://exam.example/a"])];
+        let (memo_schema, goal_schema) = (ai::schema().to_string(), goal_ai::schema().to_string());
+        let exam_schema = exam_ai::schema().to_string();
+        type Check = fn(&ClaudeCli);
+        let tidied: Check = |cli| assert_eq!(tidy(cli, &memo("a")), Ok(titled("치과")));
+        let planned: Check = |cli| assert_eq!(plan_goal(cli, &Always), Ok(planned()));
+        let searched: Check =
+            |cli| assert_eq!(sources(cli), Ok(vec!["https://exam.example/a".into()]));
+        let web = ["--verbose", "--allowedTools", "WebSearch"];
+        let mut environments = Vec::new();
+        for (reply, check, tools, format, schema, instructions, more) in [
+            (
+                REPLY.into(),
+                tidied,
+                "",
+                "json",
+                memo_schema,
+                ai::INSTRUCTIONS,
+                &[][..],
+            ),
+            (
+                PLAN.into(),
+                planned,
+                "",
+                "json",
+                goal_schema,
+                goal_ai::INSTRUCTIONS,
+                &[][..],
+            ),
+            (
+                stream(&exam),
+                searched,
+                "WebSearch",
+                "stream-json",
+                exam_schema,
+                exam_ai::INSTRUCTIONS,
+                &web[..],
+            ),
+        ] {
+            let (folder, cli) = fake(LOGGED_IN, &format!("{record}\n{reply}"));
+            check(&cli);
+            let recorded = |name| fs::read_to_string(folder.path().join(name)).unwrap();
+            let args = recorded("args");
+            let mut args: Vec<_> = args.trim_end_matches('\0').split('\0').collect();
+            let settings: Value = serde_json::from_str(args.remove(3)).unwrap();
+            let variables = settings["env"].as_object().unwrap();
+            assert_eq!(variables["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1");
+            let names: Vec<_> = variables.keys().cloned().collect();
+            environments.push((names, recorded("env")));
+            let mut expected = vec![
+                "--setting-sources",
+                "",
+                "--settings",
+                "--print",
+                "--model",
+                "sonnet",
+                "--tools",
+                tools,
+                "--strict-mcp-config",
+                "--safe-mode",
+                "--disable-slash-commands",
+                "--no-session-persistence",
+                "--output-format",
+                format,
+                "--json-schema",
+                &schema,
+                "--system-prompt",
+                instructions,
+            ];
+            expected.extend(more);
+            assert_eq!(args, expected);
+            if !tools.is_empty() {
+                let input: Value = serde_json::from_str(&recorded("stdin")).unwrap();
+                assert_eq!(
+                    input,
+                    json!({ "exam": "정보처리기사", "today": "2026-03-10" })
+                );
+            }
+        }
+        assert_eq!(environments[0], environments[1]);
+        assert_eq!(environments[0], environments[2]);
+    }
+
+    #[test]
+    fn only_pages_that_the_search_returned_are_sources() {
+        // Text that claims to be a search result, and a search that failed.
+        let others = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"Links: [{\"url\":\"https://exam.example/c\"}]"}]},"tool_use_result":{"query":"b","results":["Links: [{\"url\":\"https://exam.example/c\"}]"]}}
+{"type":"user","message":{"content":[]},"tool_use_result":"Error: https://exam.example/d"}"#;
+        let result = exam_result(&[
+            "https://exam.example/a",
+            "https://exam.example/b",
+            "https://exam.example/c",
+            "https://exam.example/d",
+        ]);
+        let (_folder, cli) = fake(LOGGED_IN, &stream(&[INIT, SEARCHED, others, &result]));
+        let known = ["https://exam.example/a", "https://exam.example/b"].map(String::from);
+        assert_eq!(sources(&cli), Ok(known.to_vec()));
+    }
+
+    #[test]
+    fn an_answer_is_refused_if_another_tool_was_there_or_the_tools_are_unknown() {
+        let result = exam_result(&["https://exam.example/a"]);
+        let bash = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{}}]}}"#;
+        let with_fetch = INIT.replace(r#""WebSearch""#, r#""WebSearch","WebFetch""#);
+        let unexpected = AiError::CliFailed("unexpected tool".into());
+        for (init, used, expected) in [
+            (&*with_fetch, SEARCHED, unexpected.clone()),
+            (INIT, bash, unexpected),
+            ("", SEARCHED, AiError::UnusableAnswer),
+        ] {
+            let print = stream(&[init, SEARCHED, used, &result]);
+            let (_folder, cli) = fake(LOGGED_IN, &print);
+            assert_eq!(sources(&cli), Err(expected), "{init} {used}");
+        }
+    }
+
+    #[test]
+    fn a_failed_search_tells_why() {
+        let limit = r#"{"type":"result","is_error":true,"api_error":"usage_limit_reached"}"#;
+        for (lines, code, expected) in [
+            (vec![INIT, limit], 1, AiError::UsageLimit),
+            (vec![], 3, AiError::CliFailed("exit status: 3".into())),
+            (vec![INIT, SEARCHED], 0, AiError::UnusableAnswer),
+        ] {
+            let (_folder, cli) = fake(LOGGED_IN, &format!("{}\nexit {code}", stream(&lines)));
+            assert_eq!(sources(&cli), Err(expected));
+        }
+    }
+
+    #[test]
+    fn a_search_has_its_own_timeout() {
+        let result = exam_result(&["https://exam.example/a"]);
+        let (_folder, mut cli) = fake(LOGGED_IN, &stream(&[INIT, SEARCHED, &result]));
+        cli.timeout = Duration::ZERO;
+        assert_eq!(sources(&cli), Ok(vec!["https://exam.example/a".into()]));
+        assert_eq!(tidy(&cli, &memo("a")), Err(AiError::Timeout));
+        cli.web_timeout = Duration::ZERO;
+        assert_eq!(sources(&cli), Err(AiError::Timeout));
     }
 
     #[test]
@@ -910,6 +1242,18 @@ mod tests {
     #[test]
     fn endless_output_is_cut_off() {
         let (_folder, cli) = fake(LOGGED_IN, "exec yes");
+        assert_eq!(tidy(&cli, &memo("a")), Err(AiError::UnusableAnswer));
+        assert_eq!(sources(&cli), Err(AiError::UnusableAnswer));
+    }
+
+    #[test]
+    fn only_a_search_can_print_more_than_a_megabyte() {
+        let spaces = "head -c 7000000 /dev/zero | tr '\\0' ' '; echo";
+        let result = exam_result(&["https://exam.example/a"]);
+        let print = format!("{spaces}\n{}", stream(&[INIT, SEARCHED, &result]));
+        let (_folder, cli) = fake(LOGGED_IN, &print);
+        assert_eq!(sources(&cli), Ok(vec!["https://exam.example/a".into()]));
+        let (_folder, cli) = fake(LOGGED_IN, &format!("{spaces}\n{REPLY}"));
         assert_eq!(tidy(&cli, &memo("a")), Err(AiError::UnusableAnswer));
     }
 
