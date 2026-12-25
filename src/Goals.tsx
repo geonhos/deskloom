@@ -36,8 +36,8 @@ export function Goals({ version, onChange, taken, onTaken }: GoalsProps) {
   const [lastDeleted, setDeleted] = useState<Deleted>();
   // Without a notice when undo has nothing left to restore.
   const deleted = lastDeleted?.revision === taken ? undefined : lastDeleted;
-  // A second click can arrive before the state above is rendered.
-  const isRestoring = useRef(false);
+  /** The revision that is being taken out of the trash. A second click can arrive before the state above is rendered. */
+  const restoring = useRef<string>(undefined);
   const deletedNotice = useRef<HTMLDivElement>(null);
   /** The button of the list that gets the focus back, once: that of a goal, `"new"` or `"trash"`. */
   const refocus = useRef<string>(undefined);
@@ -101,8 +101,8 @@ export function Goals({ version, onChange, taken, onTaken }: GoalsProps) {
   }
 
   async function undoDelete(last: Deleted) {
-    if (isRestoring.current) return;
-    isRestoring.current = true;
+    if (restoring.current === last.revision) return;
+    restoring.current = last.revision;
     const notice = deletedNotice.current;
     setDeleted({ ...last, isBusy: true, error: undefined });
     // Another goal can be deleted meanwhile, and its notice stays.
@@ -118,7 +118,7 @@ export function Goals({ version, onChange, taken, onTaken }: GoalsProps) {
       settle({ ...last, isBusy: false, error: cause });
       void reload();
     }
-    isRestoring.current = false;
+    if (restoring.current === last.revision) restoring.current = undefined;
   }
 
   const newButton = (

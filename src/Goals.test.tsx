@@ -743,6 +743,17 @@ test("a second press on undo restores only once", async () => {
   expect(called("restore_goal")).toHaveLength(1);
 });
 
+test("a goal can be restored while another one still is", async () => {
+  held = { commands: ["restore_goal"], answers: [] };
+  await openGoal("자격증");
+  await click("목표 삭제");
+  await click("되돌리기");
+  await act(async () => find<HTMLButtonElement>(".memo-list button")[0].click());
+  await click("목표 삭제");
+  await click("되돌리기");
+  expect(called("restore_goal")).toHaveLength(2);
+});
+
 test("a finished undo leaves the focus where the user went", async () => {
   held = { commands: ["restore_goal"], answers: [] };
   await openGoal("자격증");
