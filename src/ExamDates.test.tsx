@@ -62,6 +62,7 @@ const RESULT: ExamEntry = {
 const goal = (id: string, title: string, end: string): Goal => ({
   id,
   revision: `${id}-1`,
+  planToken: `${id}-plan`,
   title,
   end,
   hoursPerWeek: null,
