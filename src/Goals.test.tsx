@@ -32,7 +32,9 @@ function goal(id: string, title: string, end: string, tasks: Task[], revision = 
     const ofWeek = tasks.filter((other) => other.week === week);
     return { week, done: ofWeek.filter(({ done }) => done).length, total: ofWeek.length };
   });
-  return { id, revision, title, end, hoursPerWeek: null, notes: null, tasks, weeks };
+  // As in the backend, completion does not change it.
+  const planToken = JSON.stringify([title, end, tasks.map((t) => [t.id, t.week, t.title])]);
+  return { id, revision, planToken, title, end, hoursPerWeek: null, notes: null, tasks, weeks };
 }
 
 const WEEKS = [
@@ -59,6 +61,10 @@ function run(command: string, args: Record<string, unknown>): unknown {
   const input = args.task as NewTask;
   const isTrash = ["restore_goal", "discard_goal"].includes(command);
   const current = stored.goals.find((other) => other.id === id);
+  const planToken = args.planToken as string | undefined;
+  if (!isTrash && planToken && current && current.planToken !== planToken) {
+    throw { code: "conflict", message: "" };
+  }
   if (!isTrash && id && !current) throw { code: "notFound", message: "" };
   if (!isTrash && revision && current?.revision !== revision) throw { code: "conflict", message: "" };
   const saveTask = (changes: Partial<Task>) =>
@@ -79,7 +85,10 @@ function run(command: string, args: Record<string, unknown>): unknown {
     }
     case "approve_goal_plan":
       return change(id, ({ tasks }) => ({
-        tasks: [...tasks.filter(({ done }) => done), ...newTasks()],
+        tasks: [
+          ...tasks.filter(({ id, done }) => done || (args.kept as string[]).includes(id)),
+          ...newTasks(),
+        ],
       }));
     case "edit_goal":
       return change(id, () => args.goal as Goal);
@@ -136,6 +145,7 @@ beforeEach(() => {
   mockIPC(
     async (command, args) => {
       if (command === "calendar_access") return { events: "denied", reminders: "denied" };
+      if (command === "list_today_goal_tasks") return { tasks: [], unreadable: 0 };
       if (command === "list_today_reminders") return { access: "denied", reminders: [] };
       if (command === "list_memos") return { memos: [], unreadable: 0 };
       if (command === "list_todos") return { todos: [], unreadable: 0 };
@@ -464,7 +474,7 @@ test("a new plan shows the done tasks as kept and replaces the open ones", async
   await openGoal("자격증");
   await click("다시 제안받기");
   expect(called("propose_goal_again")).toEqual([
-    { requestId: expect.any(String), id: "a", revision: "a-1" },
+    { requestId: expect.any(String), id: "a", planToken: expect.any(String) },
   ]);
   expect(find(".kept").map((kept) => kept.textContent)).toEqual([
     "완료해서 그대로 두는 할 일 1개책 사기",
@@ -475,7 +485,8 @@ test("a new plan shows the done tasks as kept and replaces the open ones", async
   expect(called("approve_goal_plan")).toEqual([
     {
       id: "a",
-      revision: "a-1",
+      planToken: expect.any(String),
+      kept: ["t1"],
       tasks: [
         { week: "2026-03-09", title: "시험 범위 확인" },
         { week: "2026-03-16", title: "기출 풀기" },
@@ -490,16 +501,56 @@ test("a new plan shows the done tasks as kept and replaces the open ones", async
   expect(shown()).toContain("새 계획을 저장했습니다.");
 });
 
+test("a task checked or unchecked after asking is kept, and the plan can be approved", async () => {
+  held = { commands: ["propose_goal_again"], answers: [] };
+  await openGoal("자격증");
+  await click("다시 제안받기");
+  // As the today view or another device does.
+  const setDone = (changes: Record<string, boolean>) =>
+    act(async () => {
+      change("a", ({ tasks }) => ({
+        tasks: tasks.map((task) => ({ ...task, done: changes[task.id] ?? task.done })),
+      }));
+      window.dispatchEvent(new Event("focus"));
+    });
+  const kept = () => find(".kept li").map((item) => item.textContent);
+
+  // While Claude is still running.
+  await setDone({ t1: false, t2: true });
+  await setDone({ t2: false });
+  await act(async () => held!.answers[0]());
+  const reopened = " · 완료를 취소했지만 그대로 둡니다";
+  expect(kept()).toEqual([`책 사기${reopened}`, `1장 읽기${reopened}`]);
+
+  // While the plan is open.
+  await setDone({ t3: true });
+  await setDone({ t3: false });
+  expect(kept()).toEqual([`책 사기${reopened}`, `1장 읽기${reopened}`, `2장 읽기${reopened}`]);
+
+  await click("승인");
+  expect(called("approve_goal_plan")[0].kept).toEqual(["t1", "t2", "t3"]);
+  expect(alerts()).toEqual([]);
+  expect(stored.goals[0].tasks.map(({ title, done }) => [title, done])).toEqual([
+    ["책 사기", false],
+    ["1장 읽기", false],
+    ["2장 읽기", false],
+    ["시험 범위 확인", false],
+    ["기출 풀기", false],
+  ]);
+});
+
 test("a conflict on approval keeps the plan, and the user can ask again", async () => {
   await openGoal("자격증");
   await click("다시 제안받기");
   await type(find(".plan-task input")[0], "고친 제목");
   // On another device.
-  change("a", ({ tasks }) => ({ tasks: tasks.map((task) => ({ ...task, done: true })) }));
+  change("a", ({ tasks }) => ({
+    tasks: tasks.map((task) => ({ ...task, title: `${task.title} 복습` })),
+  }));
   // The list is read again, but the plan is still for the old version.
   await act(async () => window.dispatchEvent(new Event("focus")));
   await click("승인");
-  expect(called("approve_goal_plan")[0].revision).toBe("a-1");
+  const first = called("approve_goal_plan")[0].planToken;
   expect(alerts()).toEqual([
     "그사이 목표나 할 일이 바뀌어 저장하지 않았습니다. 계획은 그대로 있습니다. 아래에서 다시 제안받으십시오.",
   ]);
@@ -507,11 +558,12 @@ test("a conflict on approval keeps the plan, and the user can ask again", async 
 
   proposed = [{ week: "2026-03-16", title: "마무리" }];
   await click("다시 제안받기");
-  expect(called("propose_goal_again")[1].revision).toBe("a-2");
+  const second = called("propose_goal_again")[1].planToken;
+  expect(second).not.toBe(first);
   expect(planned()).toEqual(["마무리"]);
   expect(alerts()).toEqual([]);
   await click("승인");
-  expect(called("approve_goal_plan")[1].revision).toBe("a-2");
+  expect(called("approve_goal_plan")[1].planToken).toBe(second);
   expect(row("마무리")).toBeDefined();
 });
 

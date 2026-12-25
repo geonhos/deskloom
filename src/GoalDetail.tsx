@@ -43,6 +43,8 @@ type GoalDetailProps = {
   isGone: boolean;
   isNew: boolean;
   isShown: boolean;
+  /** Each new request to open a goal puts the focus on the title of the one shown. */
+  asked: object | undefined;
   onSaved: (goal: Goal) => void;
   /** Rejects if the goal is still there. */
   onDelete: (goal: Goal) => Promise<void>;
@@ -53,7 +55,8 @@ type GoalDetailProps = {
 
 /** Stays mounted while hidden, so that open edits, a running call and a plan survive. */
 export function GoalDetail(props: GoalDetailProps) {
-  const { opened, listed, isGone, isNew, isShown, onSaved, onDelete, onReload, onClose } = props;
+  const { opened, listed, isGone, isNew, isShown, asked } = props;
+  const { onSaved, onDelete, onReload, onClose } = props;
   // Stays as it was last read when it is gone.
   const [goal, setGoal] = useState(listed ?? opened);
   if (listed && listed !== goal) setGoal(listed);
@@ -64,6 +67,8 @@ export function GoalDetail(props: GoalDetailProps) {
   // can arrive before the state above is rendered.
   const inFlight = useRef(false);
   const [error, setError] = useState<unknown>();
+  /** The tasks seen as done since the last call to Claude. */
+  const askedDone = useRef(new Set<string>());
   const [approveError, setApproveError] = useState<unknown>();
   const [saved, setSaved] = useState(isNew ? "목표를 저장했습니다." : undefined);
   /** The open edit of the goal, and what it started from. */
@@ -79,7 +84,7 @@ export function GoalDetail(props: GoalDetailProps) {
 
   useEffect(() => {
     if (isShown) title.current?.focus();
-  }, [isShown]);
+  }, [isShown, asked]);
 
   useEffect(() => {
     if (isEditing) editTitle.current?.focus();
@@ -140,16 +145,21 @@ export function GoalDetail(props: GoalDetailProps) {
     setSaved(undefined);
     setError(undefined);
     setApproveError(undefined);
-    const { id, revision } = goal;
+    const { id, planToken } = goal;
+    const done = new Set(goal.tasks.filter((task) => task.done).map((task) => task.id));
+    askedDone.current = done;
     void proposal
-      .ask((requestId) => proposeGoalAgain(requestId, id, revision), revision)
+      .ask((requestId) => proposeGoalAgain(requestId, id, planToken), { planToken, done })
       .then(onReload);
   }
 
   async function approve(tasks: NewTask[]) {
     proposal.clearNote();
     const isDone = await run(
-      async () => onSaved(await approveGoalPlan(goal.id, plan!.revision!, tasks)),
+      async () => {
+        const ids = kept.map((task) => task.id);
+        onSaved(await approveGoalPlan(goal.id, plan!.saved!.planToken, ids, tasks));
+      },
       setApproveError,
     );
     if (!isDone) return;
@@ -158,6 +168,11 @@ export function GoalDetail(props: GoalDetailProps) {
     setFocusRequest({ target: "title" });
   }
 
+  // Approval keeps what was seen as done, also after it is unchecked again.
+  for (const done of [plan?.saved?.done, isAsking ? askedDone.current : undefined]) {
+    for (const task of goal.tasks) if (task.done) done?.add(task.id);
+  }
+  const kept = goal.tasks.filter((task) => task.done || plan?.saved?.done.has(task.id));
   const today = localDay(new Date());
   const choices = weeksUntil(goal.end, today);
   // One list, so that a task that moves to another week stays the same element, with its focus.
@@ -277,7 +292,7 @@ export function GoalDetail(props: GoalDetailProps) {
           plan={plan}
           weeks={plan.weeks ?? []}
           end={goal.end}
-          kept={goal.tasks.filter((task) => task.done)}
+          kept={kept}
           titleRef={proposal.planTitle}
           isBusy={isBusy}
           isSaving={isWriting}

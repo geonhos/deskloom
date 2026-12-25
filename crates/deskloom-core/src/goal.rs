@@ -130,6 +130,27 @@ impl Goal {
     pub fn revision(&self) -> String {
         storage::revision(file_name(self.id).as_ref(), &self.disk_data)
     }
+
+    /// An opaque token for what a plan is made from: the details and each task's id, week and
+    /// title. Completing a task does not change it, and neither do keys that this version does not
+    /// know.
+    pub fn plan_token(&self) -> String {
+        let details = &self.details;
+        let tasks: Vec<_> = self
+            .tasks
+            .iter()
+            .map(|task| (id_text(task.id), task.week.to_string(), &task.title))
+            .collect();
+        let seen = (
+            &details.title,
+            details.end.to_string(),
+            details.hours_per_week,
+            &details.notes,
+            tasks,
+        );
+        let data = serde_json::to_vec(&seen).expect("strings and numbers are always valid JSON");
+        storage::revision(file_name(self.id).as_ref(), &data)
+    }
 }
 
 /// A goal whose file is in the `goals-trash` folder.
@@ -342,13 +363,24 @@ impl GoalStore {
         Ok(goal)
     }
 
-    /// Replaces the open tasks with those that the user approved, and keeps the done ones.
-    /// `revision` is that of the goal the plan was made for. If anything in the goal changed since,
-    /// such as a completed task, this is a conflict and nothing is saved.
-    pub fn approve(&self, id: Uuid, revision: &str, tasks: &[NewTask]) -> Result<Goal, GoalError> {
-        self.update_seen(id, revision, |goal| {
+    /// Replaces tasks with those that the user approved. Kept are the tasks that are done now, and
+    /// those in `kept`, which the user saw as done, also if they are open again. `plan_token` is that
+    /// of the goal the plan was made for. If it changed since, this is a conflict and nothing is
+    /// saved.
+    pub fn approve(
+        &self,
+        id: Uuid,
+        plan_token: &str,
+        kept: &[Uuid],
+        tasks: &[NewTask],
+    ) -> Result<Goal, GoalError> {
+        self.update(id, |goal| {
+            if goal.plan_token() != plan_token {
+                return Err(storage::changed(&self.path(id)).into());
+            }
             let tasks = new_tasks(tasks, goal.details.end)?;
-            goal.tasks.retain(|task| task.completed_at.is_some());
+            goal.tasks
+                .retain(|task| task.completed_at.is_some() || kept.contains(&task.id));
             goal.tasks.extend(tasks);
             Ok(())
         })
@@ -866,7 +898,7 @@ mod tests {
                 root.store.edit_task(id, &seen(), task_id, &changed),
                 refused
             );
-            let approved = root.store.approve(id, &goal.revision(), &[changed]);
+            let approved = root.store.approve(id, &goal.plan_token(), &[], &[changed]);
             assert_eq!(approved, refused);
         }
         assert_eq!(
@@ -890,7 +922,7 @@ mod tests {
         let plan = [task("2026-03-16", "new")];
         let approved = root
             .store
-            .approve(goal.id(), &goal.revision(), &plan)
+            .approve(goal.id(), &goal.plan_token(), &[done], &plan)
             .unwrap();
 
         assert_eq!(titles(&approved), ["two", "new"]);
@@ -911,8 +943,17 @@ mod tests {
         let (id, task_id) = (goal.id(), goal.tasks()[0].id());
         let plan = [task("2026-03-16", "new")];
         type Change<'a> = &'a dyn Fn() -> Goal;
-        let changes: [Change; 3] = [
-            &|| root.store.complete_task(id, task_id, t0()).unwrap(),
+        let changes: [Change; 4] = [
+            &|| {
+                let renamed = task("2026-03-09", "uno");
+                root.store
+                    .edit_task(id, &seen(), task_id, &renamed)
+                    .unwrap()
+            },
+            &|| {
+                let moved = task("2026-03-16", "uno");
+                root.store.edit_task(id, &seen(), task_id, &moved).unwrap()
+            },
             &|| root.store.add_task(id, &tasks[0]).unwrap(),
             &|| {
                 root.store
@@ -922,9 +963,10 @@ mod tests {
         ];
         for change in changes {
             let old = seen();
+            let token = root.only_goal().plan_token();
             let changed = change();
             for refused in [
-                root.store.approve(id, &old, &plan),
+                root.store.approve(id, &token, &[], &plan),
                 root.store.edit(id, &old, &details("c", "2026-03-31")),
                 root.store.edit_task(id, &old, task_id, &plan[0]),
                 root.store.delete_task(id, &old, task_id),
@@ -933,6 +975,39 @@ mod tests {
             }
             assert_eq!(root.only_goal(), changed);
         }
+    }
+
+    #[test]
+    fn completion_changes_neither_make_a_plan_conflict_nor_lose_a_task() {
+        let root = Root::new();
+        let tasks = ["done", "checked later", "unchecked later", "open"]
+            .map(|title| task("2026-03-09", title));
+        let goal = root
+            .store
+            .create(&details("a", "2026-03-31"), &tasks, t0())
+            .unwrap();
+        let id = goal.id();
+        let [done, checked, unchecked, _] = [0, 1, 2, 3].map(|index| goal.tasks()[index].id());
+        root.store.complete_task(id, done, t0()).unwrap();
+        let seen = root.store.complete_task(id, unchecked, t0()).unwrap();
+
+        root.store.complete_task(id, checked, t0()).unwrap();
+        let now = root.store.uncomplete_task(id, unchecked).unwrap();
+        assert_ne!(now.revision(), seen.revision());
+        assert_eq!(now.plan_token(), seen.plan_token());
+
+        let plan = [task("2026-03-16", "new")];
+        let approved = root
+            .store
+            .approve(id, &seen.plan_token(), &[done, unchecked], &plan)
+            .unwrap();
+
+        assert_eq!(
+            titles(&approved),
+            ["done", "checked later", "unchecked later", "new"]
+        );
+        assert_eq!(approved.tasks()[1].completed_at(), Some(t0()));
+        assert_eq!(approved.tasks()[2].completed_at(), None);
     }
 
     #[test]
@@ -987,7 +1062,7 @@ mod tests {
         let new = task("2026-03-09", "a");
         let not_found = Err(GoalError::NotFound(id));
         assert_eq!(root.store.add_task(id, &new), not_found);
-        assert_eq!(root.store.approve(id, "", &[]), not_found);
+        assert_eq!(root.store.approve(id, "", &[], &[]), not_found);
 
         root.write(&format!("goals/{ID}.json"), &file(""));
         let not_found = Err(GoalError::TaskNotFound(missing));
@@ -1023,7 +1098,8 @@ mod tests {
         store.complete_task(id, two, t0()).unwrap();
         assert_eq!(count(unknown), 3);
 
-        store.approve(id, &seen(), &[new]).unwrap();
+        let token = store.load().unwrap().items[0].plan_token();
+        store.approve(id, &token, &[], &[new]).unwrap();
         assert_eq!(count(unknown), 2);
         assert_eq!(count(&format!("\"of\" : \"{TASK_2}\"")), 1);
         assert_eq!(root.only_goal().tasks()[0].id(), two);

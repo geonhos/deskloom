@@ -14,8 +14,14 @@ export type Plan = {
   tasks: PlanTask[];
   /** Those that Claude planned. A plan by hand has none of its own. */
   weeks?: Week[];
-  /** Of the saved goal that the plan was made for. */
-  revision?: string;
+  /** The saved goal that the plan was made for. */
+  saved?: SavedGoal;
+};
+
+type SavedGoal = {
+  planToken: string;
+  /** The tasks that were seen as done since the plan was asked for. */
+  done: Set<string>;
 };
 
 let lastKey = 0;
@@ -55,7 +61,7 @@ export function useProposal() {
     else if (focusRequest && mayMoveFocus(askPart.current)) planTitle.current?.focus();
   }, [focusRequest]);
 
-  async function ask(propose: (requestId: string) => Promise<Proposal>, revision?: string) {
+  async function ask(propose: (requestId: string) => Promise<Proposal>, saved?: SavedGoal) {
     if (current.current) return;
     // The time tells it from the calls before a reload of the window.
     const requestId = `${Date.now()}-${++lastRequest}`;
@@ -66,7 +72,7 @@ export function useProposal() {
     try {
       const { weeks, tasks } = await propose(requestId);
       if (current.current !== requestId) return;
-      setPlan({ weeks, revision, tasks: tasks.map((task) => ({ ...task, key: ++lastKey })) });
+      setPlan({ weeks, saved, tasks: tasks.map((task) => ({ ...task, key: ++lastKey })) });
       setNote("제안을 받았습니다. 확인한 뒤 승인하십시오.");
       setFocusRequest({ target: "plan" });
     } catch (cause) {
@@ -191,7 +197,7 @@ type PlanEditorProps = {
   weeks: Week[];
   /** The last day of the goal. */
   end: string;
-  /** The done tasks, which the plan does not replace. */
+  /** The tasks that the plan does not replace: done, or seen as done. */
   kept?: Task[];
   titleRef: RefObject<HTMLHeadingElement | null>;
   isBusy: boolean;
@@ -232,7 +238,7 @@ export function PlanEditor(props: PlanEditorProps) {
   }
 
   // An empty plan would only delete the open tasks of a saved goal.
-  const canApprove = !isBusy && (filled.length > 0 || plan.revision === undefined);
+  const canApprove = !isBusy && (filled.length > 0 || plan.saved === undefined);
 
   // One list, so that a task that moves to another week stays the same element, with its focus.
   const rows = weeks.flatMap((week) => [
@@ -289,7 +295,7 @@ export function PlanEditor(props: PlanEditorProps) {
         {plan.weeks ? "계획 제안" : "직접 만드는 계획"}
       </h2>
       <p>
-        {plan.revision === undefined
+        {plan.saved === undefined
           ? "저장하기 전입니다. 할 일을 고치거나 더할 수 있습니다."
           : "저장하기 전입니다. 승인하면 완료하지 않은 할 일을 모두 이 계획으로 바꿉니다."}
       </p>
@@ -297,8 +303,11 @@ export function PlanEditor(props: PlanEditorProps) {
         <div className="kept">
           <h3 id={`${id}-kept`}>완료해서 그대로 두는 할 일 {kept.length}개</h3>
           <ul aria-labelledby={`${id}-kept`}>
-            {kept.map(({ id, title }) => (
-              <li key={id}>{title}</li>
+            {kept.map(({ id, title, done }) => (
+              <li key={id} className={done ? undefined : "reopened"}>
+                {title}
+                {!done && " · 완료를 취소했지만 그대로 둡니다"}
+              </li>
             ))}
           </ul>
         </div>

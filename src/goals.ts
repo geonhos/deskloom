@@ -25,6 +25,8 @@ export type Goal = GoalDetails & {
   id: string;
   /** Opaque. Any change of the goal or one of its tasks changes it. */
   revision: string;
+  /** Opaque, like `revision`, but completing a task does not change it. */
+  planToken: string;
   tasks: Task[];
   /** The progress of each week that has tasks, earliest first. */
   weeks: { week: string; done: number; total: number }[];
@@ -33,18 +35,25 @@ export type Goal = GoalDetails & {
 /** The goal that ends first comes first. */
 export type GoalList = { goals: Goal[]; unreadable: number };
 
+/** A task for the today view. `carriedOver` is open since an earlier week. */
+export type TodayGoalTask = Task & { goalId: string; goalTitle: string; carriedOver: boolean };
+
+export type TodayGoalTaskList = { tasks: TodayGoalTask[]; unreadable: number };
+
 /** What Claude proposes. Nothing of it is saved. */
 export type Proposal = { weeks: Week[]; tasks: NewTask[] };
 
 export const listGoals = () => invoke<GoalList>("list_goals");
+
+export const listTodayGoalTasks = () => invoke<TodayGoalTaskList>("list_today_goal_tasks");
 
 /** Sends the goal to Claude. Can take minutes. `requestId` is new for each call. */
 export const proposeGoal = (requestId: string, goal: GoalDetails) =>
   invoke<Proposal>("propose_goal", { requestId, goal });
 
 /** Sends a saved goal and its tasks to Claude, for a new plan of what is left. */
-export const proposeGoalAgain = (requestId: string, id: string, revision: string) =>
-  invoke<Proposal>("propose_goal_again", { requestId, id, revision });
+export const proposeGoalAgain = (requestId: string, id: string, planToken: string) =>
+  invoke<Proposal>("propose_goal_again", { requestId, id, planToken });
 
 /** Stops the call with this id, also if it has not started yet. */
 export const cancelProposal = (requestId: string) =>
@@ -53,9 +62,12 @@ export const cancelProposal = (requestId: string) =>
 export const createGoal = (goal: GoalDetails, tasks: NewTask[]) =>
   invoke<Goal>("create_goal", { goal, tasks });
 
-/** Replaces the open tasks. `revision` is that of the goal the plan was made for. */
-export const approveGoalPlan = (id: string, revision: string, tasks: NewTask[]) =>
-  invoke<Goal>("approve_goal_plan", { id, revision, tasks });
+/**
+ * Replaces the open tasks, except those in `kept`, which the user saw as done. `planToken` is that of
+ * the goal the plan was made for.
+ */
+export const approveGoalPlan = (id: string, planToken: string, kept: string[], tasks: NewTask[]) =>
+  invoke<Goal>("approve_goal_plan", { id, planToken, kept, tasks });
 
 export const editGoal = (id: string, revision: string, goal: GoalDetails) =>
   invoke<Goal>("edit_goal", { id, revision, goal });

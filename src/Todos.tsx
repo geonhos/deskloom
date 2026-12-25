@@ -17,6 +17,7 @@ import {
 } from "./keys.ts";
 import { reminderKey } from "./DeleteReminder.tsx";
 import { ReminderNotices, ReminderRow, useTodayReminders } from "./TodayReminders.tsx";
+import { GoalTaskNotices, GoalTaskRow, useTodayGoalTasks } from "./TodayGoalTasks.tsx";
 import { TodoError } from "./TodoError.tsx";
 import {
   addTodo,
@@ -82,11 +83,16 @@ type TodosProps = {
   /** The revision of the item that was last taken out of the trash, in either view. */
   taken: string | undefined;
   onTaken: (revision: string) => void;
+  /** A task of a goal was checked here. */
+  onGoalsChange: () => void;
+  onOpenGoal: (id: string) => void;
 };
 
-export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) {
+export function Todos(props: TodosProps) {
+  const { version, asked, onChange, taken, onTaken, onGoalsChange, onOpenGoal } = props;
   const { data, error, reload, update } = useLoad(listTodos, version);
   const apple = useTodayReminders(version);
+  const goals = useTodayGoalTasks(version, onGoalsChange);
   const [isUndatedOpen, setIsUndatedOpen] = useState(false);
   const [drafts, setDrafts] = useState(new Map<string, Draft>());
   /** The todos that are being checked or deleted. */
@@ -380,6 +386,23 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
   const rows = [
     ...orphans.map(row),
     ...today.map((item) => item.row()),
+    // Below what is due by today, which has a day of its own, and above what is due later.
+    ...(goals.tasks.length > 0
+      ? [
+          <li key="goals" className="part">
+            <h2>이번 주 목표 할 일</h2>
+          </li>,
+        ]
+      : []),
+    ...goals.tasks.map((task) => (
+      <GoalTaskRow
+        key={`goal-${task.id}`}
+        task={task}
+        isBusy={goals.busy.has(task.id)}
+        onToggle={() => goals.toggle(task)}
+        onOpenGoal={() => onOpenGoal(task.goalId)}
+      />
+    )),
     ...(upcoming.length > 0
       ? [
           <li key="upcoming" className="part">
@@ -466,6 +489,7 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
       {toggleError !== undefined && <TodoError error={toggleError} />}
       {error !== undefined && <TodoError error={error} onRetry={reload} />}
       <ReminderNotices {...apple} />
+      <GoalTaskNotices {...goals} />
       {data !== undefined && data.unreadable > 0 && (
         <p className="notice" role="status">
           할 일 파일 {data.unreadable}개를 읽지 못했습니다. 나머지 할 일은 정상으로 표시됩니다.
@@ -474,12 +498,17 @@ export function Todos({ version, asked, onChange, taken, onTaken }: TodosProps) 
       {!data && error === undefined ? (
         <p role="status">할 일을 불러오는 중입니다.</p>
       ) : (
-        orphans.length + today.length === 0 &&
+        orphans.length + today.length + goals.tasks.length === 0 &&
         data?.unreadable === 0 &&
+        error === undefined &&
         // After a failed read, it is not known whether there is something to do.
         apple.error === undefined &&
+        goals.error === undefined &&
+        goals.unreadable === 0 &&
         (apple.isLoading ? (
           <p role="status">미리 알림을 불러오는 중입니다.</p>
+        ) : goals.isLoading ? (
+          <p role="status">목표 할 일을 불러오는 중입니다.</p>
         ) : (
           <p>오늘 할 일이 없습니다. 위 칸에 할 일을 적어 보십시오.</p>
         ))
