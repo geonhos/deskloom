@@ -5,6 +5,7 @@ import { formatWeek, localDay, mondayOf, weekOf, type Week } from "./dates.ts";
 import { GoalError } from "./GoalError.tsx";
 import { cancelProposal, type NewTask, type Proposal, type Task } from "./goals.ts";
 import { ignoreHeldKey, mayMoveFocus } from "./keys.ts";
+import { useCall } from "./useCall.ts";
 
 /** A task that is not saved. */
 type PlanTask = NewTask & { key: number };
@@ -19,7 +20,6 @@ export type Plan = {
 };
 
 let lastKey = 0;
-let lastRequest = 0;
 
 const isFilled = ({ title }: NewTask) => title.trim() !== "";
 
@@ -39,13 +39,10 @@ export function withWeeksOf(tasks: NewTask[], weeks: Week[], end: string): Week[
 /** A call to Claude and the plan it led to. The plan stays until another one replaces it. */
 export function useProposal() {
   const [plan, setPlan] = useState<Plan>();
-  const [isAsking, setIsAsking] = useState(false);
-  const [note, setNote] = useState<string>();
-  const [error, setError] = useState<unknown>();
+  const call = useCall(cancelProposal);
+  const { setNote, setError } = call;
   /** Goes up when a plan or a cancellation takes the focus. */
   const [focusRequest, setFocusRequest] = useState<{ target: "plan" | "ask" }>();
-  /** The call whose answer counts. */
-  const current = useRef<string>(undefined);
   const askPart = useRef<HTMLDivElement>(null);
   const askButton = useRef<HTMLButtonElement>(null);
   const planTitle = useRef<HTMLHeadingElement>(null);
@@ -55,37 +52,15 @@ export function useProposal() {
     else if (focusRequest && mayMoveFocus(askPart.current)) planTitle.current?.focus();
   }, [focusRequest]);
 
-  async function ask(propose: (requestId: string) => Promise<Proposal>, revision?: string) {
-    if (current.current) return;
-    // The time tells it from the calls before a reload of the window.
-    const requestId = `${Date.now()}-${++lastRequest}`;
-    current.current = requestId;
-    setIsAsking(true);
-    setNote(undefined);
-    setError(undefined);
-    try {
-      const { weeks, tasks } = await propose(requestId);
-      if (current.current !== requestId) return;
+  const ask = (propose: (requestId: string) => Promise<Proposal>, revision?: string) =>
+    call.ask(propose, ({ weeks, tasks }) => {
       setPlan({ weeks, revision, tasks: tasks.map((task) => ({ ...task, key: ++lastKey })) });
       setNote("제안을 받았습니다. 확인한 뒤 승인하십시오.");
       setFocusRequest({ target: "plan" });
-    } catch (cause) {
-      if (current.current !== requestId) return;
-      setError(cause);
-    }
-    current.current = undefined;
-    setIsAsking(false);
-  }
+    });
 
-  /** The answer does not count from now on, even if the process ends later. */
   function cancel() {
-    const requestId = current.current;
-    if (!requestId) return;
-    current.current = undefined;
-    setIsAsking(false);
-    setNote("취소했습니다.");
-    setFocusRequest({ target: "ask" });
-    cancelProposal(requestId).catch(setError);
+    if (call.cancel()) setFocusRequest({ target: "ask" });
   }
 
   /** Starts a plan by hand. */
@@ -113,10 +88,10 @@ export function useProposal() {
 
   return {
     plan,
-    isAsking,
-    note,
+    isAsking: call.isAsking,
+    note: call.note,
     clearNote: () => setNote(undefined),
-    error,
+    error: call.error,
     setError,
     ask,
     cancel,

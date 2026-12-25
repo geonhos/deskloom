@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import { formatDueDay, localDay, weekOf, weeksUntil, type Week } from "./dates.ts";
+import { ExamDates, useExamSearch, type FoundDates } from "./ExamDates.tsx";
 import { GoalError } from "./GoalError.tsx";
 import {
   detailsOf,
@@ -36,29 +37,36 @@ import { ignoreHeldKey, isComposing, submitOnEnter } from "./keys.ts";
 type Change = (goal: Goal) => Promise<Goal>;
 
 type GoalDetailProps = {
+  version: number;
   /** As it was when it was opened. */
   opened: Goal;
   /** As it is in the list, if it is there. */
   listed: Goal | undefined;
   isGone: boolean;
   isNew: boolean;
+  /** The dates of the exam that were found before the goal was saved. */
+  dates?: FoundDates;
   isShown: boolean;
   onSaved: (goal: Goal) => void;
   /** Rejects if the goal is still there. */
   onDelete: (goal: Goal) => Promise<void>;
   /** The goal can be different now. */
   onReload: () => Promise<unknown>;
+  /** The calendar or the access to it can be different now. */
+  onChange: () => void;
   onClose: () => void;
 };
 
 /** Stays mounted while hidden, so that open edits, a running call and a plan survive. */
 export function GoalDetail(props: GoalDetailProps) {
-  const { opened, listed, isGone, isNew, isShown, onSaved, onDelete, onReload, onClose } = props;
+  const { version, opened, listed, isGone, isNew, dates, isShown } = props;
+  const { onSaved, onDelete, onReload, onChange, onClose } = props;
   // Stays as it was last read when it is gone.
   const [goal, setGoal] = useState(listed ?? opened);
   if (listed && listed !== goal) setGoal(listed);
   const proposal = useProposal();
   const { plan, isAsking } = proposal;
+  const exam = useExamSearch(dates);
   const [isWriting, setIsWriting] = useState(false);
   // One write at a time, because each changes the revision that the next one needs. A second click
   // can arrive before the state above is rendered.
@@ -300,6 +308,7 @@ export function GoalDetail(props: GoalDetailProps) {
           onAsk={ask}
         />
       )}
+      <ExamDates exam={exam} title={goal.title} version={version} onChange={onChange} />
     </>
   );
 }

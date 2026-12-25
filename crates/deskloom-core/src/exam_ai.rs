@@ -1,13 +1,13 @@
 //! What an AI that can search the web is asked about the dates of an exam, and what is accepted
 //! from its answer. Runs nothing itself.
 
-use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde_json::{json, Value};
 use url::{Host, Url};
 
 use crate::ai::{text, AiError};
-use crate::calendar::TimeZoneName;
+use crate::calendar::{EventTime, TimeZoneName};
 use crate::goal::GoalError;
 use crate::todo::Day;
 
@@ -244,6 +244,45 @@ impl ExamRequest {
     }
 }
 
+impl ExamEntry {
+    /// How it goes into a calendar. It is timed only if it starts at a known time and stays on that
+    /// day, and without a known end it lasts for an hour. All else takes up its whole days in the
+    /// exam's country, because a timed event over several days is hard to read in a calendar.
+    pub fn event_time(&self) -> EventTime {
+        self.timed().unwrap_or(EventTime::AllDay {
+            first_day: self.start.day.0,
+            last_day: self.end.unwrap_or(self.start).day.0,
+        })
+    }
+
+    fn timed(&self) -> Option<EventTime> {
+        let day = self.start.day;
+        if self.end.is_some_and(|end| end.day != day) {
+            return None;
+        }
+        let zone: Tz = self.time_zone.as_ref()?.parse().ok()?;
+        // There is none for a time that the clocks skip.
+        let at = |time| {
+            let local = zone.from_local_datetime(&day.0.and_time(time)).earliest()?;
+            Some(local.to_utc())
+        };
+        let start = at(self.start.time?)?;
+        let end = match self.end.and_then(|end| end.time) {
+            Some(time) => at(time)?,
+            None => start,
+        };
+        Some(EventTime::Timed {
+            start,
+            end: if end > start {
+                end
+            } else {
+                start + TimeDelta::hours(1)
+            },
+            time_zone: Some(zone.name().to_owned()),
+        })
+    }
+}
+
 /// Like [`text`], and without characters that are invisible or turn the direction of the text,
 /// because they can make it look like another one.
 fn plain(value: &Value, limit: usize) -> Option<String> {
@@ -267,7 +306,7 @@ fn exam_time(value: &Value) -> Option<ExamTime> {
 
 /// The address of a page that can be shown as a source. Its host is a name with a dot, and not
 /// the number or the short name of a machine.
-fn web_page(address: &str) -> Option<Url> {
+pub fn web_page(address: &str) -> Option<Url> {
     let url = Url::parse(address).ok()?;
     let is_web = matches!(url.scheme(), "http" | "https");
     let is_public =
@@ -617,6 +656,96 @@ mod tests {
             let period = entry(json!({ "start": start, "end": end, "timeZone": zone }));
             let is_open = !taken(&[period], &[PAGE.into()]).is_empty();
             assert_eq!(is_open, is_taken, "{start} {end} {zone}");
+        }
+    }
+
+    #[test]
+    fn an_entry_goes_into_a_calendar_at_the_time_of_the_exams_country() {
+        let days = |first: &str, last: &str| EventTime::AllDay {
+            first_day: first.parse().unwrap(),
+            last_day: last.parse().unwrap(),
+        };
+        let timed = |start: &str, end: &str, zone: &str| EventTime::Timed {
+            start: start.parse().unwrap(),
+            end: end.parse().unwrap(),
+            time_zone: Some(zone.into()),
+        };
+        let (seoul, new_york) = ("Asia/Seoul", "America/New_York");
+        for (start, end, zone, expected) in [
+            (
+                "2026-04-18",
+                json!(null),
+                json!(null),
+                days("2026-04-18", "2026-04-18"),
+            ),
+            (
+                "2026-04-18",
+                json!("2026-04-20"),
+                json!(new_york),
+                days("2026-04-18", "2026-04-20"),
+            ),
+            (
+                "2026-04-18T09:00",
+                json!("2026-04-18T11:30"),
+                json!(seoul),
+                timed("2026-04-18T00:00:00Z", "2026-04-18T02:30:00Z", seoul),
+            ),
+            // The end is not known.
+            (
+                "2026-04-18T09:00",
+                json!(null),
+                json!(seoul),
+                timed("2026-04-18T00:00:00Z", "2026-04-18T01:00:00Z", seoul),
+            ),
+            (
+                "2026-04-18T09:00",
+                json!("2026-04-18"),
+                json!(seoul),
+                timed("2026-04-18T00:00:00Z", "2026-04-18T01:00:00Z", seoul),
+            ),
+            (
+                "2026-04-18T09:00",
+                json!("2026-04-18T09:00"),
+                json!(seoul),
+                timed("2026-04-18T00:00:00Z", "2026-04-18T01:00:00Z", seoul),
+            ),
+            // In winter time and in summer time.
+            (
+                "2026-12-05T08:00",
+                json!("2026-12-05T12:00"),
+                json!(new_york),
+                timed("2026-12-05T13:00:00Z", "2026-12-05T17:00:00Z", new_york),
+            ),
+            (
+                "2026-06-06T08:00",
+                json!("2026-06-06T12:00"),
+                json!(new_york),
+                timed("2026-06-06T12:00:00Z", "2026-06-06T16:00:00Z", new_york),
+            ),
+            // Over several days, also with times.
+            (
+                "2026-03-23T10:00",
+                json!("2026-03-26T18:00"),
+                json!(seoul),
+                days("2026-03-23", "2026-03-26"),
+            ),
+            (
+                "2026-04-18",
+                json!("2026-04-18T18:00"),
+                json!(seoul),
+                days("2026-04-18", "2026-04-18"),
+            ),
+            // The clocks skip this time.
+            (
+                "2027-03-14T02:30",
+                json!(null),
+                json!(new_york),
+                days("2027-03-14", "2027-03-14"),
+            ),
+        ] {
+            let period = entry(json!({ "start": start, "end": end, "timeZone": zone }));
+            let taken = taken(&[period], &[PAGE.into()]);
+            assert_eq!(taken[0].event_time(), expected, "{start} {end} {zone}");
         }
     }
 

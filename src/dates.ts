@@ -75,6 +75,13 @@ export function formatDueDay(date: string): string {
   return year === new Date().getFullYear() ? day : `${year}년 ${day}`;
 }
 
+/** A day, `YYYY-MM-DD`, without its weekday, and with the year only when it is not this year. */
+export function formatDate(date: string): string {
+  const day = shortDayFormat.format(parseDay(date));
+  const year = Number(date.slice(0, 4));
+  return year === new Date().getFullYear() ? day : `${year}년 ${day}`;
+}
+
 /** The day in the local time zone, `YYYY-MM-DD`. */
 export function localDay(date: Date): string {
   const pad = (value: number, length: number) => String(value).padStart(length, "0");

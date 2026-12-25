@@ -15,10 +15,13 @@ const MESSAGES: Record<string, string> = {
   io: "파일을 읽거나 쓰지 못했습니다. 저장 공간과 폴더 권한을 확인한 뒤 다시 시도하십시오.",
 };
 
+export const errorMessage = (error: unknown) =>
+  MESSAGES[errorCode(error) ?? ""] ?? "문제가 생겨 처리하지 못했습니다. 다시 시도하십시오.";
+
 export function ErrorNotice({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   return (
     <div className="error" role="alert">
-      <p>{MESSAGES[errorCode(error) ?? ""] ?? "문제가 생겨 처리하지 못했습니다. 다시 시도하십시오."}</p>
+      <p>{errorMessage(error)}</p>
       {onRetry && (
         <button type="button" onClick={onRetry}>
           다시 시도

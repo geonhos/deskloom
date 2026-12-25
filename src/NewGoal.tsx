@@ -1,28 +1,35 @@
 import { useEffect, useRef, useState } from "react";
 import { localDay, weeksUntil } from "./dates.ts";
+import { ExamDates, useExamSearch, type FoundDates } from "./ExamDates.tsx";
 import { detailsOf, GoalForm, isComplete, NO_FIELDS } from "./GoalForm.tsx";
 import { AskForPlan, PlanEditor, useProposal } from "./GoalPlan.tsx";
 import { createGoal, proposeGoal, type Goal, type NewTask } from "./goals.ts";
 import { ignoreHeldKey } from "./keys.ts";
 
 type NewGoalProps = {
+  version: number;
   isShown: boolean;
-  onCreated: (goal: Goal) => void;
+  /** The dates of the exam go along, with those that are in the calendar already. */
+  onCreated: (goal: Goal, dates?: FoundDates) => void;
+  /** The calendar or the access to it can be different now. */
+  onChange: () => void;
   onClose: () => void;
 };
 
 /** Stays mounted while hidden, so that the text, a running call and a plan survive. */
-export function NewGoal({ isShown, onCreated, onClose }: NewGoalProps) {
+export function NewGoal(props: NewGoalProps) {
+  const { version, isShown, onCreated, onChange, onClose } = props;
   const [fields, setFields] = useState(NO_FIELDS);
   const proposal = useProposal();
   const { plan, isAsking } = proposal;
+  const exam = useExamSearch();
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<unknown>();
   // A second click can arrive before the state above is rendered.
   const inFlight = useRef(false);
   const titleInput = useRef<HTMLInputElement>(null);
   const today = localDay(new Date());
-  const isReady = isComplete(fields) && !isSaving;
+  const isReady = isComplete(fields) && !isSaving && !exam.isAdding;
 
   useEffect(() => {
     if (isShown) titleInput.current?.focus();
@@ -47,7 +54,7 @@ export function NewGoal({ isShown, onCreated, onClose }: NewGoalProps) {
     setIsSaving(true);
     setSaveError(undefined);
     try {
-      onCreated(await createGoal(detailsOf(fields), tasks));
+      onCreated(await createGoal(detailsOf(fields), tasks), exam.found);
     } catch (cause) {
       setSaveError(cause);
       inFlight.current = false;
@@ -72,6 +79,17 @@ export function NewGoal({ isShown, onCreated, onClose }: NewGoalProps) {
         // Enter must not replace a plan.
         onSubmit={() => !plan && ask()}
       >
+        <ExamDates
+          exam={exam}
+          title={fields.title}
+          version={version}
+          onChange={onChange}
+          goalEnd={{
+            day: fields.end,
+            isBusy: isAsking || isSaving,
+            onChange: (end) => setFields((now) => ({ ...now, end })),
+          }}
+        />
         <AskForPlan
           proposal={proposal}
           sent="목표, 끝낼 날짜, 쓸 수 있는 시간, 참고할 내용과 오늘 날짜"

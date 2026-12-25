@@ -1,0 +1,163 @@
+.exam {
+  grid-column: 1 / -1;
+  margin-top: 16px;
+}
+
+.goals > div > .exam {
+  margin-top: 32px;
+}
+
+.exam + .ask {
+  margin-top: 32px;
+}
+
+.exam > .error {
+  margin: 8px 0;
+}
+
+.exam h2 {
+  margin-bottom: 8px;
+}
+
+.exam-name,
+.exam-calendar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.exam-name {
+  margin-bottom: 8px;
+}
+
+.exam-calendar .primary {
+  grid-column: 2;
+}
+
+.exam-wait {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.exam-wait button {
+  flex: none;
+}
+
+.candidates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.candidates button {
+  height: auto;
+  min-height: 32px;
+  padding: 4px 12px;
+  line-height: 1.6;
+  text-align: left;
+}
+
+.exam-found {
+  margin-top: 24px;
+}
+
+.exam [tabindex]:focus-visible {
+  border-radius: 1px;
+  outline-offset: 4px;
+}
+
+.exam-found h3 {
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.exam-date {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.exam-date > label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.6;
+}
+
+.exam-date > label > span {
+  display: grid;
+  min-width: 0;
+}
+
+.exam-date input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+
+.exam-date .when {
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.exam-date .about-date {
+  padding-left: 24px;
+}
+
+.exam-date p {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.exam-date .added {
+  color: var(--text-primary);
+}
+
+.exam-date .about-date > button {
+  height: auto;
+  min-height: 28px;
+  margin-top: 8px;
+  padding: 4px 12px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.link {
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: inherit;
+  line-height: inherit;
+  text-decoration: underline;
+}
+
+.link:hover:enabled {
+  background: transparent;
+  color: var(--accent-hover);
+}
+
+.exam-add {
+  margin-top: 16px;
+}
+
+.exam-add .error {
+  margin-bottom: 8px;
+}
+
+.exam-add .error li {
+  color: var(--text-secondary);
+}
+
+.exam-add p + .primary {
+  margin-top: 12px;
+}
