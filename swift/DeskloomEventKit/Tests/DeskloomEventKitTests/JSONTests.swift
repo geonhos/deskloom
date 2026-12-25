@@ -82,3 +82,19 @@ func unreadableRequestsAreInvalidInput(text: String) {
         _ = try JSON.decode(text) as NewReminder
     } throws: { ($0 as? CalendarError)?.code == .invalidInput }
 }
+
+@Test func aNewEventIsReadFromTheRequest() throws {
+    let timed: NewEvent = try JSON.decode(
+        #"{"title":"회의","time":{"kind":"timed","start":"2026-03-10T14:00:00Z","end":"2026-03-10T15:00:00Z","timeZone":"Asia/Seoul"},"calendarId":"a","notes":null,"url":null}"#)
+    #expect(timed.calendarId == "a")
+    #expect(
+        timed.time
+            == .timed(
+                start: try Date("2026-03-10T14:00:00Z", strategy: .iso8601),
+                end: try Date("2026-03-10T15:00:00Z", strategy: .iso8601), timeZone: "Asia/Seoul"))
+    let allDay: NewEvent = try JSON.decode(
+        #"{"title":"시험","time":{"kind":"allDay","firstDay":"2026-03-10","lastDay":"2026-03-12"},"calendarId":null,"notes":"메모","url":"https://example.com"}"#)
+    #expect(allDay.time == .allDay(firstDay: CalendarDay("2026-03-10")!, lastDay: CalendarDay("2026-03-12")!))
+    #expect(allDay.notes == "메모")
+    #expect(allDay.url == "https://example.com")
+}

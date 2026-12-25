@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use chrono::{DateTime, Utc};
 use deskloom_core::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, Due, ErrorCode, Event,
-    EventRange, NewReminder, Reminder, ReminderList, Repeat,
+    EventCalendar, EventRange, EventTime, NewEvent, NewReminder, Reminder, ReminderList, Repeat,
 };
 use deskloom_core::goal::{GoalStore, TrashedGoal};
 use deskloom_core::memo::{Memo, MemoStore, TrashedMemo};
@@ -39,6 +39,8 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             calendar_access,
             request_calendar_access,
             list_events,
+            list_event_calendars,
+            add_event,
             list_reminders,
             list_reminder_lists,
             add_reminder,
@@ -108,6 +110,30 @@ async fn list_events(
 ) -> Result<Vec<Event>, CalendarError> {
     let range = EventRange::new(start.0?, end.0?)?;
     blocking(&provider, move |provider| provider.events(&range)).await
+}
+
+#[tauri::command]
+async fn list_event_calendars(
+    provider: State<'_, Provider>,
+) -> Result<Vec<EventCalendar>, CalendarError> {
+    blocking(&provider, |provider| provider.event_calendars()).await
+}
+
+/// Without `calendar_id`, the event goes to the default calendar.
+#[tauri::command]
+async fn add_event(
+    provider: State<'_, Provider>,
+    title: Arg<String>,
+    time: Arg<EventTime>,
+    calendar_id: Arg<Option<String>>,
+    notes: Arg<Option<String>>,
+    url: Arg<Option<String>>,
+) -> Result<Event, CalendarError> {
+    let event = NewEvent::new(&title.0?, time.0?)?
+        .in_calendar(calendar_id.0?)
+        .with_notes(notes.0?)
+        .with_url(url.0?)?;
+    blocking(&provider, move |provider| provider.add_event(&event)).await
 }
 
 #[tauri::command]
@@ -619,6 +645,62 @@ mod tests {
         let added = invoke(&window, "add_reminder", args).unwrap();
 
         assert_eq!(added["isRecurring"], true);
+    }
+
+    #[test]
+    fn an_event_is_added_to_the_chosen_calendar_and_not_elsewhere_if_that_is_gone() {
+        let window = window(vec![]);
+        let time = json!({ "kind": "allDay", "firstDay": "2026-03-10", "lastDay": "2026-03-12" });
+        let add = |calendar_id: Value| {
+            let args = json!({ "title": " 휴가 ", "time": time, "calendarId": calendar_id });
+            invoke(&window, "add_event", args)
+        };
+        let list = || {
+            let range = json!({ "start": "2026-03-12T00:00:00Z", "end": "2026-03-19T00:00:00Z" });
+            invoke(&window, "list_events", range).unwrap()
+        };
+        assert_eq!(
+            invoke(&window, "list_event_calendars", json!({})),
+            Ok(json!([
+                { "id": "calendar-1", "name": "개인", "account": "iCloud", "isDefault": true },
+                { "id": "calendar-2", "name": "업무", "account": "iCloud", "isDefault": false },
+            ]))
+        );
+
+        assert_eq!(add(json!("gone")).unwrap_err()["code"], "noCalendar");
+        assert_eq!(list(), json!([]));
+        let added = add(Value::Null).unwrap();
+
+        assert_eq!(
+            added,
+            json!({
+                "externalId": "fake-event-1", "title": "휴가", "calendarName": "개인", "time": time,
+                "occurrenceDate": "2026-03-10", "isDetached": false, "isRecurring": false
+            })
+        );
+        assert_eq!(list(), json!([added]));
+        assert_eq!(add(json!("calendar-2")).unwrap()["calendarName"], "업무");
+    }
+
+    #[test]
+    fn an_event_with_a_wrong_order_or_address_is_not_added() {
+        let window = window(vec![]);
+        let timed = |start: &str, end: &str| json!({ "kind": "timed", "start": start, "end": end, "timeZone": "Asia/Seoul" });
+        let (start, end) = ("2026-03-10T14:00:00Z", "2026-03-10T15:00:00Z");
+        let cases = [
+            json!({ "title": "회의", "time": timed(start, start) }),
+            json!({ "title": "회의", "time": timed(end, start) }),
+            json!({ "title": "회의", "time": { "kind": "allDay", "firstDay": "2026-03-10", "lastDay": "2026-03-09" } }),
+            json!({ "title": " ", "time": timed(start, end) }),
+            json!({ "title": "회의", "time": timed(start, end), "url": "file:///tmp" }),
+            json!({ "title": "회의" }),
+        ];
+        for args in cases {
+            let error = invoke(&window, "add_event", args.clone()).unwrap_err();
+            assert_eq!(error["code"], "invalidInput", "{args}: {error}");
+        }
+        let range = json!({ "start": "2026-03-01T00:00:00Z", "end": "2026-04-01T00:00:00Z" });
+        assert_eq!(invoke(&window, "list_events", range), Ok(json!([])));
     }
 
     #[test]

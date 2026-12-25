@@ -61,3 +61,17 @@ test.each([
     expect(calls).toMatchObject({ calendar_access: 2, list_events: 2, list_reminders: 2 }),
   );
 });
+
+test("the untouched times of a new event are current when the calendar is shown again", async () => {
+  vi.useFakeTimers({ now: new Date("2026-03-10T12:20:00+09:00"), toFake: ["Date"] });
+  await render(<App />);
+  const day = () => document.querySelector<HTMLInputElement>('.add-event input[type="date"]')!.value;
+  expect(day()).toBe("2026-03-10");
+
+  vi.setSystemTime(new Date("2026-03-11T08:10:00+09:00"));
+  const tab = [...document.querySelectorAll<HTMLElement>("nav button")].find((b) => b.textContent === "일정")!;
+  await act(async () => tab.click());
+
+  expect(day()).toBe("2026-03-11");
+  vi.useRealTimers();
+});

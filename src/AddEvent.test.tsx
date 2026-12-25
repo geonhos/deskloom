@@ -1,0 +1,346 @@
+// @vitest-environment happy-dom
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { EventCalendar } from "./calendar.ts";
+import { Events } from "./Events.tsx";
+
+let root: Root;
+let calendars: EventCalendar[];
+/** The arguments of every `add_event`. */
+let added: unknown[];
+/** How often the events were read. */
+let listed: number;
+/** When set, adding fails with this code. */
+let failure: string | undefined;
+/** When set, adding waits for it. */
+let saving: Promise<null> | undefined;
+
+const calendar = (id: string, name: string, isDefault = false) => ({
+  id,
+  name,
+  account: "iCloud",
+  isDefault,
+});
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({ now: new Date("2026-03-10T12:20:00+09:00") });
+  calendars = [calendar("a", "가족"), calendar("b", "업무", true)];
+  added = [];
+  listed = 0;
+  failure = undefined;
+  saving = undefined;
+  mockIPC((command, args) => {
+    if (command === "list_event_calendars") return calendars;
+    if (command === "add_event") {
+      added.push(args);
+      if (failure) return Promise.reject({ code: failure, message: "" });
+      return saving ?? null;
+    }
+    listed++;
+    return [];
+  });
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  document.body.replaceChildren();
+  clearMocks();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+const open = (version = 0) => act(async () => root.render(<Events version={version} />));
+
+type Field = HTMLInputElement | HTMLSelectElement;
+const field = (name: string) =>
+  [...document.querySelectorAll<Field>("input, select")].find((field) =>
+    (field.getAttribute("aria-label") ?? field.labels![0].textContent!.trim()).startsWith(name),
+  )!;
+
+const fill = (name: string, value: string) =>
+  act(async () => {
+    const element = field(name);
+    const prototype = Object.getPrototypeOf(element);
+    Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(element, value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+
+const toggleAllDay = () => act(async () => field("종일").click());
+const button = () => document.querySelector<HTMLButtonElement>(".primary")!;
+const submit = () => act(async () => button().click());
+const times = () =>
+  ["시작 날짜", "시작 시간", "시작 분", "끝 날짜", "끝 시간", "끝 분"].map((name) => field(name).value);
+const alert = () => document.querySelector("[role=alert]")?.textContent;
+
+test("it starts at the next full hour for an hour, in the default calendar", async () => {
+  await open();
+  expect(times()).toEqual(["2026-03-10", "13", "00", "2026-03-10", "14", "00"]);
+  await fill("새 일정", "회의");
+  await submit();
+
+  const time = {
+    kind: "timed",
+    start: "2026-03-10T04:00:00.000Z",
+    end: "2026-03-10T05:00:00.000Z",
+    timeZone: "Asia/Seoul",
+  };
+  expect(added).toEqual([{ title: "회의", time, calendarId: "b", notes: null, url: null }]);
+  expect(listed).toBe(2);
+  expect(field("새 일정").value).toBe("");
+  expect(document.activeElement).toBe(field("새 일정"));
+});
+
+test("moving the start keeps the length, also over midnight", async () => {
+  await open();
+  await fill("끝 분", "30");
+  await fill("시작 시간", "23");
+  expect(times()).toEqual(["2026-03-10", "23", "00", "2026-03-11", "00", "30"]);
+  await fill("시작 날짜", "2026-03-31");
+  expect(times()).toEqual(["2026-03-31", "23", "00", "2026-04-01", "00", "30"]);
+  await fill("새 일정", "야근");
+  await submit();
+
+  expect(added).toMatchObject([
+    { time: { start: "2026-03-31T14:00:00.000Z", end: "2026-03-31T15:30:00.000Z" } },
+  ]);
+});
+
+test("late in the evening the event ends on the next day", async () => {
+  vi.setSystemTime(new Date("2026-12-31T22:10:00+09:00"));
+  await open();
+
+  expect(times()).toEqual(["2026-12-31", "23", "00", "2027-01-01", "00", "00"]);
+  // It takes up only the first day.
+  await toggleAllDay();
+  expect(field("끝 날짜").value).toBe("2026-12-31");
+  await toggleAllDay();
+  expect(times()).toEqual(["2026-12-31", "23", "00", "2027-01-01", "00", "00"]);
+});
+
+test("an all-day event over several days sends its first and last day, which move together", async () => {
+  await open();
+  await toggleAllDay();
+  expect(field("시작 시간")).toBeUndefined();
+  await fill("끝 날짜", "2026-03-12");
+  await fill("시작 날짜", "");
+  await fill("시작 날짜", "2026-03-20");
+  await fill("새 일정", "휴가");
+  await submit();
+
+  expect(added).toMatchObject([
+    { time: { kind: "allDay", firstDay: "2026-03-20", lastDay: "2026-03-22" } },
+  ]);
+  // Out of the seven days on screen.
+  expect(document.querySelector(".added")!.textContent).toBe("3월 20일 (금)에 ‘휴가’ 일정을 추가했습니다.");
+});
+
+test.each([
+  ["시간", "끝 시간", "13"],
+  ["날짜", "끝 날짜", "2026-03-09"],
+])("an end %s before the start adds nothing and says why", async (_, name, value) => {
+  await open();
+  await fill("새 일정", "회의");
+  await fill(name, value);
+  await submit();
+
+  expect(added).toEqual([]);
+  expect(alert()).toBe("끝은 시작보다 뒤여야 합니다.");
+});
+
+test("an all-day event that ends before it starts adds nothing, and the start can repair it", async () => {
+  await open();
+  await toggleAllDay();
+  await fill("새 일정", "휴가");
+  await fill("끝 날짜", "2026-03-09");
+  await submit();
+  expect(added).toEqual([]);
+
+  await fill("시작 날짜", "2026-03-08");
+  await submit();
+  expect(added).toMatchObject([{ time: { firstDay: "2026-03-08", lastDay: "2026-03-09" } }]);
+});
+
+test.each(["시작 날짜", "끝 날짜"])("without the %s nothing is added", async (name) => {
+  await open();
+  await fill("새 일정", "회의");
+  await fill(name, "");
+  await submit();
+
+  expect(added).toEqual([]);
+});
+
+test("a second submit while saving adds nothing", async () => {
+  let saved!: (value: null) => void;
+  saving = new Promise((resolve) => (saved = resolve));
+  await open();
+  await fill("새 일정", "회의");
+  await submit();
+  expect(button().disabled).toBe(true);
+  await act(async () => {
+    document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  await act(async () => saved(null));
+
+  expect(added).toHaveLength(1);
+});
+
+test("a held Enter does not submit again", async () => {
+  await open();
+  const event = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+  await act(async () => void field("새 일정").dispatchEvent(event));
+
+  expect(event.defaultPrevented).toBe(true);
+});
+
+test("without a default calendar none is offered, and adding asks for no particular one", async () => {
+  calendars = [];
+  failure = "noCalendar";
+  await open();
+  expect(field("캘린더")).toBeUndefined();
+  await fill("새 일정", "회의");
+  await submit();
+
+  expect(added).toMatchObject([{ calendarId: null }]);
+  expect(alert()).toContain("캘린더를 찾지 못했습니다");
+  expect(field("새 일정").value).toBe("회의");
+});
+
+test("a chosen calendar that is gone is not replaced by another one", async () => {
+  await open();
+  await fill("캘린더", "a");
+  await fill("새 일정", "회의");
+  calendars = [calendar("b", "업무", true)];
+  await open(1);
+
+  expect((field("캘린더") as HTMLSelectElement).selectedOptions[0].textContent).toBe("없어진 캘린더");
+  await submit();
+  expect(added).toMatchObject([{ calendarId: "a" }]);
+});
+
+test("typing a year leaves the length as it was", async () => {
+  await open();
+  await toggleAllDay();
+  await fill("끝 날짜", "2026-03-12");
+  await focus("시작 날짜");
+  for (const year of ["0002", "0020", "0202", "2027"]) await fill("시작 날짜", `${year}-03-10`);
+
+  expect(field("끝 날짜").value).toBe("2027-03-12");
+});
+
+test("untouched times of an empty form follow the clock on a refresh", async () => {
+  await open();
+  vi.setSystemTime(new Date("2026-03-11T08:10:00+09:00"));
+  await open(1);
+
+  expect(times()).toEqual(["2026-03-11", "09", "00", "2026-03-11", "10", "00"]);
+});
+
+test("times that were set stay on a refresh", async () => {
+  await open();
+  await fill("끝 분", "30");
+  vi.setSystemTime(new Date("2026-03-11T08:10:00+09:00"));
+  await open(1);
+
+  expect(times()).toEqual(["2026-03-10", "13", "00", "2026-03-10", "14", "30"]);
+});
+
+test("in the hour before the clocks go back, the default times can be added", async () => {
+  vi.stubEnv("TZ", "America/New_York");
+  vi.setSystemTime(new Date("2026-11-01T00:20:00-04:00"));
+  await open();
+  expect(times()).toEqual(["2026-11-01", "01", "00", "2026-11-01", "02", "00"]);
+  await fill("새 일정", "회의");
+  await submit();
+
+  expect(added).toMatchObject([{ time: { start: "2026-11-01T05:00:00.000Z", end: "2026-11-01T07:00:00.000Z" } }]);
+});
+
+test("moving the start keeps the length on the clock over a change of the clocks", async () => {
+  vi.stubEnv("TZ", "America/New_York");
+  vi.setSystemTime(new Date("2026-10-31T21:20:00-04:00"));
+  await open();
+  await fill("끝 날짜", "2026-11-01");
+  await fill("끝 시간", "03");
+  // Five hours on the clock, and six on a watch that is not set back.
+  await fill("시작 시간", "12");
+
+  expect(times()).toEqual(["2026-10-31", "12", "00", "2026-10-31", "17", "00"]);
+});
+
+test.each([
+  ["시작 시간", "02"],
+  ["끝 시간", "02"],
+])("a skipped time as %s adds nothing and says why", async (name, hour) => {
+  vi.stubEnv("TZ", "America/New_York");
+  vi.setSystemTime(new Date("2027-03-13T12:20:00-05:00"));
+  await open();
+  await fill("시작 날짜", "2027-03-14");
+  await fill("시작 시간", "01");
+  await fill("끝 시간", "03");
+  await fill(name, hour);
+  await fill("새 일정", "회의");
+  await submit();
+
+  expect(added).toEqual([]);
+  expect(alert()).toBe("시간 변경으로 건너뛰는 시각입니다. 다른 시각을 고르십시오.");
+});
+
+const focus = (name: string) => act(async () => field(name).focus());
+
+test("an end before the start stays while the start day is typed", async () => {
+  vi.setSystemTime(new Date("2026-12-25T12:20:00+09:00"));
+  await open();
+  await fill("끝 날짜", "2026-12-20");
+  await focus("시작 날짜");
+  await fill("시작 날짜", "2026-12-01");
+  await fill("시작 날짜", "2026-12-18");
+
+  expect(field("끝 날짜").value).toBe("2026-12-20");
+  // Now the end is after the start, so the next edit takes it along.
+  await focus("새 일정");
+  await focus("시작 날짜");
+  await fill("시작 날짜", "2026-12-19");
+  expect(field("끝 날짜").value).toBe("2026-12-21");
+});
+
+test("an end before the start stays while the hour and then the minutes are chosen", async () => {
+  await open();
+  await fill("끝 시간", "12");
+  await fill("끝 분", "30");
+  await focus("시작 시간");
+  await fill("시작 시간", "12");
+  await focus("시작 분");
+  await fill("시작 분", "45");
+
+  expect(times()).toEqual(["2026-03-10", "12", "45", "2026-03-10", "12", "30"]);
+});
+
+test("the times shown when the title is begun stay, over the hour", async () => {
+  vi.setSystemTime(new Date("2026-03-10T12:59:50+09:00"));
+  await open();
+  await fill("새 일정", "회");
+  vi.setSystemTime(new Date("2026-03-10T13:00:10+09:00"));
+  await fill("새 일정", "회의");
+  await open(1);
+  expect(field("새 일정").value).toBe("회의");
+  await submit();
+
+  expect(added).toMatchObject([{ time: { start: "2026-03-10T04:00:00.000Z" } }]);
+});
+
+test("a form that is left empty moves on with the hour", async () => {
+  await open();
+  await act(async () => void (await vi.advanceTimersByTimeAsync(40 * 60_000)));
+  expect(field("시작 시간").value).toBe("14");
+
+  await fill("새 일정", "회의");
+  await fill("새 일정", "");
+  await act(async () => void (await vi.advanceTimersByTimeAsync(60 * 60_000)));
+  expect(field("시작 시간").value).toBe("15");
+});

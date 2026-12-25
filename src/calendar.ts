@@ -59,6 +59,23 @@ export const requestAccess = (kind: AccessKind) =>
 export const listEvents = (start: Date, end: Date) =>
   invoke<CalendarEvent[]>("list_events", { start: start.toISOString(), end: end.toISOString() });
 
+/** A calendar that takes new events. */
+export type EventCalendar = ReminderList;
+
+export const listEventCalendars = () => invoke<EventCalendar[]>("list_event_calendars");
+
+export type NewEvent = {
+  title: string;
+  time: EventTime;
+  /** Without one, the event goes to the default calendar. */
+  calendarId: string | null;
+  notes: string | null;
+  /** `http` or `https`. */
+  url: string | null;
+};
+
+export const addEvent = (event: NewEvent) => invoke<CalendarEvent>("add_event", event);
+
 export const listReminders = () => invoke<Reminder[]>("list_reminders");
 
 /** A list that takes new reminders. */

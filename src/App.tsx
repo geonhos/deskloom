@@ -242,7 +242,7 @@ function Connect({ kind, status, onAnswer }: Pick<SectionProps, "kind" | "status
             접근을 허용하십시오.
           </>
         ) : kind === "events" ? (
-          "Apple 캘린더에 연결하면 일정이 여기에 표시됩니다."
+          "Apple 캘린더에 연결하면 일정을 여기에서 보고 새로 추가할 수 있습니다."
         ) : (
           "Apple 미리 알림에 연결하면 남은 항목을 보고 새로 추가할 수 있습니다."
         )}

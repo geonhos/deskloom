@@ -20,6 +20,16 @@ public func events(range: SRString) -> SRString {
     reply { try calendar.events(in: JSON.decode(range.toString())) }
 }
 
+@_cdecl("deskloom_event_calendars")
+public func eventCalendars() -> SRString {
+    reply { try calendar.eventCalendars() }
+}
+
+@_cdecl("deskloom_add_event")
+public func addEvent(event: SRString) -> SRString {
+    reply { try calendar.addEvent(JSON.decode(event.toString())) }
+}
+
 @_cdecl("deskloom_incomplete_reminders")
 public func incompleteReminders() -> SRString {
     reply { try calendar.incompleteReminders() }

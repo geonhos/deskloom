@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use deskloom_core::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, ErrorCode, Event,
-    EventRange, NewReminder, Reminder, ReminderList,
+    EventCalendar, EventRange, NewEvent, NewReminder, Reminder, ReminderList,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use swift_rs::{autoreleasepool, swift, SRString};
@@ -15,6 +15,8 @@ use swift_rs::{autoreleasepool, swift, SRString};
 swift!(fn deskloom_access() -> SRString);
 swift!(fn deskloom_request_access(kind: &SRString) -> SRString);
 swift!(fn deskloom_events(range: &SRString) -> SRString);
+swift!(fn deskloom_event_calendars() -> SRString);
+swift!(fn deskloom_add_event(event: &SRString) -> SRString);
 swift!(fn deskloom_incomplete_reminders() -> SRString);
 swift!(fn deskloom_reminder_lists() -> SRString);
 swift!(fn deskloom_add_reminder(reminder: &SRString) -> SRString);
@@ -38,6 +40,14 @@ impl CalendarProvider for EventKitCalendar {
 
     fn events(&self, range: &EventRange) -> Result<Vec<Event>, CalendarError> {
         call_with(range, |json| unsafe { deskloom_events(json) })
+    }
+
+    fn event_calendars(&self) -> Result<Vec<EventCalendar>, CalendarError> {
+        call(|| unsafe { deskloom_event_calendars() })
+    }
+
+    fn add_event(&self, event: &NewEvent) -> Result<Event, CalendarError> {
+        call_with(event, |json| unsafe { deskloom_add_event(json) })
     }
 
     fn incomplete_reminders(&self) -> Result<Vec<Reminder>, CalendarError> {
@@ -286,6 +296,39 @@ mod tests {
     }
 
     #[test]
+    fn new_events_have_the_json_shape_the_swift_side_reads() {
+        let timed = NewEvent::new(
+            "회의",
+            EventTime::Timed {
+                start: "2026-03-10T14:00:00.500Z".parse().unwrap(),
+                end: "2026-03-10T15:00:00Z".parse().unwrap(),
+                time_zone: Some("Asia/Seoul".into()),
+            },
+        )
+        .unwrap()
+        .in_calendar(Some("a".into()));
+        assert_eq!(
+            serde_json::to_string(&timed).unwrap(),
+            r#"{"title":"회의","time":{"kind":"timed","start":"2026-03-10T14:00:00Z","end":"2026-03-10T15:00:00Z","timeZone":"Asia/Seoul"},"calendarId":"a","notes":null,"url":null}"#
+        );
+        let all_day = NewEvent::new(
+            "시험",
+            EventTime::AllDay {
+                first_day: "2026-03-10".parse().unwrap(),
+                last_day: "2026-03-12".parse().unwrap(),
+            },
+        )
+        .unwrap()
+        .with_notes(Some("메모".into()))
+        .with_url(Some("https://example.com".into()))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&all_day).unwrap(),
+            r#"{"title":"시험","time":{"kind":"allDay","firstDay":"2026-03-10","lastDay":"2026-03-12"},"calendarId":null,"notes":"메모","url":"https://example.com"}"#
+        );
+    }
+
+    #[test]
     fn decodes_reminder_lists() {
         let lists: Vec<ReminderList> =
             decode(r#"{"ok":[{"id":"1","name":"할 일","account":"iCloud","isDefault":true}]}"#)
@@ -299,6 +342,11 @@ mod tests {
     fn swift_answers_an_unreadable_request_with_a_typed_error() {
         let error = call_with::<Vec<Event>>(&"읽을 수 없음", |json| unsafe {
             deskloom_events(json)
+        })
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        let error = call_with::<Event>(&"읽을 수 없음", |json| unsafe {
+            deskloom_add_event(json)
         })
         .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidInput);
