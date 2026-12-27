@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
 use deskloom_core::ai::{AiError, Permission};
 use deskloom_core::calendar::{
-    CalendarError, CalendarProvider, ErrorCode, Event, EventRange, EventTime, NewEvent,
+    CalendarError, CalendarProvider, ErrorCode, Event, EventRange, EventTime, LocalTime, NewEvent,
 };
 use deskloom_core::exam_ai::{
-    is_same_page, web_page, ExamDates, ExamEntry, ExamEntryKind, ExamRequest, ExamSource, ExamTime,
+    is_same_page, web_page, ExamDates, ExamEntry, ExamEntryKind, ExamRequest, ExamSource,
 };
 use serde::Serialize;
 use tauri::State;
@@ -108,13 +108,21 @@ pub async fn add_exam_event(
         .with_notes(read(notes)?)
         .with_url(read(url)?)?;
     let other_titles = read(other_titles)?;
-    let add =
-        move |provider: &dyn CalendarProvider| add_once(provider, &event, other_titles.as_deref());
-    commands::blocking(&provider, add).await
+    commands::blocking(&provider, move |provider| {
+        add_once(provider, &event, |other| {
+            let is_other = |title: &String| title.trim() == other.title.trim();
+            other_titles
+                .as_ref()
+                .is_some_and(|titles| !titles.iter().any(is_other))
+                && is_same_time(&event, other)
+                && is_same_source(&event, other)
+        })
+    })
+    .await
 }
 
 /// Without the error of the argument, which can quote it.
-fn read<T>(argument: Arg<T>) -> Result<T, CalendarError> {
+pub(crate) fn read<T>(argument: Arg<T>) -> Result<T, CalendarError> {
     argument.0.map_err(|_| {
         let message = "an argument is missing or not of its type";
         CalendarError::new(ErrorCode::InvalidInput, message)
@@ -127,37 +135,30 @@ pub enum AddOutcome {
     Added,
     /// An event has the same time and title. Nothing was saved.
     AlreadyThere,
-    /// An event has the same time and source, but this other title. It can be the same date or that of
-    /// another exam on the page, so nothing was saved and the user decides.
+    /// An event with this title is similar. For an exam, it has the same time and source, and can be
+    /// the same date or that of another exam on the page. Nothing was saved, and the user decides.
     PossiblyThere {
         title: String,
     },
 }
 
-fn add_once(
+/// `is_similar` tells whether an event that starts within a day or two of the new one may be the same.
+pub(crate) fn add_once(
     provider: &dyn CalendarProvider,
     event: &NewEvent,
-    other_titles: Option<&[String]>,
+    is_similar: impl Fn(&Event) -> bool,
 ) -> Result<AddOutcome, CalendarError> {
     /// From the check to the save, so that of two calls at once one sees the event of the other.
     static ADDING: Mutex<()> = Mutex::new(());
     let _guard = ADDING.lock().unwrap_or_else(PoisonError::into_inner);
     let events = provider.events(&around_start(event.time())?)?;
-    let same_time = || events.iter().filter(|other| is_same_time(event, other));
-    if same_time().any(|other| other.title.trim() == event.title()) {
+    let is_same = |other: &Event| is_same_time(event, other) && other.title.trim() == event.title();
+    if events.iter().any(is_same) {
         return Ok(AddOutcome::AlreadyThere);
     }
-    if let Some(others) = other_titles {
-        let is_other = |event: &Event| {
-            others
-                .iter()
-                .any(|title| title.trim() == event.title.trim())
-        };
-        let similar = same_time().find(|other| is_same_source(event, other) && !is_other(other));
-        if let Some(similar) = similar {
-            let title = similar.title.clone();
-            return Ok(AddOutcome::PossiblyThere { title });
-        }
+    if let Some(similar) = events.iter().find(|other| is_similar(other)) {
+        let title = similar.title.clone();
+        return Ok(AddOutcome::PossiblyThere { title });
     }
     provider.add_event(event)?;
     Ok(AddOutcome::Added)
@@ -266,7 +267,7 @@ pub struct EntryView {
 }
 
 #[derive(Debug, Serialize)]
-struct TimeView {
+pub(crate) struct TimeView {
     day: String,
     /// `HH:MM`
     time: Option<String>,
@@ -323,8 +324,8 @@ impl From<ExamEntry> for EntryView {
     }
 }
 
-impl From<ExamTime> for TimeView {
-    fn from(at: ExamTime) -> Self {
+impl From<LocalTime> for TimeView {
+    fn from(at: LocalTime) -> Self {
         let time = |time: NaiveTime| time.format("%H:%M").to_string();
         Self {
             day: at.day.to_string(),
@@ -477,8 +478,8 @@ mod tests {
         invoke(window, "cancel_exam_search", args).unwrap();
     }
 
-    fn at(day: &str, time: Option<&str>) -> ExamTime {
-        ExamTime {
+    fn at(day: &str, time: Option<&str>) -> LocalTime {
+        LocalTime {
             day: Day::parse(day).unwrap(),
             time: time.map(|time| time.parse().unwrap()),
         }

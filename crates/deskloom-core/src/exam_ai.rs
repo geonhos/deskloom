@@ -1,15 +1,14 @@
 //! What an AI that can search the web is asked about the dates of an exam, and what is accepted
 //! from its answer. Runs nothing itself.
 
-use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde_json::{json, Value};
 use url::{Host, Url};
 
 use crate::ai::{text, AiError};
-use crate::calendar::{EventTime, TimeZoneName};
+use crate::calendar::{EventTime, LocalTime, TimeZoneName};
 use crate::goal::GoalError;
-use crate::todo::Day;
 
 /// The same for every exam, because other processes may see it.
 pub const INSTRUCTIONS: &str = "\
@@ -91,9 +90,10 @@ pub enum ExamDates {
 pub struct ExamEntry {
     pub kind: ExamEntryKind,
     pub title: String,
-    pub start: ExamTime,
+    /// In the exam's country, like `end`.
+    pub start: LocalTime,
     /// The last day, or the time on it. Never before `start`.
-    pub end: Option<ExamTime>,
+    pub end: Option<LocalTime>,
     /// The IANA name of the zone of the exam's country. If it is `None`, there are no times.
     pub time_zone: Option<TimeZoneName>,
     pub source: ExamSource,
@@ -105,13 +105,6 @@ pub enum ExamEntryKind {
     Exam,
     Result,
     Other,
-}
-
-/// A day in the exam's country, with its local time if that is known.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ExamTime {
-    pub day: Day,
-    pub time: Option<NaiveTime>,
 }
 
 /// A page that the search returned.
@@ -188,10 +181,10 @@ impl ExamRequest {
         let named = Url::parse(entry["sourceUrl"].as_str()?).ok()?;
         let key = page_key(&named);
         let page = pages.iter().find(|page| page_key(page) == key)?;
-        let mut start = exam_time(&entry["start"])?;
+        let mut start = LocalTime::parse(entry["start"].as_str()?)?;
         let mut end = match &entry["end"] {
             Value::Null => None,
-            end => Some(exam_time(end)?),
+            end => Some(LocalTime::parse(end.as_str()?)?),
         };
         let zone = entry["timeZone"].as_str();
         // The others are no place. The sign of `Etc/GMT+9` even means the opposite of `GMT+9`.
@@ -200,7 +193,7 @@ impl ExamRequest {
         if zone.is_none() {
             // A time means nothing without its zone, but the day still does.
             start.time = None;
-            end = end.map(|end| ExamTime { time: None, ..end });
+            end = end.map(|end| LocalTime { time: None, ..end });
         }
         let is_backwards = end.is_some_and(|end| {
             let times = start.time.zip(end.time);
@@ -230,7 +223,7 @@ impl ExamRequest {
     }
 
     /// Whether it has ended in the exam's country. Without an end, it lasts for its whole day.
-    fn is_over(&self, start: ExamTime, end: Option<ExamTime>, zone: Option<Tz>) -> bool {
+    fn is_over(&self, start: LocalTime, end: Option<LocalTime>, zone: Option<Tz>) -> bool {
         let last = end.unwrap_or(start);
         let Some(zone) = zone else {
             // It can still be the day before in the exam's country.
@@ -249,37 +242,10 @@ impl ExamEntry {
     /// day, and without a known end it lasts for an hour. All else takes up its whole days in the
     /// exam's country, because a timed event over several days is hard to read in a calendar.
     pub fn event_time(&self) -> EventTime {
-        self.timed().unwrap_or(EventTime::AllDay {
-            first_day: self.start.day.0,
-            last_day: self.end.unwrap_or(self.start).day.0,
-        })
-    }
-
-    fn timed(&self) -> Option<EventTime> {
-        let day = self.start.day;
-        if self.end.is_some_and(|end| end.day != day) {
-            return None;
-        }
-        let zone: Tz = self.time_zone.as_ref()?.parse().ok()?;
-        // There is none for a time that the clocks skip.
-        let at = |time| {
-            let local = zone.from_local_datetime(&day.0.and_time(time)).earliest()?;
-            Some(local.to_utc())
-        };
-        let start = at(self.start.time?)?;
-        let end = match self.end.and_then(|end| end.time) {
-            Some(time) => at(time)?,
-            None => start,
-        };
-        Some(EventTime::Timed {
-            start,
-            end: if end > start {
-                end
-            } else {
-                start + TimeDelta::hours(1)
-            },
-            time_zone: Some(zone.name().to_owned()),
-        })
+        let is_one_day = self.end.is_none_or(|end| end.day == self.start.day);
+        let zone = self.time_zone.as_ref().filter(|_| is_one_day);
+        let zone = zone.and_then(|name| name.parse().ok());
+        EventTime::local(self.start, self.end, zone)
     }
 }
 
@@ -291,17 +257,6 @@ fn plain(value: &Value, limit: usize) -> Option<String> {
             | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
     };
     text(&value.as_str()?.replace(is_hidden, "").into(), limit)
-}
-
-/// The day, with the time if that is valid.
-fn exam_time(value: &Value) -> Option<ExamTime> {
-    let text = value.as_str()?.trim();
-    let (day, time) = match text.split_once('T') {
-        Some((day, time)) => (day, NaiveTime::parse_from_str(time, "%H:%M").ok()),
-        None => (text, None),
-    };
-    let day = Day::parse(day)?;
-    Some(ExamTime { day, time })
 }
 
 /// The address of a page that can be shown as a source. Its host is a name with a dot, and not
@@ -405,6 +360,7 @@ pub fn schema() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::todo::Day;
 
     const PAGE: &str = "https://www.exam.example/schedule?year=2026";
 
@@ -453,8 +409,8 @@ mod tests {
         }
     }
 
-    fn time(day: &str, time: Option<&str>) -> ExamTime {
-        ExamTime {
+    fn time(day: &str, time: Option<&str>) -> LocalTime {
+        LocalTime {
             day: Day::parse(day).unwrap(),
             time: time.map(|time| time.parse().unwrap()),
         }
