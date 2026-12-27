@@ -45,13 +45,12 @@ const nameOf = (item: Trashed) =>
 
 type TrashProps = {
   version: number;
-  closeLabel: string;
   onClose: () => void;
   /** The item with this revision is not in the trash any more. */
   onTaken: (revision: string) => void;
 };
 
-export function Trash({ version, closeLabel, onClose, onTaken }: TrashProps) {
+export function Trash({ version, onClose, onTaken }: TrashProps) {
   const { data, error, reload, update } = useLoad(listTrash, version);
   const [selected, setSelected] = useState<string>();
   const [isBusy, setIsBusy] = useState(false);
@@ -99,7 +98,7 @@ export function Trash({ version, closeLabel, onClose, onTaken }: TrashProps) {
       <div className="title-bar">
         <h1>휴지통</h1>
         <button type="button" autoFocus disabled={isBusy} onClick={onClose}>
-          {closeLabel}
+          메모로 돌아가기
         </button>
       </div>
       {done && (

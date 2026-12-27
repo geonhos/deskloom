@@ -1,7 +1,7 @@
 // Run with `pnpm test`, which sets TZ=Asia/Seoul.
 import { expect, test } from "vitest";
-import type { CalendarEvent, Due, EventTime } from "./calendar.ts";
-import { dueFromInput, formatEventTime, groupByDay, sortByDue, weeksUntil } from "./dates.ts";
+import type { CalendarEvent, EventTime } from "./calendar.ts";
+import { dueFromInput, formatEventTime, groupByDay, weeksUntil } from "./dates.ts";
 
 const event = (title: string, time: EventTime): CalendarEvent => ({
   externalId: title,
@@ -50,24 +50,6 @@ test("the form makes no due date, a date, or a local time", () => {
     at: "2026-03-10T00:00:00.000Z",
     timeZone: "Asia/Seoul",
   });
-});
-
-test("reminders are sorted by due date, with undated ones last", () => {
-  const reminder = (title: string, due: Due | null) => ({
-    id: title,
-    externalId: title,
-    title,
-    listName: "",
-    due,
-    isRecurring: false,
-  });
-  const sorted = sortByDue([
-    reminder("없음", null),
-    reminder("아침", { kind: "dateTime", at: "2026-03-10T00:00:00Z", timeZone: "Asia/Seoul" }),
-    reminder("하루", { kind: "date", date: "2026-03-10" }),
-    reminder("어제", { kind: "date", date: "2026-03-09" }),
-  ]);
-  expect(sorted.map(({ title }) => title)).toEqual(["어제", "하루", "아침", "없음"]);
 });
 
 test.each([

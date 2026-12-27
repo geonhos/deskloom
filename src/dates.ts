@@ -1,4 +1,4 @@
-import type { CalendarEvent, Due, EventTime, Reminder } from "./calendar.ts";
+import type { CalendarEvent, Due, EventTime } from "./calendar.ts";
 
 const dayFormat = new Intl.DateTimeFormat("ko-KR", { month: "long", day: "numeric", weekday: "long" });
 const dueDayFormat = new Intl.DateTimeFormat("ko-KR", {
@@ -128,10 +128,13 @@ export function formatWeek({ start, end }: Week): string {
 
 export const formatTime = (at: string) => timeFormat.format(new Date(at));
 
-/** What a row says about its due day. */
-export function dueLabel({ overdue, later, done }: Record<"overdue" | "later" | "done", boolean>) {
-  if (overdue) return "기한 지남";
-  return later || done ? "마감" : "오늘 마감";
+type Placed = Record<"overdue" | "later" | "done", boolean>;
+
+/** What a row says about its due day, `YYYY-MM-DD`, and its time of the day if it has one. */
+export function dueText({ overdue, later, done }: Placed, day: string, time = ""): string {
+  const date = later || done || overdue ? formatDueDay(day) : "오늘";
+  const until = time ? `${date} ${time}` : date;
+  return overdue ? `기한 지남 · ${until}` : `${until}까지`;
 }
 
 /** Builds a due date from the values of a date input and a time input. */
@@ -143,13 +146,4 @@ export function dueFromInput(date: string, time: string): Due | null {
     at: new Date(`${date}T${time}`).toISOString(),
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   };
-}
-
-/** Earliest due first, then reminders without a due date. */
-export function sortByDue(reminders: Reminder[]): Reminder[] {
-  const time = ({ due }: Reminder) => {
-    if (!due) return Number.MAX_VALUE;
-    return (due.kind === "date" ? parseDay(due.date) : new Date(due.at)).getTime();
-  };
-  return [...reminders].sort((a, b) => time(a) - time(b));
 }

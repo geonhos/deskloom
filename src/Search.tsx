@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { formatDue, formatUpdated } from "./dates.ts";
+import { reminderKey } from "./DeleteReminder.tsx";
 import {
   searchCalendar,
   searchFiles,
@@ -180,11 +181,12 @@ type SearchProps = {
   version: number;
   onClose: () => void;
   onOpenMemo: (memo: MemoHit) => void;
-  onOpenTodos: () => void;
-  onOpenCalendar: () => void;
+  /** Gets the key that the home screen knows the todo or the reminder by. */
+  onOpenItem: (key: string) => void;
+  onOpenEvents: () => void;
 };
 
-export function Search({ version, onClose, onOpenMemo, onOpenTodos, onOpenCalendar }: SearchProps) {
+export function Search({ version, onClose, onOpenMemo, onOpenItem, onOpenEvents }: SearchProps) {
   const [query, setQuery] = useState("");
   const files = useAnswer(searchFiles, query, version);
   const calendarQuery = useSettled(query, CALENDAR_DELAY_MS);
@@ -269,7 +271,7 @@ export function Search({ version, onClose, onOpenMemo, onOpenTodos, onOpenCalend
           </>
         )}
       </Results>
-      <Results kind="todos" group={files.results?.todos} onOpen={onOpenTodos}>
+      <Results kind="todos" group={files.results?.todos} onOpen={({ id }) => onOpenItem(id)}>
         {(todo) => (
           <>
             <span className="title">{todo.title}</span>
@@ -283,7 +285,7 @@ export function Search({ version, onClose, onOpenMemo, onOpenTodos, onOpenCalend
           </>
         )}
       </Results>
-      <Results kind="events" group={calendar.results?.events} onOpen={onOpenCalendar}>
+      <Results kind="events" group={calendar.results?.events} onOpen={onOpenEvents}>
         {({ title, time, calendarName, isRecurring }) => (
           <>
             <span className="title">{title || "제목 없음"}</span>
@@ -298,8 +300,7 @@ export function Search({ version, onClose, onOpenMemo, onOpenTodos, onOpenCalend
       <Results
         kind="reminders"
         group={calendar.results?.reminders}
-        // The today screen folds away those without a due date.
-        onOpen={({ due }) => (due ? onOpenTodos() : onOpenCalendar())}
+        onOpen={(reminder) => onOpenItem(reminderKey(reminder))}
       >
         {({ title, due, listName }) => (
           <>

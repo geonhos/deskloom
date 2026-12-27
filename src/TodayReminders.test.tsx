@@ -65,6 +65,7 @@ beforeEach(() => {
       calls.push([command, args]);
       if (command === "calendar_access") return { events: "denied", reminders: "denied" };
       if (command === "list_memos") return { memos: [], unreadable: 0 };
+      if (command === "list_goals") return { goals: [], unreadable: 0 };
       if (command === "list_todos") return { todos: structuredClone(todos), unreadable: 0 };
       if (command === "list_today_goal_tasks") return { tasks: [], unreadable: 0 };
       if (command === "list_today_reminders") {
@@ -109,15 +110,12 @@ const button = (name: string) =>
       !button.closest("[hidden]"),
   )!;
 
-async function open() {
-  await act(async () => root.render(<App />));
-  await click(button("오늘 할 일"));
-}
+const open = () => act(async () => root.render(<App />));
 
-/** The titles of the rows and the headings between them, from top to bottom. */
+/** The titles of the rows and what stands between them, from top to bottom. */
 const outline = () =>
   [...document.querySelectorAll(".todos li")].map(
-    (row) => row.querySelector(".title, h2")!.textContent,
+    (row) => row.querySelector(".title, h3, .quiet")!.textContent,
   );
 const row = (title: string) =>
   [...document.querySelectorAll(".todo")].find(
@@ -126,9 +124,22 @@ const row = (title: string) =>
 const checkbox = (title: string) => row(title).querySelector("input")!;
 const text = () => document.body.textContent!;
 const count = (command: string) => calls.filter(([name]) => name === command).length;
-const SHOW_UNDATED = "마감일 없는 미리 알림 펼치기";
+/** Folds or unfolds what is not for today. */
+const toggleLater = () => click(document.querySelector<HTMLElement>(".todos .more button")!);
+/** The text of a row, which opens it. */
+const item = (title: string) => row(title).querySelector<HTMLElement>(".item")!;
+const deleteButton = (title: string) => {
+  const name = `${title} 삭제`;
+  return row(title).querySelector<HTMLElement>(`button[aria-label="${name}"]`)!;
+};
+/** Opens the row and asks to delete the reminder. */
+async function askToDelete(title: string) {
+  await click(item(title));
+  await click(deleteButton(title));
+}
 
-test("reminders stand among the todos by due day, and those without one are folded away", async () => {
+
+test("reminders stand among the todos by due day, and the later ones and those without one are folded away", async () => {
   todos = [
     todo("할 일 어제", "2026-03-09"),
     todo("할 일 오늘", TODAY),
@@ -155,30 +166,42 @@ test("reminders stand among the todos by due day, and those without one are fold
     "할 일 날짜 없음",
     "할 일 완료",
     "완료",
-    "앞으로 할 일",
-    "할 일 내일",
-    "모레",
-    "할 일 다음 주",
-    "마감일 없는 미리 알림 2개",
+    "나중에 할 일 5개",
   ];
   expect(outline()).toEqual(dated);
 
-  await click(button(SHOW_UNDATED));
-  expect(outline()).toEqual([...dated, "언젠가", "다음에"]);
+  await toggleLater();
+  expect(outline()).toEqual([
+    ...dated,
+    "할 일 내일",
+    "모레",
+    "할 일 다음 주",
+    "마감일 없는 미리 알림",
+    "언젠가",
+    "다음에",
+  ]);
 });
 
-test("a row shows its due day and time, its list and that it repeats, and can only be deleted", async () => {
+test("a row shows its due day and time, its list and that it repeats, and can only be deleted when open", async () => {
   reminders = [
     reminder("약", "2026-03-09"),
     { ...reminder("물", TODAY, "15:00"), isRecurring: true },
     { ...reminder("", "2026-03-20", "09:30"), listName: "" },
+    { ...reminder("우편", "2026-03-21"), listName: "미리 알림" },
   ];
   await open();
+  await toggleLater();
 
   expect([...document.querySelectorAll(".todo")].map((row) => row.textContent)).toEqual([
-    "약기한 지남 · 3월 9일 (월)미리 알림 앱 · ‘집’ 목록삭제",
-    "물오늘 마감 · 3월 10일 (화) 15:00미리 알림 앱 · ‘집’ 목록 · 반복삭제",
-    "제목 없음마감 · 3월 20일 (금) 09:30미리 알림 앱삭제",
+    "약기한 지남 · 3월 9일 (월) · 미리 알림 · 집",
+    "물오늘 15:00까지 · 미리 알림 · 집 · 반복",
+    "제목 없음3월 20일 (금) 09:30까지 · 미리 알림",
+    "우편3월 21일 (토)까지 · 미리 알림",
+  ]);
+  await click(item("약"));
+  expect([...row("약").querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+    item("약").textContent,
+    "삭제",
   ]);
 });
 
@@ -190,7 +213,7 @@ test.each([
   reminders = [reminder("우유", day), reminder("전화", TODAY)];
   const seen = reminders[0];
   await open();
-  if (!day) await click(button(SHOW_UNDATED));
+  if (day !== TODAY) await toggleLater();
   const before = outline();
   const box = checkbox("우유");
   box.focus();
@@ -200,7 +223,7 @@ test.each([
   expect(row("우유").className).toBe("todo done");
   expect(outline().slice(0, 2)).toEqual(["전화", "우유"]);
 
-  if (!day) expect(button(SHOW_UNDATED)).toBeUndefined();
+  if (day !== TODAY) expect(document.querySelector(".todos .more")).toBeNull();
   await click(box);
   expect(count("uncomplete_reminder")).toBe(1);
   expect(outline()).toEqual(before);
@@ -217,7 +240,7 @@ test("an unchecked reminder without a due day is shown, also when that part was 
 
   await click(box);
 
-  expect(outline()).toEqual(["마감일 없는 미리 알림 1개", "우유"]);
+  expect(outline()).toEqual(["나중에 할 일 1개", "마감일 없는 미리 알림", "우유"]);
   expect(document.activeElement).toBe(box);
 });
 
@@ -233,7 +256,7 @@ test("a second click while a reminder is being checked asks for nothing", async 
   expect(count("complete_reminder") + count("uncomplete_reminder")).toBe(1);
 });
 
-test.each(["input", ".title"])(
+test.each(["input", ".tick"])(
   "a double click on %s completes only one reminder, also when another takes its place",
   async (target) => {
     reminders = [reminder("하나", TODAY), reminder("둘", TODAY)];
@@ -254,6 +277,31 @@ test.each(["input", ".title"])(
     expect(count("complete_reminder")).toBe(2);
   },
 );
+
+test("the text of a row opens and closes it without checking it, and Escape gives the focus back", async () => {
+  reminders = [reminder("우유", TODAY)];
+  await open();
+  const isOpen = () => item("우유").getAttribute("aria-expanded") === "true";
+  await click(item("우유"));
+  expect(isOpen()).toBe(true);
+  await click(item("우유"));
+  expect(isOpen()).toBe(false);
+
+  await askToDelete("우유");
+  const escape = () =>
+    act(async () => {
+      const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true });
+      document.activeElement!.dispatchEvent(event);
+    });
+  // First the question, then the row.
+  await escape();
+  expect(isOpen()).toBe(true);
+  expect(document.activeElement).toBe(deleteButton("우유"));
+  await escape();
+  expect(isOpen()).toBe(false);
+  expect(document.activeElement).toBe(item("우유"));
+  expect(count("complete_reminder") + count("delete_reminder")).toBe(0);
+});
 
 test("the second click of a double click does nothing to a todo that takes the place", async () => {
   reminders = [reminder("우유", TODAY)];
@@ -279,7 +327,7 @@ test("the second click of a double click does nothing to a todo that takes the p
 test("in the edit form of a todo, a double click works in the fields but not on the buttons", async () => {
   todos = [todo("보고서", null)];
   await open();
-  await click([...document.querySelectorAll("button")].find((b) => b.textContent === "수정")!);
+  await click(item("보고서"));
   const isCancelled = async (element: Element) => {
     const event = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 2 });
     await act(async () => void element.dispatchEvent(event));
@@ -301,7 +349,7 @@ test("a reminder is deleted only after the question, and the notice takes the fo
   const seen = reminders[0];
   await open();
 
-  await click(button("우유 삭제"));
+  await askToDelete("우유");
   expect(count("delete_reminder")).toBe(0);
   expect(document.activeElement).toBe(answer("취소"));
   expect(text()).not.toContain("다음 차례도 모두");
@@ -328,21 +376,22 @@ test.each([
 ])("%s keeps the reminder and gives the focus back", async (_, cancel) => {
   reminders = [reminder("우유", TODAY)];
   await open();
-  await click(button("우유 삭제"));
+  await askToDelete("우유");
 
   await cancel();
 
   expect(count("delete_reminder")).toBe(0);
-  expect(document.activeElement).toBe(button("우유 삭제"));
+  expect(document.activeElement).toBe(deleteButton("우유"));
 });
 
 test("a done reminder can be deleted, but not a done recurring one", async () => {
   const water = { ...reminder("물", TODAY), isRecurring: true, done: true };
   reminders = [{ ...reminder("우유", TODAY), done: true }, water];
   await open();
-  expect(button("물 삭제")).toBeUndefined();
+  await click(item("물"));
+  expect(deleteButton("물")).toBeNull();
 
-  await click(button("우유 삭제"));
+  await askToDelete("우유");
   await click(answer("삭제"));
 
   expect(calls).toContainEqual(["delete_reminder", { reminder: expect.anything(), done: true }]);
@@ -352,14 +401,14 @@ test("a done reminder can be deleted, but not a done recurring one", async () =>
 test("deleting a recurring reminder says that all of it goes", async () => {
   reminders = [{ ...reminder("물", TODAY), isRecurring: true }];
   await open();
-  await click(button("물 삭제"));
+  await askToDelete("물");
   expect(text()).toContain("다음 차례도 모두 없어집니다.");
 });
 
 test("a second click on delete while it runs asks for nothing", async () => {
   reminders = [reminder("우유", TODAY)];
   await open();
-  await click(button("우유 삭제"));
+  await askToDelete("우유");
   await act(async () => {
     const confirm = answer("삭제");
     confirm.click();
@@ -375,7 +424,7 @@ test.each([
   reminders = [reminder("우유", TODAY)];
   await open();
   failure = code;
-  await click(button("우유 삭제"));
+  await askToDelete("우유");
   await click(answer("삭제"));
 
   expect(outline()).toEqual(["우유"]);
@@ -383,28 +432,56 @@ test.each([
   expect(text()).not.toContain("삭제했습니다.");
   // Another attempt needs another answer.
   expect(document.querySelector(".confirm")).toBeNull();
-  expect(document.activeElement).toBe(button("우유 삭제"));
+  expect(document.activeElement).toBe(deleteButton("우유"));
 });
 
 test.each<[string, Partial<TodayReminder>]>([
   ["renamed", { title: "우유 두 팩" }],
+  ["put into another list", { listName: "회사" }],
+  ["made to repeat", { isRecurring: true }],
   ["completed", { done: true }],
 ])("a question about a reminder that is %s elsewhere closes, and the focus stays", async (_, change) => {
   reminders = [reminder("우유", TODAY)];
   await open();
-  await click(button("우유 삭제"));
+  await askToDelete("우유");
 
   reminders = [{ ...reminders[0], ...change }];
   await act(async () => void window.dispatchEvent(new Event("focus")));
 
   expect(document.querySelector(".confirm")).toBeNull();
-  expect(document.activeElement).toBe(button(`${reminders[0].title} 삭제`));
+  expect(document.activeElement).toBe(deleteButton(reminders[0].title));
+});
+
+test("a question about deleting goes away with its reminder, not to the next one", async () => {
+  reminders = [reminder("우유", TODAY), reminder("전화", TODAY)];
+  await open();
+  await askToDelete("우유");
+
+  reminders = [reminders[1]];
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+
+  expect(outline()).toEqual(["전화"]);
+  expect(document.querySelector(".confirm")).toBeNull();
+  expect(count("delete_reminder")).toBe(0);
+});
+
+test("a question about deleting closes when the due day changes elsewhere", async () => {
+  reminders = [reminder("우유", TODAY)];
+  await open();
+  await askToDelete("우유");
+
+  reminders = [reminder("우유", "2026-03-09")];
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+
+  expect(outline()).toEqual(["우유"]);
+  expect(document.querySelector(".confirm")).toBeNull();
+  expect(count("delete_reminder")).toBe(0);
 });
 
 test("a question that closes does not take the focus from elsewhere", async () => {
   reminders = [reminder("우유", TODAY)];
   await open();
-  await click(button("우유 삭제"));
+  await askToDelete("우유");
   // Drawn again while the question still has the focus.
   await act(async () => void window.dispatchEvent(new Event("focus")));
   const field = document.querySelector<HTMLElement>(".todos form input")!;
@@ -425,7 +502,7 @@ test("a deletion takes away the reason why an earlier check failed", async () =>
   expect(text()).toContain("처리하지 않았습니다.");
 
   failure = undefined;
-  await click(button("우유 삭제"));
+  await askToDelete("우유");
   await click(answer("삭제"));
 
   expect(text()).toContain("‘우유’ 미리 알림을 삭제했습니다.");
@@ -446,9 +523,12 @@ test("a held Enter presses none of the buttons for deleting", async () => {
     return event.defaultPrevented;
   };
 
-  button("우유 삭제").focus();
+  item("우유").focus();
   expect(isHeldEnterIgnored()).toBe(true);
-  await click(button("우유 삭제"));
+  await click(item("우유"));
+  deleteButton("우유").focus();
+  expect(isHeldEnterIgnored()).toBe(true);
+  await click(deleteButton("우유"));
   expect(isHeldEnterIgnored()).toBe(true);
   answer("삭제").focus();
   expect(isHeldEnterIgnored()).toBe(true);
@@ -487,11 +567,12 @@ test("a completed recurring reminder says that it cannot be unchecked, and is no
   const water = { ...reminder("물", TODAY), isRecurring: true };
   reminders = [{ ...water, done: true }, { ...reminder("물", "2026-03-11"), isRecurring: true }];
   await open();
-  expect(outline()).toEqual(["물", "앞으로 할 일", "물"]);
-  expect(row("물").textContent).toContain("여기서는 취소할 수 없습니다");
+  await toggleLater();
+  expect(outline()).toEqual(["물", "나중에 할 일 1개", "물"]);
 
   await click(checkbox("물"));
 
+  expect(row("물").textContent).toContain("여기서는 취소할 수 없습니다");
   expect(count("uncomplete_reminder")).toBe(0);
   expect(checkbox("물").checked).toBe(true);
 });
@@ -501,12 +582,13 @@ test("a done occurrence and the next one with its id stay two rows when others m
   const next = { ...reminder("물", "2026-03-11"), isRecurring: true };
   reminders = [reminder("전화", TODAY), { ...water, done: true }, next];
   await open();
-  expect(outline()).toEqual(["전화", "물", "앞으로 할 일", "물"]);
+  await toggleLater();
+  expect(outline()).toEqual(["전화", "물", "나중에 할 일 1개", "물"]);
 
   reminders = [{ ...water, done: true }, { ...reminder("전화", TODAY), done: true }, next];
   await act(async () => void window.dispatchEvent(new Event("focus")));
 
-  expect(outline()).toEqual(["물", "전화", "앞으로 할 일", "물"]);
+  expect(outline()).toEqual(["물", "전화", "나중에 할 일 1개", "물"]);
 });
 
 test("a reminder that changed elsewhere stays unchecked, says why and is read again", async () => {
@@ -522,20 +604,29 @@ test("a reminder that changed elsewhere stays unchecked, says why and is read ag
   expect(checkbox("우유 두 팩").checked).toBe(false);
 });
 
-test.each<[AccessStatus, boolean]>([
-  ["notDetermined", true],
-  ["denied", true],
-  ["writeOnly", true],
-  ["restricted", false],
-  ["fullAccess", false],
-])("with access %s the todos are shown, a hint is %s, and nothing asks for access", async (status, hint) => {
+test.each<[AccessStatus, string | undefined, boolean]>([
+  ["notDetermined", "Apple 미리 알림도 함께 볼 수 있습니다.", true],
+  ["denied", "미리 알림 접근이 꺼져 있습니다.", false],
+  ["writeOnly", "추가만 허용되어 내용을 볼 수 없습니다.", true],
+  ["restricted", "이 Mac의 관리 설정 때문에 미리 알림에 연결할 수 없습니다.", false],
+  ["fullAccess", undefined, false],
+])("with access %s the todos are shown, with a line %s, and only a press asks for access", async (status, line, canAsk) => {
   access = status;
   todos = [todo("보고서", TODAY)];
   await open();
 
   expect(outline()).toEqual(["보고서"]);
-  expect(text().includes("‘일정’ 화면에서 연결하십시오")).toBe(hint);
+  const shown = document.querySelector(".todos .connect");
+  if (line) expect(shown!.textContent).toContain(line);
+  else expect(shown).toBeNull();
+  expect(button("미리 알림 연결") !== undefined).toBe(canAsk);
   expect(count("request_calendar_access")).toBe(0);
+  if (!canAsk) return;
+
+  const before = count("list_today_reminders");
+  await click(button("미리 알림 연결"));
+  expect(calls).toContainEqual(["request_calendar_access", { kind: "reminders" }]);
+  expect(count("list_today_reminders")).toBe(before + 1);
 });
 
 test("todos work while reminders are slow, and an empty screen is not called empty", async () => {

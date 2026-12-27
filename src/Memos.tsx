@@ -3,22 +3,13 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type KeyboardEvent,
   type MouseEvent,
 } from "react";
 import { errorCode } from "./calendar.ts";
 import { formatUpdated } from "./dates.ts";
-import {
-  knownTextIn,
-  loadKept,
-  settle,
-  storeKept,
-  type Draft,
-  type Kept,
-  type Quick,
-} from "./drafts.ts";
+import { knownTextIn, settle, type Draft } from "./drafts.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
-import { isDeleteKey, onKey } from "./keys.ts";
+import { isDeleteKey, isSaveKey, onKey } from "./keys.ts";
 import {
   createMemo,
   deleteMemo,
@@ -26,30 +17,25 @@ import {
   restoreMemo,
   saveMemo,
   titleOf,
+  withFirst,
   type Memo,
   type MemoList,
 } from "./memos.ts";
 import { TidyPanel, type MemoChange } from "./TidyPanel.tsx";
 import { Trash } from "./Trash.tsx";
-import { useLoad } from "./useLoad.ts";
+import type { KeptState } from "./useKept.ts";
+import type { Loaded } from "./useLoad.ts";
 
 const SAVE_DELAY_MS = 1000;
 
 const keyOf = (memo: Pick<Memo, "id" | "revision" | "duplicateId">) =>
   memo.duplicateId ? `${memo.id} ${memo.revision}` : memo.id;
 
-const isSaveKey = (event: KeyboardEvent) => event.key === "Enter" && event.metaKey;
-
 /** The memo that was deleted last. `revision` is the one it has in the trash. */
 type Deleted = { key: string; memo: Memo; revision: string; isBusy?: boolean; error?: unknown };
 
 /** A delete that is under way, or why it did not happen. */
 type Deleting = { key: string; isBusy?: boolean; isUnsaved?: boolean; error?: unknown };
-
-const withFirst = (memo: Memo) => (list: MemoList | undefined) => ({
-  unreadable: list?.unreadable ?? 0,
-  memos: [memo, ...(list?.memos ?? []).filter((other) => other.id !== memo.id)],
-});
 
 /** For the buttons that discard text: pressing one must not leave the text box, which would save it. */
 const discarding = {
@@ -82,23 +68,24 @@ function inPlace(memos: Memo[], { key, updatedAt }: { key?: string; updatedAt?: 
 
 type MemosProps = {
   version: number;
+  memos: Loaded<MemoList>;
+  keptState: KeptState;
   /** A memo to open. A new object opens it again. */
   opened?: Pick<Memo, "id" | "revision" | "duplicateId">;
   /** The todos or the trash can be different now. */
   onChange: () => void;
-  /** The revision of the item that was last taken out of the trash, in either view. */
+  /** The revision of the item that was last taken out of the trash. */
   taken: string | undefined;
   onTaken: (revision: string) => void;
 };
 
-export function Memos({ version, opened: asked, onChange, taken, onTaken }: MemosProps) {
-  const { data, error, reload, update: updateList } = useLoad(listMemos, version);
-  const [kept, renderKept] = useState(loadKept);
-  // What `kept` and `data` are after the changes so far. A save can end between two renders.
-  const latest = useRef(kept);
+export function Memos(props: MemosProps) {
+  const { version, memos: loaded, keptState, opened: asked, onChange, taken, onTaken } = props;
+  const { data, error, reload, update: updateList } = loaded;
+  const { kept, latest, setKept } = keptState;
+  // What `data` is after the changes so far. A save can end between two renders.
   const list = useRef(data);
-  const [isStoreFailing, setIsStoreFailing] = useState(false);
-  const { quick, drafts, unreadable } = kept;
+  const { drafts } = kept;
   const [selected, setSelected] = useState<string>();
   const [opened, setOpened] = useState<{ key?: string; updatedAt?: string }>({});
   const [lastDeleted, setDeleted] = useState<Deleted>();
@@ -117,11 +104,10 @@ export function Memos({ version, opened: asked, onChange, taken, onTaken }: Memo
   const editorBox = useRef<HTMLTextAreaElement>(null);
   const wasHidden = useRef(false);
   const wantsFocus = useRef(false);
+  /** The key of the memo whose row gets the focus back in the next render, or `"trash"` for that button. */
+  const refocus = useRef<string>(undefined);
   /** What search asked to open, if no file has it any more. */
   const [missing, setMissing] = useState<typeof asked>();
-
-  // A layout effect, so that the text is stored before anything else can happen.
-  useLayoutEffect(() => setIsStoreFailing(!storeKept(kept)), [kept]);
 
   useLayoutEffect(() => {
     list.current = data;
@@ -152,6 +138,10 @@ export function Memos({ version, opened: asked, onChange, taken, onTaken }: Memo
       window.clearTimeout(saveTimer.current);
     };
   }, []);
+
+  useEffect(() => {
+    refocus.current = undefined;
+  });
 
   // The trash and the other view hide the text box, which does not always send it a blur event.
   useEffect(() => {
@@ -209,6 +199,16 @@ export function Memos({ version, opened: asked, onChange, taken, onTaken }: Memo
   const isGone = obstacle === "gone";
   const isChanged = obstacle === "changed";
 
+  /** Takes the focus back when what was open closes. */
+  const focusOnce = (key: string) => (node: HTMLButtonElement | null) => {
+    if (refocus.current === key) node?.focus();
+  };
+
+  function close() {
+    refocus.current = selected;
+    setSelected(undefined);
+  }
+
   /** Whether no save of the text is running or about to start. */
   const isStuck = (draft: Draft) =>
     draft.saving === undefined &&
@@ -218,11 +218,6 @@ export function Memos({ version, opened: asked, onChange, taken, onTaken }: Memo
       draft.error !== undefined ||
       !draft.text.trim() ||
       obstacleOf(draft, data) !== undefined);
-
-  function setKept(change: (kept: Kept) => Kept) {
-    latest.current = change(latest.current);
-    renderKept(latest.current);
-  }
 
   function update(change: (list: MemoList | undefined) => MemoList) {
     list.current = change(list.current);
@@ -273,8 +268,6 @@ export function Memos({ version, opened: asked, onChange, taken, onTaken }: Memo
       if (latest.current.drafts.get(key)?.isDue) autosave(key);
     }, SAVE_DELAY_MS);
   }
-
-  const setQuick = (quick: Quick) => setKept((current) => ({ ...current, quick }));
 
   /** Saves the open memo without being asked. Everything it uses is current in an old render too. */
   function autosave(key: string | undefined) {
@@ -481,7 +474,7 @@ export function Memos({ version, opened: asked, onChange, taken, onTaken }: Memo
       >
         <header>
           <h2 id="editor-title">{titleOf(memo.title, text)}</h2>
-          <button type="button" onClick={() => setSelected(undefined)}>
+          <button type="button" onClick={close}>
             닫기
           </button>
         </header>
@@ -495,7 +488,10 @@ export function Memos({ version, opened: asked, onChange, taken, onTaken }: Memo
           value={text}
           readOnly={isBusy || (isDuplicate && !draft)}
           onChange={(event) => edit(key, memo, event.target.value)}
-          onKeyDown={onKey(isSaveKey, trySave)}
+          onKeyDown={(event) => {
+            onKey(isSaveKey, trySave)(event);
+            onKey(({ key }) => key === "Escape", close)(event);
+          }}
           onBlur={({ relatedTarget }) => {
             if (!relatedTarget?.matches("[data-discards]")) autosave(key);
           }}
@@ -615,48 +611,13 @@ export function Memos({ version, opened: asked, onChange, taken, onTaken }: Memo
         <h1>메모</h1>
         <button
           type="button"
+          ref={focusOnce("trash")}
           disabled={deleting?.isBusy || deleted?.isBusy}
           onClick={() => setIsTrashOpen(true)}
         >
           휴지통
         </button>
       </div>
-      {isStoreFailing && (
-        <p className="notice" role="alert">
-          {kept.isReadFailed
-            ? "이전에 임시로 보관한 글을 읽지 못했습니다. 보관한 내용은 그대로 두며, 지금 작성하는 글은 앱을 종료하면 사라집니다."
-            : "작성 중인 글을 이 Mac에 임시로 보관하지 못했습니다. 앱을 종료하면 저장하지 않은 글이 사라집니다."}
-        </p>
-      )}
-      {unreadable.map((raw, index) => (
-        <div key={index} className="unreadable">
-          <p className="notice" role="alert">
-            임시로 보관한 글을 불러오지 못했습니다. 아래에서 필요한 부분을 복사한 뒤 버리십시오.
-          </p>
-          <textarea aria-label="불러오지 못한 글" rows={4} readOnly value={raw} />
-          <div className="actions">
-            <button
-              type="button"
-              onClick={() =>
-                setKept((current) => ({
-                  ...current,
-                  unreadable: current.unreadable.filter((_, other) => other !== index),
-                }))
-              }
-            >
-              버리기
-            </button>
-          </div>
-        </div>
-      ))}
-      <QuickWrite
-        quick={quick}
-        onChange={setQuick}
-        onCreated={(created) => {
-          update(withFirst(created));
-          void reload();
-        }}
-      />
       {deleted && (
         <div className="deleted">
           <p role="status">
@@ -709,7 +670,7 @@ export function Memos({ version, opened: asked, onChange, taken, onTaken }: Memo
           {!data && error === undefined ? (
             <p role="status">메모를 불러오는 중입니다.</p>
           ) : rows.length === 0 ? (
-            data && data.unreadable === 0 && <p>아직 메모가 없습니다. 위 칸에 첫 메모를 적어 보십시오.</p>
+            data && data.unreadable === 0 && <p>아직 메모가 없습니다. ‘오늘’ 화면에 첫 메모를 적어 보십시오.</p>
           ) : (
             <ul>
               {rows.map((row) => {
@@ -721,6 +682,8 @@ export function Memos({ version, opened: asked, onChange, taken, onTaken }: Memo
                   <li key={key}>
                     <button
                       type="button"
+                      tabIndex={0}
+                      ref={focusOnce(key)}
                       aria-current={key === selected ? "true" : undefined}
                       onClick={() => {
                         setSelected(key);
@@ -751,8 +714,10 @@ export function Memos({ version, opened: asked, onChange, taken, onTaken }: Memo
       {isTrashOpen && (
         <Trash
           version={version}
-          closeLabel="메모로 돌아가기"
-          onClose={() => setIsTrashOpen(false)}
+          onClose={() => {
+            refocus.current = "trash";
+            setIsTrashOpen(false);
+          }}
           onTaken={(revision) => {
             onTaken(revision);
             void reload();
@@ -761,57 +726,5 @@ export function Memos({ version, opened: asked, onChange, taken, onTaken }: Memo
         />
       )}
     </>
-  );
-}
-
-type QuickWriteProps = {
-  quick: Quick;
-  onChange: (quick: Quick) => void;
-  onCreated: (memo: Memo) => void;
-};
-
-function QuickWrite({ quick, onChange, onCreated }: QuickWriteProps) {
-  const { text, isBusy } = quick;
-  const [error, setError] = useState<unknown>();
-  // A second Cmd+Enter can arrive before the state above is rendered.
-  const inFlight = useRef(false);
-
-  async function save() {
-    if (inFlight.current || !text.trim()) return;
-    inFlight.current = true;
-    onChange({ text, isBusy: true, sentAt: new Date().toISOString() });
-    setError(undefined);
-    try {
-      const created = await createMemo(text);
-      onChange({ text: "" });
-      onCreated(created);
-    } catch (cause) {
-      onChange({ text });
-      setError(cause);
-    } finally {
-      inFlight.current = false;
-    }
-  }
-
-  return (
-    <div className="quick">
-      <textarea
-        aria-label="새 메모"
-        placeholder="떠오르는 것을 적으십시오"
-        rows={3}
-        autoFocus
-        value={text}
-        readOnly={isBusy}
-        onChange={(event) => onChange({ text: event.target.value })}
-        onKeyDown={onKey(isSaveKey, save)}
-      />
-      {error !== undefined && <ErrorNotice error={error} />}
-      <div className="actions">
-        <span className="detail">⌘+Enter로 저장</span>
-        <button type="button" className="primary" disabled={isBusy || !text.trim()} onClick={save}>
-          {isBusy ? "저장하는 중" : "저장"}
-        </button>
-      </div>
-    </div>
   );
 }

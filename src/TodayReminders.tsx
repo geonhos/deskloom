@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type Ref } from "react";
 import {
   completeReminder,
   errorCode,
@@ -6,7 +6,7 @@ import {
   uncompleteReminder,
   type TodayReminder,
 } from "./calendar.ts";
-import { dueLabel, formatDueDay, formatTime, localDay } from "./dates.ts";
+import { dueText, formatTime, localDay } from "./dates.ts";
 import {
   DeleteButton,
   DeleteNotice,
@@ -15,6 +15,7 @@ import {
   useReminderDelete,
 } from "./DeleteReminder.tsx";
 import { ErrorNotice } from "./ErrorNotice.tsx";
+import { ItemLine } from "./ItemLine.tsx";
 import { useLoad } from "./useLoad.ts";
 
 /** Loads on its own, so that slow or failing reminders do not hold back the todos. */
@@ -80,45 +81,67 @@ export function useTodayReminders(version: number) {
   };
 }
 
-type RowProps = { reminder: TodayReminder; isBusy: boolean; onToggle: () => void; onDelete: () => void };
+type RowProps = {
+  reminder: TodayReminder;
+  isBusy: boolean;
+  rowRef: Ref<HTMLLIElement>;
+  onToggle: () => void;
+  onDelete: () => void;
+};
 
-export function ReminderRow({ reminder, isBusy, onToggle, onDelete }: RowProps) {
+export function ReminderRow({ reminder, isBusy, rowRef, onToggle, onDelete }: RowProps) {
   const { title, listName, due, day, done, overdue, isRecurring } = reminder;
+  const [isOpen, setIsOpen] = useState(false);
+  const text = useRef<HTMLButtonElement>(null);
   const isFinal = done && isRecurring;
   return (
-    <li className={done ? "todo done" : "todo"}>
-      <label>
-        <input
-          type="checkbox"
-          checked={done}
-          // Not `disabled`, which would drop the focus in WebKit.
-          aria-disabled={isBusy || isFinal}
-          onChange={() => {
-            if (!isFinal) onToggle();
-          }}
-        />
-        <span>
-          <span className="title">{title || "제목 없음"}</span>
+    <li
+      ref={rowRef}
+      className={done ? "todo done" : "todo"}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !isOpen) return;
+        setIsOpen(false);
+        text.current?.focus();
+      }}
+    >
+      <ItemLine
+        title={title || "제목 없음"}
+        done={done}
+        isBusy={isBusy || isFinal}
+        isOpen={isOpen}
+        // An open row says why a final one cannot be unchecked.
+        onToggle={isFinal ? () => setIsOpen(true) : onToggle}
+        onOpen={() => setIsOpen(!isOpen)}
+        textRef={text}
+      >
+        <span className="source">
           {day && (
-            <span className={overdue ? "due overdue" : "due"}>
-              {dueLabel(reminder)} · {formatDueDay(day)}
-              {due?.kind === "dateTime" && ` ${formatTime(due.at)}`}
-            </span>
+            <>
+              <span className={overdue ? "overdue" : undefined}>
+                {dueText(reminder, day, due?.kind === "dateTime" ? formatTime(due.at) : undefined)}
+              </span>
+              {" · "}
+            </>
           )}
-          <span className="source">
-            미리 알림 앱{listName && ` · ‘${listName}’ 목록`}
-            {isRecurring && " · 반복"}
-          </span>
-          {isFinal && (
-            <span className="source">
-              완료를 취소하면 반복 설정이 사라지므로 여기서는 취소할 수 없습니다. 필요하면 미리 알림 앱에서
-              바꾸십시오.
-            </span>
-          )}
+          미리 알림
+          {/* Apple's default list has the same name. */}
+          {listName && listName !== "미리 알림" && ` · ${listName}`}
+          {isRecurring && " · 반복"}
         </span>
-      </label>
-      {/* Not on a final one: its next occurrence can have the same id. */}
-      {!isFinal && <DeleteButton reminder={reminder} done={done} isBusy={isBusy} onDelete={onDelete} />}
+      </ItemLine>
+      {isOpen && (
+        <div className="opened">
+          <p>
+            {isFinal
+              ? "완료를 취소하면 반복 설정이 사라지므로 여기서는 취소할 수 없습니다. 필요하면 미리 알림 앱에서 바꾸십시오."
+              : "내용과 날짜는 미리 알림 앱에서 바꿀 수 있습니다."}
+          </p>
+          {/* Not on a final one: its next occurrence can have the same id. */}
+          {!isFinal && (
+            <DeleteButton reminder={reminder} done={done} isBusy={isBusy} onDelete={onDelete} />
+          )}
+        </div>
+      )}
     </li>
   );
 }

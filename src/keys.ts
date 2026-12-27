@@ -32,6 +32,8 @@ export function onKey(isKey: (event: KeyboardEvent) => boolean, action: () => vo
 export const isDeleteKey = (event: KeyboardEvent) =>
   event.key === "Backspace" && event.metaKey && event.shiftKey;
 
+export const isSaveKey = (event: KeyboardEvent) => event.key === "Enter" && event.metaKey;
+
 /** What does something on a click. In a text box, a date or a select, more clicks select text. */
 const CLICKED = "button, a, label, input[type=checkbox], input[type=radio]";
 const SELECTS_TEXT = "input:not([type=checkbox], [type=radio]), textarea, select";

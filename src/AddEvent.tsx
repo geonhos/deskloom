@@ -3,7 +3,7 @@ import { addEvent, errorCode, listEventCalendars, type EventTime } from "./calen
 import { formatDueDay } from "./dates.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { HOURS, ListSelect, MINUTES } from "./FormControls.tsx";
-import { ignoreHeldKey } from "./keys.ts";
+import { ignoreHeldKey, mayMoveFocus } from "./keys.ts";
 import { useLoad } from "./useLoad.ts";
 import { addDays, addMinutes, daysBetween, defaultTimes, exists, minutesBetween, type Point } from "./wallClock.ts";
 
@@ -34,9 +34,9 @@ function movedEnd(base: Base, start: Point): Point {
   return start.day && days >= 0 ? { ...base.end, day: addDays(start.day, days) } : base.end;
 }
 
-type AddEventProps = { version: number; onAdded: () => void };
+type AddEventProps = { version: number; isShown: boolean; onAdded: () => void };
 
-export function AddEvent({ version, onAdded }: AddEventProps) {
+export function AddEvent({ version, isShown, onAdded }: AddEventProps) {
   const { data: calendars, error: calendarsError, reload: reloadCalendars } = useLoad(listEventCalendars, version);
   /** Stays as it is when the calendars change, so that an event never goes to one the user did not see. */
   const [calendarId, setCalendarId] = useState<string>();
@@ -58,6 +58,10 @@ export function AddEvent({ version, onAdded }: AddEventProps) {
   const titleInput = useRef<HTMLInputElement>(null);
   const [, setHour] = useState(0);
   const followsClock = !chosen && !held;
+
+  useEffect(() => {
+    if (isShown) titleInput.current?.focus();
+  }, [isShown]);
 
   // So that a form that is left empty never offers a time that has passed.
   useEffect(() => {
@@ -111,6 +115,7 @@ export function AddEvent({ version, onAdded }: AddEventProps) {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    const form = event.currentTarget;
     if (isSaving || !calendars || !start.day || !end.day) return;
     setAdded(undefined);
     const time = eventTime();
@@ -127,7 +132,7 @@ export function AddEvent({ version, onAdded }: AddEventProps) {
       setChosen(undefined);
       setHeld(undefined);
       setIsAllDay(false);
-      titleInput.current?.focus();
+      if (mayMoveFocus(form)) titleInput.current?.focus();
       onAdded();
     } catch (cause) {
       setError(cause);

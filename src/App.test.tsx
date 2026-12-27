@@ -6,9 +6,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
 import { Events } from "./Events.tsx";
-import { Reminders } from "./Reminders.tsx";
 
 let root: Root;
+const answers: Record<string, unknown> = {
+  calendar_access: { events: "fullAccess", reminders: "fullAccess" },
+  list_memos: { memos: [], unreadable: 0 },
+  list_todos: { todos: [], unreadable: 0 },
+  list_goals: { goals: [], unreadable: 0 },
+  list_today_goal_tasks: { tasks: [], unreadable: 0 },
+  list_today_reminders: { access: "fullAccess", reminders: [] },
+};
+
 /** How often each command was called. */
 let calls: Record<string, number>;
 
@@ -18,7 +26,7 @@ beforeEach(() => {
   mockIPC(
     (command) => {
       calls[command] = (calls[command] ?? 0) + 1;
-      return command === "calendar_access" ? { events: "fullAccess", reminders: "fullAccess" } : [];
+      return answers[command] ?? [];
     },
     { shouldMockEvents: true },
   );
@@ -35,16 +43,14 @@ afterEach(async () => {
 
 const render = (node: ReactNode) => act(async () => root.render(node));
 
-test.each([
-  ["list_events", Events],
-  ["list_reminders", Reminders],
-])("%s is called again when the version changes, and only then", async (command, List) => {
-  await render(<List version={0} />);
-  await render(<List version={0} />);
-  expect(calls[command]).toBe(1);
+test("the events are read again when the version changes, and only then", async () => {
+  const list = (version: number) => <Events version={version} asked={undefined} onChange={() => {}} />;
+  await render(list(0));
+  await render(list(0));
+  expect(calls.list_events).toBe(1);
 
-  await render(<List version={1} />);
-  expect(calls[command]).toBe(2);
+  await render(list(1));
+  expect(calls.list_events).toBe(2);
 });
 
 test.each([
@@ -52,26 +58,69 @@ test.each([
   ["the calendar changes", () => emit("calendar-changed")],
 ])("access, events and reminders are read again when %s", async (_, happen) => {
   await render(<App />);
-  expect(calls).toMatchObject({ calendar_access: 1, list_events: 1, list_reminders: 1 });
+  expect(calls).toMatchObject({ calendar_access: 1, list_events: 1, list_today_reminders: 1 });
 
   // Outside `act`, which would hold back the updates until the wait is over.
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
   await happen();
   await vi.waitFor(() =>
-    expect(calls).toMatchObject({ calendar_access: 2, list_events: 2, list_reminders: 2 }),
+    expect(calls).toMatchObject({ calendar_access: 2, list_events: 2, list_today_reminders: 2 }),
   );
 });
 
-test("the untouched times of a new event are current when the calendar is shown again", async () => {
+const button = (text: string) =>
+  [...document.querySelectorAll("button")].find((button) => button.textContent === text)!;
+const click = (text: string) => act(async () => button(text).click());
+
+test("the untouched times of a new event are current when the home screen is shown again", async () => {
   vi.useFakeTimers({ now: new Date("2026-03-10T12:20:00+09:00"), toFake: ["Date"] });
   await render(<App />);
+  await click("일정 추가");
+  await click("메모");
   const day = () => document.querySelector<HTMLInputElement>('.add-event input[type="date"]')!.value;
   expect(day()).toBe("2026-03-10");
 
   vi.setSystemTime(new Date("2026-03-11T08:10:00+09:00"));
-  const tab = [...document.querySelectorAll<HTMLElement>("nav button")].find((b) => b.textContent === "일정")!;
-  await act(async () => tab.click());
+  await click("오늘");
 
   expect(day()).toBe("2026-03-11");
   vi.useRealTimers();
+});
+
+test("the home screen shows today's events, and the others behind a control with their count", async () => {
+  vi.useFakeTimers({ now: new Date("2026-03-10T12:20:00+09:00"), toFake: ["Date"] });
+  const event = (title: string, firstDay: string, lastDay = firstDay) => ({
+    externalId: title,
+    title,
+    calendarName: "개인",
+    time: { kind: "allDay", firstDay, lastDay },
+    occurrenceDate: firstDay,
+    isDetached: false,
+    isRecurring: false,
+  });
+  // The first one is under way.
+  answers.list_events = [event("여행", "2026-03-09", "2026-03-11"), event("발표", "2026-03-12")];
+  await render(<App />);
+  const titles = () => [...document.querySelectorAll(".event .title")].map((title) => title.textContent);
+
+  expect(titles()).toEqual(["여행"]);
+  await click("앞으로 7일 1개");
+  expect(titles()).toEqual(["여행", "발표"]);
+  await click("앞으로 7일 1개");
+  expect(titles()).toEqual(["여행"]);
+  delete answers.list_events;
+  vi.useRealTimers();
+});
+
+test("without access to the calendar one line offers it, and nothing else is asked", async () => {
+  answers.calendar_access = { events: "notDetermined", reminders: "fullAccess" };
+  await render(<App />);
+  expect(button("일정 추가")).toBeUndefined();
+  expect(calls.list_events).toBeUndefined();
+  expect(calls.request_calendar_access).toBeUndefined();
+
+  answers.calendar_access = { events: "fullAccess", reminders: "fullAccess" };
+  await click("캘린더 연결");
+  expect(calls.request_calendar_access).toBe(1);
+  expect(button("일정 추가")).toBeDefined();
 });

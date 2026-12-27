@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
-import { ConfirmButton } from "./ConfirmButton.tsx";
 import { formatDueDay, localDay, weekOf, weeksUntil, type Week } from "./dates.ts";
 import { ExamDates, useExamSearch, type FoundDates } from "./ExamDates.tsx";
 import { GoalError } from "./GoalError.tsx";
@@ -31,7 +30,9 @@ import {
   type NewTask,
   type Task,
 } from "./goals.ts";
-import { ignoreHeldKey, isComposing, submitOnEnter } from "./keys.ts";
+import { ItemLine } from "./ItemLine.tsx";
+import { ignoreHeldKey, mayMoveFocus, submitOnEnter } from "./keys.ts";
+import { TaskEditor } from "./TaskEditor.tsx";
 
 /** Changes a goal from the version on screen, and resolves to what is saved then. */
 type Change = (goal: Goal) => Promise<Goal>;
@@ -215,7 +216,7 @@ export function GoalDetail(props: GoalDetailProps) {
           {goal.title}
         </h1>
         <button type="button" onKeyDown={ignoreHeldKey} onClick={onClose}>
-          목표 목록
+          오늘로 돌아가기
         </button>
       </div>
       {edit ? (
@@ -383,110 +384,48 @@ type TaskRowProps = {
 };
 
 function TaskRow({ task, weeks, isBusy, save, onDelete }: TaskRowProps) {
-  const [draft, setDraft] = useState<NewTask & { start: Task }>();
-  /** The edit button gets the focus back, once. */
+  const [isOpen, setIsOpen] = useState(false);
+  /** The text gets the focus back, once. */
   const wantsFocus = useRef(false);
+  const element = useRef<HTMLLIElement>(null);
 
   function close() {
-    wantsFocus.current = true;
-    setDraft(undefined);
+    wantsFocus.current = mayMoveFocus(element.current);
+    setIsOpen(false);
   }
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    if (!draft?.title.trim()) return;
-    const { week, title } = draft;
-    if (await save(({ id, revision }) => editGoalTask(id, revision, task.id, { week, title }))) {
-      close();
-    }
-  }
-
-  if (draft) {
-    const isChanged = draft.start.title !== task.title || draft.start.week !== task.week;
-    return (
-      <li className="todo">
-        <form
-          aria-label="할 일 수정"
-          className="todo-form"
-          onSubmit={submit}
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && !isComposing(event) && !isBusy) close();
-          }}
-        >
-          <label>
-            할 일
-            <input
-              autoFocus
-              value={draft.title}
-              readOnly={isBusy}
-              onChange={(event) => setDraft({ ...draft, title: event.target.value })}
-              onKeyDown={submitOnEnter}
-            />
-          </label>
-          <label>
-            주
-            <WeekSelect
-              weeks={weeks}
-              value={draft.week}
-              isBusy={isBusy}
-              onChange={(week) => setDraft({ ...draft, week })}
-            />
-          </label>
-          {isChanged && (
-            <p className="notice" role="status">
-              이 할 일이 다른 곳에서 바뀌었으며, 저장하면 지금 입력한 내용으로 덮어씁니다.
-            </p>
-          )}
-          <div className="actions">
-            <button type="button" disabled={isBusy} onClick={close}>
-              취소
-            </button>
-            <button type="submit" className="primary" disabled={isBusy || !draft.title.trim()}>
-              저장
-            </button>
-          </div>
-        </form>
-      </li>
-    );
+  async function submit(changes: NewTask) {
+    if (await save(({ id, revision }) => editGoalTask(id, revision, task.id, changes))) close();
   }
 
   return (
-    <li className={task.done ? "todo done" : "todo"}>
-      <label>
-        <input
-          type="checkbox"
-          checked={task.done}
-          // Not `disabled`, which would drop the focus in WebKit.
-          aria-disabled={isBusy}
-          onChange={() => save(({ id }) => setGoalTaskDone(id, task.id, !task.done))}
+    <li ref={element} className={task.done ? "todo done" : "todo"}>
+      {isOpen ? (
+        <TaskEditor
+          task={task}
+          weeks={weeks}
+          isBusy={isBusy}
+          onSave={submit}
+          onDelete={onDelete}
+          onClose={close}
         />
-        <span className="title">{task.title}</span>
-      </label>
-      <button
-        type="button"
-        aria-label={`${task.title} 수정`}
-        ref={(node) => {
-          if (!node || !wantsFocus.current) return;
-          wantsFocus.current = false;
-          node.focus();
-        }}
-        aria-disabled={isBusy}
-        onKeyDown={ignoreHeldKey}
-        onClick={() => {
-          if (!isBusy) setDraft({ week: task.week, title: task.title, start: task });
-        }}
-      >
-        수정
-      </button>
-      <ConfirmButton
-        label="삭제"
-        name={`${task.title} 삭제`}
-        seen={task.title}
-        isBusy={isBusy}
-        onConfirm={onDelete}
-      >
-        이 할 일을 삭제하시겠습니까? 되돌릴 수 없습니다.
-      </ConfirmButton>
+      ) : (
+        <ItemLine
+          title={task.title}
+          done={task.done}
+          isBusy={isBusy}
+          isOpen={false}
+          onToggle={() => save(({ id }) => setGoalTaskDone(id, task.id, !task.done))}
+          onOpen={() => {
+            if (!isBusy) setIsOpen(true);
+          }}
+          textRef={(node) => {
+            if (!node || !wantsFocus.current) return;
+            wantsFocus.current = false;
+            node.focus();
+          }}
+        />
+      )}
     </li>
   );
 }

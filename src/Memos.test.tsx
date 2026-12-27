@@ -55,6 +55,7 @@ beforeEach(() => {
   mockIPC(
     (command, args) => {
       if (command === "calendar_access") return { events: "denied", reminders: "denied" };
+      if (command === "list_goals") return { goals: [], unreadable: 0 };
       if (command === "list_today_goal_tasks") return { tasks: [], unreadable: 0 };
       if (command === "list_today_reminders") return { access: "denied", reminders: [] };
       // Each answer is taken when the call is made, as a slow one would be.
@@ -182,7 +183,14 @@ async function changeByTidy(
   };
 }
 
-const open = () => act(async () => root.render(<App />));
+/** Starts the app, which shows the home screen with the quick write. */
+const start = () => act(async () => root.render(<App />));
+
+async function open() {
+  await start();
+  await click("메모");
+}
+
 /** Ends the app, or the UI, and starts it again. What localStorage holds stays. */
 async function restart() {
   await act(async () => root.unmount());
@@ -225,7 +233,7 @@ const press = (label: string, more: KeyboardEventInit = {}) =>
   });
 
 test("quick write has focus, and clears its text only after the save succeeds", async () => {
-  await open();
+  await start();
   expect(document.activeElement).toBe(box("새 메모"));
   await type("새 메모", "적어 둘 것");
 
@@ -265,7 +273,7 @@ test("unsaved text survives switching memos and views, and a refetch", async () 
   failure = "io";
   await click("회의");
   expect(box("메모 본문").value).toBe("회의");
-  await click("일정");
+  await click("오늘");
   await focusWindow();
   await click("메모");
   await click("장보기");
@@ -280,9 +288,9 @@ test("Cmd+1 and Cmd+2 switch between the views", async () => {
   const shortcut = (key: string) =>
     act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: true })));
 
-  await shortcut("2");
-  expect(current()).toBe("일정");
   await shortcut("1");
+  expect(current()).toBe("오늘");
+  await shortcut("2");
   expect(current()).toBe("메모");
 });
 
@@ -926,17 +934,62 @@ test("a deleted memo can be read and restored from the trash after a restart", a
   expect(box("메모 본문").value).toBe("장보기\n우유");
 });
 
-test("a memo can be moved from the trash to the trash of the Mac, and then has no undo", async () => {
+test.each([
+  ["moved from the trash to the trash of the Mac", "Mac 휴지통으로 옮기기", "discard_memo"],
+  ["restored from the trash", "되돌리기", "restore_memo"],
+])("a memo that is %s has no undo any more", async (_, action, command) => {
   await open();
   await click("장보기");
   await click("삭제");
+  const undoNotice = "‘장보기’ 메모를 휴지통으로 옮겼습니다.";
+  expect(document.body.textContent).toContain(undoNotice);
   await click("휴지통");
   await click("장보기");
-  await click("Mac 휴지통으로 옮기기");
+  const inTrash = document.querySelector(".editor .actions")!;
+  await act(async () =>
+    [...inTrash.querySelectorAll("button")].find((b) => b.textContent === action)!.click(),
+  );
 
-  expect(writes.at(-1)).toEqual(["discard_memo", { revision: "trashed-a-1" }]);
-  expect(document.body.textContent).toContain("‘장보기’ 메모를 Mac 휴지통으로 옮겼습니다.");
+  expect(writes.at(-1)).toEqual([command, { revision: "trashed-a-1" }]);
+  expect(document.body.textContent).toContain(
+    command === "discard_memo" ? "‘장보기’ 메모를 Mac 휴지통으로 옮겼습니다." : "‘장보기’ 메모를 되돌렸습니다.",
+  );
+  expect(document.body.textContent).not.toContain(undoNotice);
   expect(findButton("되돌리기")).toBeUndefined();
+});
+
+test.each([
+  ["Escape", () => press("메모 본문", { key: "Escape", metaKey: false })],
+  ["the close button", () => click("닫기")],
+])("%s closes the open memo, saves it and gives the focus back to its row", async (_, close) => {
+  await open();
+  await click("장보기");
+  await type("메모 본문", "내 글");
+  await close();
+
+  expect(box("메모 본문")).toBeNull();
+  expect(writes).toEqual([["save_memo", { id: "a", revision: "a-1", body: "내 글" }]]);
+  expect(document.activeElement).toBe(findButton("내 글"));
+});
+
+test("Escape during a composition leaves the memo open", async () => {
+  await open();
+  await click("장보기");
+  await press("메모 본문", { key: "Escape", metaKey: false, isComposing: true });
+  expect(box("메모 본문")).not.toBeNull();
+});
+
+test("a quick write shows in the list of memos, and its text survives a switch of the screen", async () => {
+  await start();
+  await type("새 메모", "새로 적은 글");
+  await click("메모");
+  await click("오늘");
+  expect(box("새 메모").value).toBe("새로 적은 글");
+  // The list on screen has it before it is read again.
+  held.list = [];
+  await press("새 메모");
+  await click("메모");
+  expect(findButton("새로 적은 글")).toBeDefined();
 });
 
 test("a memo that cannot be taken from the trash stays there, and the screen says why", async () => {
@@ -997,7 +1050,7 @@ test.each<[string, () => Promise<unknown>]>([
   ["the trash opens", () => click("휴지통")],
   [
     "a shortcut switches the view",
-    () => act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "2", metaKey: true }))),
+    () => act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", metaKey: true }))),
   ],
   ["the window loses focus", () => act(async () => void window.dispatchEvent(new Event("blur")))],
 ])("unsaved text is saved at once when %s", async (_, leave) => {
@@ -1886,7 +1939,7 @@ test("the today screen shows the todos of a tidy that ends while it is open", as
   await click("장보기");
   held.tidy = [];
   await click("정리");
-  await click("오늘 할 일");
+  await click("오늘");
   const rows = () => [...document.querySelectorAll(".todo .title")].map((title) => title.textContent);
   expect(rows()).toEqual([]);
   await release(held.tidy);

@@ -39,6 +39,8 @@ export function ConfirmButton(props: ConfirmButtonProps) {
           if (node) hadFocus.current = false;
         }}
         aria-label={name}
+        // WebKit skips a button on Tab without it, unless a system setting says otherwise.
+        tabIndex={0}
         aria-disabled={isBusy}
         onKeyDown={ignoreHeldKey}
         onClick={() => {
@@ -64,7 +66,10 @@ export function ConfirmButton(props: ConfirmButtonProps) {
       aria-label={`${name} 확인`}
       onKeyDown={(event) => {
         ignoreHeldKey(event);
-        if (event.key === "Escape") close();
+        if (event.key !== "Escape") return;
+        // Only the question closes, and not the row that it is in.
+        event.stopPropagation();
+        close();
       }}
     >
       <p>{children}</p>

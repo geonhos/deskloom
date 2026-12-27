@@ -1,51 +1,49 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { getAccess, onCalendarChange, type AccessKind, type AccessStatus } from "./calendar.ts";
-import { Connect } from "./Connect.tsx";
-import { Events } from "./Events.tsx";
-import { ErrorNotice } from "./ErrorNotice.tsx";
-import { Goals } from "./Goals.tsx";
+import { useCallback, useEffect, useState } from "react";
+import { onCalendarChange } from "./calendar.ts";
+import { Home, type Wanted } from "./Home.tsx";
+import { KeptNotices } from "./KeptNotices.tsx";
 import { singleClicks } from "./keys.ts";
 import { Memos } from "./Memos.tsx";
-import { Reminders } from "./Reminders.tsx";
+import { listMemos, withFirst } from "./memos.ts";
 import { Search, useSearch } from "./Search.tsx";
 import type { MemoHit } from "./search.ts";
-import { Todos } from "./Todos.tsx";
+import { useKept } from "./useKept.ts";
 import { useLoad } from "./useLoad.ts";
 
 const CHANGE_DELAY_MS = 300;
 const DAY_CHECK_MS = 60_000;
 
-const VIEWS = { memos: "메모", calendar: "일정", todos: "오늘 할 일", goals: "목표" };
+const VIEWS = { home: "오늘", memos: "메모" };
 
 export function App() {
-  /** Goes up when access and the lists must be read again. */
+  /** Goes up when all lists must be read again. */
   const [version, setVersion] = useState(0);
   const refresh = useCallback(() => setVersion((current) => current + 1), []);
-  /** Goes up when the memo view can have changed the todos or the trash. */
+  /** Goes up when the memo view can have changed the todos, the goals or the trash. */
   const [tidyCount, setTidyCount] = useState(0);
   const [taken, setTaken] = useState<string>();
-  /** Goes up when a goal or one of its tasks was saved, in either view that shows them. */
+  /** Goes up when a goal or one of its tasks was saved. */
   const [goalChanges, setGoalChanges] = useState(0);
   const countGoalChange = useCallback(() => setGoalChanges((current) => current + 1), []);
-  /** The goal that the todos asked to open. */
-  const [openedGoal, setOpenedGoal] = useState<{ id: string }>();
-  const access = useLoad(getAccess, version);
-  const [view, setView] = useState<keyof typeof VIEWS>("memos");
-  // Mounted on the first visit, which puts the focus in its quick add.
-  const [hasShownTodos, setHasShownTodos] = useState(false);
-  if (view === "todos" && !hasShownTodos) setHasShownTodos(true);
-  const [hasShownGoals, setHasShownGoals] = useState(false);
-  if (view === "goals" && !hasShownGoals) setHasShownGoals(true);
+  const memos = useLoad(listMemos, version);
+  const keptState = useKept();
+  const { kept, setKept } = keptState;
+  const [view, setView] = useState<keyof typeof VIEWS>("home");
   const search = useSearch();
   const { isSearching, close: closeSearch } = search;
   /** The memo that search asked to open. */
   const [openedMemo, setOpenedMemo] = useState<MemoHit>();
-  /** How often search asked for the list of todos. */
-  const [todosAsked, setTodosAsked] = useState(0);
+  /** What search asked the home screen to show. */
+  const [askedHome, setAskedHome] = useState<{ wanted: Wanted }>();
 
   function show(name: keyof typeof VIEWS) {
     closeSearch();
     setView(name);
+  }
+
+  function showAtHome(wanted: Wanted) {
+    show("home");
+    setAskedHome({ wanted });
   }
 
   // Without the system's keyboard navigation setting, Tab skips buttons on macOS.
@@ -123,93 +121,41 @@ export function App() {
             show("memos");
             setOpenedMemo({ ...memo });
           }}
-          onOpenTodos={() => {
-            show("todos");
-            setTodosAsked((current) => current + 1);
-          }}
-          onOpenCalendar={() => show("calendar")}
+          onOpenItem={(key) => showAtHome({ key })}
+          onOpenEvents={() => showAtHome("events")}
         />
       )}
+      <div hidden={isSearching}>
+        <KeptNotices {...keptState} />
+      </div>
       {/* Views stay mounted, so that unsaved text survives a switch. */}
+      <div hidden={isSearching || view !== "home"}>
+        <Home
+          version={version}
+          changes={tidyCount + goalChanges}
+          quick={kept.quick}
+          onQuickChange={(quick) => setKept((current) => ({ ...current, quick }))}
+          onMemoCreated={(created) => {
+            memos.update(withFirst(created));
+            void memos.reload();
+          }}
+          asked={askedHome}
+          onChange={refresh}
+          onGoalSaved={countGoalChange}
+          taken={taken}
+        />
+      </div>
       <div hidden={isSearching || view !== "memos"}>
         <Memos
           version={version}
+          memos={memos}
+          keptState={keptState}
           opened={openedMemo}
           onChange={() => setTidyCount((current) => current + 1)}
           taken={taken}
           onTaken={setTaken}
         />
       </div>
-      <div hidden={isSearching || view !== "todos"}>
-        {hasShownTodos && (
-          <Todos
-            version={version + tidyCount + goalChanges}
-            asked={todosAsked}
-            onChange={refresh}
-            taken={taken}
-            onTaken={setTaken}
-            onGoalsChange={countGoalChange}
-            onOpenGoal={(id) => {
-              show("goals");
-              setOpenedGoal({ id });
-            }}
-          />
-        )}
-      </div>
-      <div hidden={isSearching || view !== "goals"}>
-        {hasShownGoals && (
-          <Goals
-            version={version + tidyCount + goalChanges}
-            asked={openedGoal}
-            onSaved={countGoalChange}
-            onChange={refresh}
-            taken={taken}
-            onTaken={setTaken}
-          />
-        )}
-      </div>
-      <div hidden={isSearching || view !== "calendar"}>
-        <h1>일정과 미리 알림</h1>
-        {access.error !== undefined && <ErrorNotice error={access.error} onRetry={access.reload} />}
-        {access.data && (
-          <div className="columns">
-            <Section kind="events" title="앞으로 7일 일정" status={access.data.events} onAnswer={refresh}>
-              <Events version={version} />
-            </Section>
-            <Section kind="reminders" title="미리 알림" status={access.data.reminders} onAnswer={refresh}>
-              <Reminders version={version} />
-            </Section>
-          </div>
-        )}
-      </div>
     </main>
-  );
-}
-
-const STATUS_LABELS: Record<AccessStatus, string> = {
-  notDetermined: "연결 안 됨",
-  restricted: "연결할 수 없음",
-  denied: "접근 꺼짐",
-  writeOnly: "추가만 허용됨",
-  fullAccess: "연결됨",
-};
-
-type SectionProps = {
-  kind: AccessKind;
-  title: string;
-  status: AccessStatus;
-  onAnswer: () => void;
-  children: ReactNode;
-};
-
-function Section({ kind, title, status, onAnswer, children }: SectionProps) {
-  return (
-    <section aria-labelledby={`${kind}-title`}>
-      <header>
-        <h2 id={`${kind}-title`}>{title}</h2>
-        <span className="status">{STATUS_LABELS[status]}</span>
-      </header>
-      {status === "fullAccess" ? children : <Connect kind={kind} status={status} onAnswer={onAnswer} />}
-    </section>
   );
 }
