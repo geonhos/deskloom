@@ -12,6 +12,8 @@ let calendars: EventCalendar[];
 let added: unknown[];
 /** How often the events were read. */
 let listed: number;
+/** The access to the calendar. */
+let access: string;
 /** When set, adding fails with this code. */
 let failure: string | undefined;
 /** When set, adding waits for it. */
@@ -30,6 +32,7 @@ beforeEach(() => {
   calendars = [calendar("a", "가족"), calendar("b", "업무", true)];
   added = [];
   listed = 0;
+  access = "fullAccess";
   failure = undefined;
   saving = undefined;
   mockIPC((command, args) => {
@@ -39,7 +42,7 @@ beforeEach(() => {
       if (failure) return Promise.reject({ code: failure, message: "" });
       return saving ?? null;
     }
-    if (command === "calendar_access") return { events: "fullAccess", reminders: "denied" };
+    if (command === "calendar_access") return { events: access, reminders: "denied" };
     if (command === "list_events") listed++;
     return [];
   });
@@ -369,4 +372,55 @@ test("the form is behind a button, and Escape closes it but keeps the text", asy
   await act(async () => toggle().click());
   expect(field("새 일정").closest("[hidden]")).toBeNull();
   expect(field("새 일정").value).toBe("회의");
+});
+
+/** Something else on the screen that the user can write in. */
+function focusElsewhere() {
+  const other = document.body.appendChild(document.createElement("textarea"));
+  other.focus();
+  return other;
+}
+
+test("a finished add leaves the focus where the user went", async () => {
+  let saved!: (value: null) => void;
+  saving = new Promise((resolve) => (saved = resolve));
+  await open();
+  await fill("새 일정", "회의");
+  await submit();
+  const other = focusElsewhere();
+  await act(async () => saved(null));
+
+  expect(field("새 일정").value).toBe("");
+  expect(document.activeElement).toBe(other);
+});
+
+test("an open form comes back with its text when the access does, without taking the focus", async () => {
+  await open();
+  await fill("새 일정", "회의");
+  const other = focusElsewhere();
+  access = "denied";
+  await render(1);
+  expect(field("새 일정")?.closest("[hidden]")).not.toBeNull();
+
+  access = "fullAccess";
+  await render(2);
+
+  expect(field("새 일정").closest("[hidden]")).toBeNull();
+  expect(field("새 일정").value).toBe("회의");
+  expect(document.activeElement).toBe(other);
+});
+
+test("a held Enter does not fold the next days again", async () => {
+  mockIPC((command) => {
+    if (command === "calendar_access") return { events: "fullAccess", reminders: "denied" };
+    if (command !== "list_events") return [];
+    const time = { kind: "allDay", firstDay: "2026-03-12", lastDay: "2026-03-12" };
+    return [{ externalId: "e", occurrenceDate: null, title: "휴가", calendarName: "가족", isRecurring: false, time }];
+  });
+  await render(0);
+  const week = document.querySelector<HTMLElement>(".more button")!;
+  const event = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+  await act(async () => void week.dispatchEvent(event));
+
+  expect(event.defaultPrevented).toBe(true);
 });

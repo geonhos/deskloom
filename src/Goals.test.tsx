@@ -930,3 +930,33 @@ test("closing the trash returns the focus to its button", async () => {
   await click("메모로 돌아가기");
   expect(document.activeElement).toBe(button("휴지통"));
 });
+
+test("a goal that comes back after the way home does not take the focus", async () => {
+  await openGoal("집 정리");
+  const [other, gone] = stored.goals;
+  const refresh = () => act(async () => void window.dispatchEvent(new Event("focus")));
+  stored.goals = [other];
+  await refresh();
+  await click("오늘로 돌아가기");
+  const memo = find<HTMLTextAreaElement>("textarea")[0];
+  memo.focus();
+
+  stored.goals = [other, gone];
+  await refresh();
+
+  expect(entries()).toHaveLength(2);
+  expect(document.activeElement).toBe(memo);
+});
+
+test("a saved task leaves the focus where the user went", async () => {
+  await openGoal("자격증 따기");
+  await openTask("1장 읽기");
+  held = { commands: ["edit_goal_task"], answers: [] };
+  await press(field("할 일 수정", "할 일"), { key: "Enter" });
+  const heading = find("h1")[0];
+  heading.focus();
+  await act(async () => held!.answers.shift()!());
+
+  expect(find('form[aria-label="할 일 수정"]')).toEqual([]);
+  expect(document.activeElement).toBe(heading);
+});

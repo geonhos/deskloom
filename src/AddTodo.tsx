@@ -24,15 +24,14 @@ export function AddTodo(props: AddTodoProps) {
   const { version, canRemind, titleInput, onSubmit, onAdded, onReminderAdded } = props;
   const [title, setTitle] = useState("");
   const [date, setDate] = useState("");
-  const [wantsReminder, setWantsReminder] = useState(false);
-  const isReminder = wantsReminder && canRemind;
+  const [isReminder, setIsReminder] = useState(false);
   const {
     data: lists,
     error: listsError,
     reload: reloadLists,
   } = useLoad(
-    async () => (isReminder ? listReminderLists() : undefined),
-    `${version} ${isReminder}`,
+    async () => (isReminder && canRemind ? listReminderLists() : undefined),
+    `${version} ${isReminder && canRemind}`,
   );
   /** Stays as it is when the lists change, so that a reminder never goes to a list the user did not see. */
   const [listId, setListId] = useState<string>();
@@ -76,7 +75,7 @@ export function AddTodo(props: AddTodoProps) {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (inFlight.current || !title.trim() || (isReminder && !lists)) return;
+    if (inFlight.current || !title.trim() || (isReminder && !(canRemind && lists))) return;
     inFlight.current = true;
     setIsSaving(true);
     setFailure(undefined);
@@ -142,16 +141,18 @@ export function AddTodo(props: AddTodoProps) {
                 onKeyDown={submitOnEnter}
               />
             </label>
-            {canRemind && (
+            {(canRemind || isReminder) && (
               <label>
                 넣을 곳
                 <select
                   value={isReminder ? "reminder" : "todo"}
                   onChange={(event) => {
-                    setWantsReminder(event.target.value === "reminder");
+                    setIsReminder(event.target.value === "reminder");
                     // Only a reminder has them.
                     setTime("");
                     setRepeats("");
+                    // This choice goes away with the focus.
+                    if (!canRemind) titleInput.current?.focus();
                   }}
                 >
                   <option value="todo">deskloom</option>
@@ -218,10 +219,16 @@ export function AddTodo(props: AddTodoProps) {
           <button
             type="submit"
             className="primary"
-            disabled={isSaving || !title.trim() || (isReminder && !lists)}
+            disabled={isSaving || !title.trim() || (isReminder && !(canRemind && lists))}
           >
             {isSaving ? "추가하는 중" : "추가"}
           </button>
+          {isReminder && !canRemind && (
+            <p className="notice wide" role="alert">
+              미리 알림이 연결되어 있지 않아 추가할 수 없습니다. 입력한 내용은 그대로 있습니다. 미리 알림을 다시
+              연결하거나, ‘넣을 곳’에서 deskloom을 고르십시오. deskloom에는 시간과 반복을 저장하지 않습니다.
+            </p>
+          )}
         </>
       )}
       {failure &&

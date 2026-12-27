@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AddTodo } from "./AddTodo.tsx";
 import { errorCode, type TodayReminder } from "./calendar.ts";
 import { Connect } from "./Connect.tsx";
-import { dueText, localDay, weeksUntil } from "./dates.ts";
+import { dueText, formatDueDay, localDay, weeksUntil } from "./dates.ts";
 import { withWeeksOf } from "./GoalPlan.tsx";
 import type { Goal, NewTask, TodayGoalTask } from "./goals.ts";
 import type { GoalListState } from "./Goals.tsx";
@@ -166,7 +166,8 @@ export function Todos(props: TodosProps) {
 
   useEffect(() => {
     const row = wanted && rowElements.current.get(wanted.key);
-    row?.querySelector<HTMLElement>(".item, form input")?.focus();
+    // The user can have gone elsewhere if it was listed late.
+    if (row && mayMoveFocus(row)) row.querySelector<HTMLElement>(".item, form input")?.focus();
   }, [wanted]);
 
   const rowRef = (key: string) => (node: HTMLLIElement | null) => {
@@ -350,7 +351,11 @@ export function Todos(props: TodosProps) {
         </label>
         {isChanged && !isBusy && errorCode(draft.error) !== "notFound" && (
           <p className="notice" role="status">
-            이 할 일이 다른 곳에서 바뀌었으며, 저장하면 지금 입력한 내용으로 덮어씁니다.
+            {current
+              ? `이 할 일이 다른 곳에서 바뀌었으며, 지금 저장된 것은 ‘${current.title}’, ${
+                  current.due ? `${formatDueDay(current.due)}까지` : "마감일 없음"
+                }입니다. 저장하면 지금 입력한 내용으로 덮어쓰고, 삭제하면 바뀐 할 일을 삭제합니다.`
+              : "이 할 일이 다른 곳에서 삭제되었거나 목록에서 빠졌습니다. 입력한 내용이 필요하면 복사한 뒤 ‘취소’로 닫으십시오."}
           </p>
         )}
         <div className="actions">
@@ -360,8 +365,8 @@ export function Todos(props: TodosProps) {
             aria-disabled={isBusy || deleting?.isBusy || deleted?.isBusy}
             onKeyDown={ignoreHeldKey}
             onClick={() => {
-              // A changed one is refused, so that nothing unseen is deleted.
-              if (!isBusy) void remove(isChanged || !current ? draft.todo : current);
+              // The notice above shows how a changed one is now, so nothing unseen is deleted.
+              if (!isBusy) void remove(current ?? draft.todo);
             }}
           >
             삭제
@@ -505,6 +510,7 @@ export function Todos(props: TodosProps) {
               className="quiet"
               tabIndex={0}
               aria-expanded={isLaterOpen}
+              onKeyDown={ignoreHeldKey}
               onClick={() => setIsLaterOpen(!isLaterOpen)}
             >
               나중에 할 일 {laterCount}개
@@ -554,6 +560,7 @@ export function Todos(props: TodosProps) {
               autoFocus={deleted.takesFocus}
               // Not `disabled`, which would drop the focus in WebKit.
               aria-disabled={deleted.isBusy}
+              onKeyDown={ignoreHeldKey}
               onClick={() => undoDelete(deleted)}
             >
               되돌리기
@@ -573,8 +580,8 @@ export function Todos(props: TodosProps) {
       {deleting?.error !== undefined &&
         (errorCode(deleting.error) === "conflict" ? (
           <p className="notice" role="alert">
-            ‘{deleting.todo.title}’ 할 일이 다른 곳에서 바뀌었거나 없어져 삭제하지 않았습니다. 목록을 확인한 뒤
-            다시 삭제하십시오.
+            ‘{deleting.todo.title}’ 할 일이 다른 곳에서 바뀌었거나 없어져 삭제하지 않았습니다. 아직 있으면 바뀐
+            내용을 확인한 뒤 다시 삭제하십시오.
           </p>
         ) : (
           <TodoError error={deleting.error} />

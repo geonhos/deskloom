@@ -53,25 +53,22 @@ export function Events({ version, asked, onChange }: EventsProps) {
       </header>
       {access.error !== undefined && <ErrorNotice error={access.error} onRetry={access.reload} />}
       {status && !isConnected && <Connect kind="events" status={status} onAnswer={onChange} />}
-      {isConnected && (
-        <>
-          {hasOpenedForm && (
-            <div
-              hidden={!isAdding}
-              onKeyDown={(event) => {
-                if (event.key === "Escape" && !isComposing(event)) close();
-              }}
-            >
-              <AddEvent
-                version={version}
-                isShown={isAdding}
-                onAdded={() => setAddedCount((current) => current + 1)}
-              />
-            </div>
-          )}
-          <EventList version={version + addedCount} asked={asked} />
-        </>
+      {hasOpenedForm && (
+        <div
+          // Also kept while the access is lost.
+          hidden={!isConnected || !isAdding}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !isComposing(event)) close();
+          }}
+        >
+          <AddEvent
+            version={version}
+            isShown={isAdding}
+            onAdded={() => setAddedCount((current) => current + 1)}
+          />
+        </div>
       )}
+      {isConnected && <EventList version={version + addedCount} asked={asked} />}
     </section>
   );
 }
@@ -110,6 +107,7 @@ function EventList({ version, asked }: Pick<EventsProps, "version" | "asked">) {
             type="button"
             className="quiet"
             aria-expanded={isWeekOpen}
+            onKeyDown={ignoreHeldKey}
             onClick={() => setIsWeekOpen(!isWeekOpen)}
           >
             앞으로 7일 {count}개

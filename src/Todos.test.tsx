@@ -569,18 +569,24 @@ test("a todo can be checked and then unchecked", async () => {
 });
 
 test.each([
-  ["has another title", [todo("b", "두유")], true],
-  ["has another due day", [todo("b", "우유", { due: "2026-03-10" })], true],
-  ["left the list", [], true],
-  ["is as it was", [todo("b", "우유")], false],
-])("an open edit says so when its todo %s", async (_, todos, isChanged) => {
+  ["has another title", [todo("b", "두유")], `${CHANGED}, 지금 저장된 것은 ‘두유’, 마감일 없음입니다.`],
+  [
+    "has another due day",
+    [todo("b", "우유", { due: "2026-03-20" })],
+    `${CHANGED}, 지금 저장된 것은 ‘우유’, 3월 20일 (금)까지입니다.`,
+  ],
+  ["left the list", [], "이 할 일이 다른 곳에서 삭제되었거나 목록에서 빠졌습니다."],
+  ["is as it was", [todo("b", "우유")], undefined],
+])("an open edit says so when its todo %s", async (_, todos, message) => {
   await open();
   await openRow("우유");
   stored.todos = todos;
 
   await focusWindow();
 
-  expect(text()!.includes(CHANGED)).toBe(isChanged);
+  const notice = document.querySelector('form[aria-label="할 일 수정"] .notice');
+  if (message) expect(notice!.textContent).toContain(message);
+  else expect(notice).toBeNull();
 });
 
 test("the list is read again after the day changes, also after sleep", async () => {
@@ -630,6 +636,23 @@ test("undo takes the focus when a click left it in the edit", async () => {
   expect(document.activeElement).toBe(button("되돌리기"));
 });
 
+test("a held Enter does not undo a delete, or fold the later todos again", async () => {
+  stored.todos.push(todo("d", "여행", { due: "2026-03-20", later: true }));
+  await open();
+  await remove("우유");
+
+  for (const pressed of [button("되돌리기"), later()!]) {
+    const event = new KeyboardEvent("keydown", {
+      key: "Enter",
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => void pressed.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+  }
+});
+
 test("a finished delete leaves the focus where the user went", async () => {
   await open();
   held = [];
@@ -652,22 +675,22 @@ test("a todo is deleted in the version that the last change made", async () => {
   expect(rows()).toHaveLength(2);
 });
 
-test("a todo that changed elsewhere is not deleted, and its new version is shown", async () => {
+test("a todo that changed elsewhere is deleted only after its new version is shown", async () => {
   await open();
   await openRow("우유");
+  await type(field("할 일 수정", "할 일"), "우유 두 팩");
   stored.todos[1] = todo("b", "두유", { revision: "b-9" });
   await click(button("삭제"));
 
   expect(text()).toContain("‘우유’ 할 일이 다른 곳에서 바뀌었거나 없어져 삭제하지 않았습니다.");
-  // The edit is still about the old version, and says so.
-  expect(text()).toContain(CHANGED);
-  await click(button("삭제"));
+  expect(text()).toContain(`${CHANGED}, 지금 저장된 것은 ‘두유’`);
+  expect(field("할 일 수정", "할 일").value).toBe("우유 두 팩");
   expect(rows()).toHaveLength(3);
 
-  await click(button("취소"));
-  expect(rows()[1]).toBe("두유");
-  await remove("두유");
+  await click(button("삭제"));
+  expect(writes.at(-1)).toEqual(["delete_todo", { id: "b", revision: "b-9" }]);
   expect(rows()).toHaveLength(2);
+  expect(text()).toContain("‘두유’ 할 일을 휴지통으로 옮겼습니다.");
   expect(text()).not.toContain("삭제하지 않았습니다.");
 });
 

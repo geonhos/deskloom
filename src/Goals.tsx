@@ -99,6 +99,8 @@ export function Goals(props: GoalsProps) {
     if (screen !== "home") return;
     opener.current?.focus();
     opener.current = undefined;
+    // The button of a goal that is gone must not take the focus if it comes back.
+    refocus.current = undefined;
   }, [screen]);
 
   function open(goal: Goal, from?: HTMLElement) {

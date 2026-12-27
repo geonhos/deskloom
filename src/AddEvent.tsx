@@ -3,7 +3,7 @@ import { addEvent, errorCode, listEventCalendars, type EventTime } from "./calen
 import { formatDueDay } from "./dates.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { HOURS, ListSelect, MINUTES } from "./FormControls.tsx";
-import { ignoreHeldKey } from "./keys.ts";
+import { ignoreHeldKey, mayMoveFocus } from "./keys.ts";
 import { useLoad } from "./useLoad.ts";
 import { addDays, addMinutes, daysBetween, defaultTimes, exists, minutesBetween, type Point } from "./wallClock.ts";
 
@@ -115,6 +115,7 @@ export function AddEvent({ version, isShown, onAdded }: AddEventProps) {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    const form = event.currentTarget;
     if (isSaving || !calendars || !start.day || !end.day) return;
     setAdded(undefined);
     const time = eventTime();
@@ -131,7 +132,7 @@ export function AddEvent({ version, isShown, onAdded }: AddEventProps) {
       setChosen(undefined);
       setHeld(undefined);
       setIsAllDay(false);
-      titleInput.current?.focus();
+      if (mayMoveFocus(form)) titleInput.current?.focus();
       onAdded();
     } catch (cause) {
       setError(cause);

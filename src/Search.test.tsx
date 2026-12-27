@@ -27,6 +27,8 @@ let calendar: (query: string) => unknown;
 let list: () => unknown;
 /** What the lists of the home screen answer. */
 let todos: object[];
+/** When set, `list_todos` waits for it. */
+let late: Promise<void> | undefined;
 let reminders: object[];
 let goals: object[];
 let events: object[];
@@ -37,6 +39,7 @@ beforeEach(async () => {
   // Only these, because React's `act` needs the others.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   todos = [];
+  late = undefined;
   reminders = [];
   goals = [];
   events = [];
@@ -54,7 +57,7 @@ beforeEach(async () => {
       if (command === "list_goals") return { goals, unreadable: 0 };
       if (command === "list_events") return events;
       if (command === "list_today_reminders") return { access: "fullAccess", reminders };
-      if (command === "list_todos") return { todos, unreadable: 0 };
+      if (command === "list_todos") return Promise.resolve(late).then(() => ({ todos, unreadable: 0 }));
       if (command === "calendar_access") return { events: "fullAccess", reminders: "fullAccess" };
       if (command === "tidy_state") return { consent: true };
       if (command === "save_memo") return new Promise(() => {});
@@ -380,6 +383,25 @@ test("the arrow keys move between the search box and the results", async () => {
   await press("ArrowUp");
   await press("ArrowUp");
   expect(document.activeElement).toBe(searchBox());
+});
+
+test("a found todo that is listed late does not take the focus from where the user went", async () => {
+  files = () => ({ ...noFiles, todos: group({ id: "t", title: "우유", due: null, done: false }) });
+  todos = [{ id: "t", revision: "1", title: "우유", due: null, done: false, overdue: false, later: false }];
+  let answer!: () => void;
+  late = new Promise((resolve) => (answer = resolve));
+  // Started again, with nothing listed yet.
+  await act(async () => root.unmount());
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root.render(<App />));
+  await search("우유");
+  await click(document.querySelector<HTMLElement>("[role=search] li button")!);
+  const memo = document.querySelector<HTMLTextAreaElement>("[aria-label='새 메모']")!;
+  memo.focus();
+  await act(async () => answer());
+
+  expect(document.querySelector(".todo .title")!.textContent).toBe("우유");
+  expect(document.activeElement).toBe(memo);
 });
 
 test("a found todo that is not listed any more shows the home screen, also from the trash", async () => {

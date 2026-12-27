@@ -258,3 +258,36 @@ test("without access to the reminders only a todo can be added", async () => {
 
   expect(todos).toEqual([{ title: "우유", due: null }]);
 });
+
+test("when the access to the reminders is lost nothing is saved until the user chooses", async () => {
+  await open();
+  await fill("새 할 일", "우유");
+  await fill("시간", "18");
+  await fill("반복", "weekly");
+  await render(1, false);
+  await submit();
+  await act(async () => titleInput.current!.form!.requestSubmit());
+
+  expect([todos, added]).toEqual([[], []]);
+  expect(document.querySelector("[role=alert]")!.textContent).toContain("미리 알림이 연결되어 있지 않아");
+  expect(["새 할 일", "마감일", "시간", "반복"].map((name) => field(name).value)).toEqual([
+    "우유",
+    "2026-03-10",
+    "18",
+    "weekly",
+  ]);
+
+  // Connected again, it is still the same reminder.
+  await render(2, true);
+  expect(document.querySelector("[role=alert]")).toBeNull();
+  expect(field("시간").value).toBe("18");
+  expect(field("목록").value).toBe("b");
+
+  await render(3, false);
+  await fill("넣을 곳", "todo");
+  expect(document.querySelector("[role=alert]")).toBeNull();
+  expect(document.activeElement).toBe(titleInput.current);
+  await submit();
+  expect(todos).toEqual([{ title: "우유", due: "2026-03-10" }]);
+  expect(added).toEqual([]);
+});

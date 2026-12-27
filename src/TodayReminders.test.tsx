@@ -465,6 +465,19 @@ test("a question about deleting goes away with its reminder, not to the next one
   expect(count("delete_reminder")).toBe(0);
 });
 
+test("a question about deleting closes when the due day changes elsewhere", async () => {
+  reminders = [reminder("우유", TODAY)];
+  await open();
+  await askToDelete("우유");
+
+  reminders = [reminder("우유", "2026-03-09")];
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+
+  expect(outline()).toEqual(["우유"]);
+  expect(document.querySelector(".confirm")).toBeNull();
+  expect(count("delete_reminder")).toBe(0);
+});
+
 test("a question that closes does not take the focus from elsewhere", async () => {
   reminders = [reminder("우유", TODAY)];
   await open();

@@ -31,7 +31,7 @@ import {
   type Task,
 } from "./goals.ts";
 import { ItemLine } from "./ItemLine.tsx";
-import { ignoreHeldKey, submitOnEnter } from "./keys.ts";
+import { ignoreHeldKey, mayMoveFocus, submitOnEnter } from "./keys.ts";
 import { TaskEditor } from "./TaskEditor.tsx";
 
 /** Changes a goal from the version on screen, and resolves to what is saved then. */
@@ -387,9 +387,10 @@ function TaskRow({ task, weeks, isBusy, save, onDelete }: TaskRowProps) {
   const [isOpen, setIsOpen] = useState(false);
   /** The text gets the focus back, once. */
   const wantsFocus = useRef(false);
+  const element = useRef<HTMLLIElement>(null);
 
   function close() {
-    wantsFocus.current = true;
+    wantsFocus.current = mayMoveFocus(element.current);
     setIsOpen(false);
   }
 
@@ -398,7 +399,7 @@ function TaskRow({ task, weeks, isBusy, save, onDelete }: TaskRowProps) {
   }
 
   return (
-    <li className={task.done ? "todo done" : "todo"}>
+    <li ref={element} className={task.done ? "todo done" : "todo"}>
       {isOpen ? (
         <TaskEditor
           task={task}
