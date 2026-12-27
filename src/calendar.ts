@@ -76,8 +76,6 @@ export type NewEvent = {
 
 export const addEvent = (event: NewEvent) => invoke<CalendarEvent>("add_event", event);
 
-export const listReminders = () => invoke<Reminder[]>("list_reminders");
-
 /** A list that takes new reminders. */
 export type ReminderList = { id: string; name: string; account: string; isDefault: boolean };
 

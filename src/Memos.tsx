@@ -74,7 +74,7 @@ type MemosProps = {
   opened?: Pick<Memo, "id" | "revision" | "duplicateId">;
   /** The todos or the trash can be different now. */
   onChange: () => void;
-  /** The revision of the item that was last taken out of the trash, in either view. */
+  /** The revision of the item that was last taken out of the trash. */
   taken: string | undefined;
   onTaken: (revision: string) => void;
 };
@@ -104,6 +104,8 @@ export function Memos(props: MemosProps) {
   const editorBox = useRef<HTMLTextAreaElement>(null);
   const wasHidden = useRef(false);
   const wantsFocus = useRef(false);
+  /** The key of the memo whose row gets the focus back in the next render, or `"trash"` for that button. */
+  const refocus = useRef<string>(undefined);
   /** What search asked to open, if no file has it any more. */
   const [missing, setMissing] = useState<typeof asked>();
 
@@ -136,6 +138,10 @@ export function Memos(props: MemosProps) {
       window.clearTimeout(saveTimer.current);
     };
   }, []);
+
+  useEffect(() => {
+    refocus.current = undefined;
+  });
 
   // The trash and the other view hide the text box, which does not always send it a blur event.
   useEffect(() => {
@@ -192,6 +198,16 @@ export function Memos(props: MemosProps) {
   const obstacle = draft && obstacleOf(draft, data);
   const isGone = obstacle === "gone";
   const isChanged = obstacle === "changed";
+
+  /** Takes the focus back when what was open closes. */
+  const focusOnce = (key: string) => (node: HTMLButtonElement | null) => {
+    if (refocus.current === key) node?.focus();
+  };
+
+  function close() {
+    refocus.current = selected;
+    setSelected(undefined);
+  }
 
   /** Whether no save of the text is running or about to start. */
   const isStuck = (draft: Draft) =>
@@ -458,7 +474,7 @@ export function Memos(props: MemosProps) {
       >
         <header>
           <h2 id="editor-title">{titleOf(memo.title, text)}</h2>
-          <button type="button" onClick={() => setSelected(undefined)}>
+          <button type="button" onClick={close}>
             닫기
           </button>
         </header>
@@ -472,7 +488,10 @@ export function Memos(props: MemosProps) {
           value={text}
           readOnly={isBusy || (isDuplicate && !draft)}
           onChange={(event) => edit(key, memo, event.target.value)}
-          onKeyDown={onKey(isSaveKey, trySave)}
+          onKeyDown={(event) => {
+            onKey(isSaveKey, trySave)(event);
+            onKey(({ key }) => key === "Escape", close)(event);
+          }}
           onBlur={({ relatedTarget }) => {
             if (!relatedTarget?.matches("[data-discards]")) autosave(key);
           }}
@@ -592,6 +611,7 @@ export function Memos(props: MemosProps) {
         <h1>메모</h1>
         <button
           type="button"
+          ref={focusOnce("trash")}
           disabled={deleting?.isBusy || deleted?.isBusy}
           onClick={() => setIsTrashOpen(true)}
         >
@@ -650,7 +670,7 @@ export function Memos(props: MemosProps) {
           {!data && error === undefined ? (
             <p role="status">메모를 불러오는 중입니다.</p>
           ) : rows.length === 0 ? (
-            data && data.unreadable === 0 && <p>아직 메모가 없습니다. 위 칸에 첫 메모를 적어 보십시오.</p>
+            data && data.unreadable === 0 && <p>아직 메모가 없습니다. ‘오늘’ 화면에 첫 메모를 적어 보십시오.</p>
           ) : (
             <ul>
               {rows.map((row) => {
@@ -662,6 +682,8 @@ export function Memos(props: MemosProps) {
                   <li key={key}>
                     <button
                       type="button"
+                      tabIndex={0}
+                      ref={focusOnce(key)}
                       aria-current={key === selected ? "true" : undefined}
                       onClick={() => {
                         setSelected(key);
@@ -692,8 +714,10 @@ export function Memos(props: MemosProps) {
       {isTrashOpen && (
         <Trash
           version={version}
-          closeLabel="메모로 돌아가기"
-          onClose={() => setIsTrashOpen(false)}
+          onClose={() => {
+            refocus.current = "trash";
+            setIsTrashOpen(false);
+          }}
           onTaken={(revision) => {
             onTaken(revision);
             void reload();

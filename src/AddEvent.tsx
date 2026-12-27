@@ -34,9 +34,9 @@ function movedEnd(base: Base, start: Point): Point {
   return start.day && days >= 0 ? { ...base.end, day: addDays(start.day, days) } : base.end;
 }
 
-type AddEventProps = { version: number; onAdded: () => void };
+type AddEventProps = { version: number; isShown: boolean; onAdded: () => void };
 
-export function AddEvent({ version, onAdded }: AddEventProps) {
+export function AddEvent({ version, isShown, onAdded }: AddEventProps) {
   const { data: calendars, error: calendarsError, reload: reloadCalendars } = useLoad(listEventCalendars, version);
   /** Stays as it is when the calendars change, so that an event never goes to one the user did not see. */
   const [calendarId, setCalendarId] = useState<string>();
@@ -58,6 +58,10 @@ export function AddEvent({ version, onAdded }: AddEventProps) {
   const titleInput = useRef<HTMLInputElement>(null);
   const [, setHour] = useState(0);
   const followsClock = !chosen && !held;
+
+  useEffect(() => {
+    if (isShown) titleInput.current?.focus();
+  }, [isShown]);
 
   // So that a form that is left empty never offers a time that has passed.
   useEffect(() => {

@@ -1,0 +1,103 @@
+.home {
+  max-width: 640px;
+}
+
+.home h1 {
+  margin-bottom: 16px;
+}
+
+.home .title-bar h1 {
+  margin-bottom: 0;
+}
+
+.home > div > section {
+  margin-top: 24px;
+}
+
+.home > div > section > header {
+  align-items: center;
+  min-height: 37px;
+  margin-bottom: 8px;
+  padding-bottom: 4px;
+}
+
+/* The text of these buttons ends where the lines end. */
+.home > div > section > header .quiet {
+  margin-right: -12px;
+}
+
+/* The button that saves stands in the box, so that nothing moves when it shows. */
+.quick {
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-surface);
+}
+
+.quick:has(textarea:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.quick textarea {
+  border: 0;
+  outline: 0;
+  background: transparent;
+  resize: none;
+}
+
+.quick .actions {
+  min-height: 40px;
+  margin: 0;
+  padding: 0 8px 8px;
+}
+
+.quick + .error {
+  margin-top: 8px;
+}
+
+.home .more {
+  margin-top: 4px;
+}
+
+.home .more button {
+  margin-left: -12px;
+}
+
+.more button::before {
+  display: inline-block;
+  margin-right: 8px;
+  content: "›";
+}
+
+.more button[aria-expanded="true"]::before {
+  rotate: 90deg;
+}
+
+.home .day {
+  margin-top: 16px;
+}
+
+.goal-list button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  column-gap: 16px;
+  width: 100%;
+  height: auto;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  line-height: 1.6;
+  text-align: left;
+}
+
+@media (max-width: 599px) {
+  .goal-list button {
+    display: grid;
+  }
+}
+
+.goal-list li {
+  border-bottom: 1px solid var(--border-hairline);
+}

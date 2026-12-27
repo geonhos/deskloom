@@ -1,41 +1,61 @@
 import { useRef, useState } from "react";
 import { localDay, mondayOf } from "./dates.ts";
 import { GoalError } from "./GoalError.tsx";
-import { listTodayGoalTasks, setGoalTaskDone, type TodayGoalTask } from "./goals.ts";
-import { ignoreHeldKey } from "./keys.ts";
+import {
+  deleteGoalTask,
+  editGoalTask,
+  listTodayGoalTasks,
+  setGoalTaskDone,
+  type Goal,
+  type NewTask,
+  type TodayGoalTask,
+} from "./goals.ts";
 import { useLoad } from "./useLoad.ts";
 
-/** Loads on its own, like the reminders. `onChange` must make `version` go up. */
-export function useTodayGoalTasks(version: number, onChange: () => void) {
+/**
+ * Loads on its own, like the reminders. `onSaved` gets the goal of each write, and `onFailed` tells that
+ * the goals can be different from those on screen. Both must make `version` go up.
+ */
+export function useTodayGoalTasks(
+  version: number,
+  onSaved: (goal: Goal) => void,
+  onFailed: () => void,
+) {
   const { data, error, reload, update } = useLoad(listTodayGoalTasks, version);
-  /** The tasks that are being checked. */
+  /** The tasks that are being changed. */
   const [busy, setBusy] = useState(new Set<string>());
   // A second click can arrive before the state above is rendered.
   const inFlight = useRef(new Set<string>());
   const [failure, setFailure] = useState<unknown>();
 
-  async function toggle({ goalId, id, done }: TodayGoalTask) {
-    if (inFlight.current.has(id)) return;
+  /** Runs one write about a task, and returns whether it was done. `changes` are what it did. */
+  async function run(id: string, write: () => Promise<Goal>, changes: Partial<TodayGoalTask> | null) {
+    if (inFlight.current.has(id)) return false;
     inFlight.current.add(id);
     setBusy(new Set(inFlight.current));
     setFailure(undefined);
+    let saved: Goal | undefined;
     try {
-      await setGoalTaskDone(goalId, id, !done);
+      saved = await write();
       const monday = mondayOf(localDay(new Date()));
       update((list) => ({
         unreadable: list?.unreadable ?? 0,
-        tasks: (list?.tasks ?? []).map((task) =>
-          task.id === id
-            ? { ...task, done: !done, carriedOver: done && task.week < monday }
-            : task,
-        ),
+        tasks: (list?.tasks ?? []).flatMap((task) => {
+          if (task.id !== id) return task;
+          const changed = { ...task, ...changes };
+          // What was deleted or moved to a later week is not for today.
+          if (!changes || changed.week > monday) return [];
+          return { ...changed, carriedOver: !changed.done && changed.week < monday };
+        }),
       }));
     } catch (cause) {
       setFailure(cause);
     }
     inFlight.current.delete(id);
     setBusy(new Set(inFlight.current));
-    onChange();
+    if (saved) onSaved(saved);
+    else onFailed();
+    return saved !== undefined;
   }
 
   return {
@@ -46,47 +66,23 @@ export function useTodayGoalTasks(version: number, onChange: () => void) {
     reload,
     busy,
     failure,
-    toggle,
+    toggle: ({ goalId, id, done }: TodayGoalTask) =>
+      run(id, () => setGoalTaskDone(goalId, id, !done), { done: !done }),
+    /** `goal` is the version on screen, so that nothing unseen is changed. */
+    edit: (goal: Goal, id: string, task: NewTask) =>
+      run(id, () => editGoalTask(goal.id, goal.revision, id, task), task),
+    remove: (goal: Goal, id: string) =>
+      run(id, () => deleteGoalTask(goal.id, goal.revision, id), null),
   };
-}
-
-type RowProps = { task: TodayGoalTask; isBusy: boolean; onToggle: () => void; onOpenGoal: () => void };
-
-export function GoalTaskRow({ task, isBusy, onToggle, onOpenGoal }: RowProps) {
-  return (
-    <li className={task.done ? "todo goal-task done" : "todo goal-task"}>
-      <label>
-        <input
-          type="checkbox"
-          checked={task.done}
-          // Not `disabled`, which would drop the focus in WebKit.
-          aria-disabled={isBusy}
-          onChange={onToggle}
-        />
-        <span>
-          <span className="title">{task.title}</span>
-          {task.carriedOver && <span className="source">밀린 할 일</span>}
-        </span>
-      </label>
-      <button
-        type="button"
-        aria-label={`${task.goalTitle} 목표 열기`}
-        title={task.goalTitle}
-        onKeyDown={ignoreHeldKey}
-        onClick={onOpenGoal}
-      >
-        {task.goalTitle}
-      </button>
-    </li>
-  );
 }
 
 type NoticeProps = Pick<
   ReturnType<typeof useTodayGoalTasks>,
-  "error" | "failure" | "unreadable" | "reload"
+  "error" | "failure" | "reload"
 >;
 
-export function GoalTaskNotices({ error, failure, unreadable, reload }: NoticeProps) {
+/** The goals on the same screen say how many files could not be read. */
+export function GoalTaskNotices({ error, failure, reload }: NoticeProps) {
   return (
     <>
       {failure !== undefined && <GoalError error={failure} />}
@@ -97,11 +93,6 @@ export function GoalTaskNotices({ error, failure, unreadable, reload }: NoticePr
             다시 시도
           </button>
         </div>
-      )}
-      {unreadable > 0 && (
-        <p className="notice" role="status">
-          목표 파일 {unreadable}개를 읽지 못했습니다. 나머지 목표는 정상으로 표시됩니다.
-        </p>
       )}
     </>
   );

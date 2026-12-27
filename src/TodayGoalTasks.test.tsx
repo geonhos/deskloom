@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
-import type { Goal, TodayGoalTask } from "./goals.ts";
+import type { Goal, NewTask, TodayGoalTask } from "./goals.ts";
 import type { Todo } from "./todos.ts";
 
 let root: Root;
@@ -79,18 +79,22 @@ beforeEach(() => {
       if (command === "list_today_reminders") return { access: "denied", reminders: [] };
       if (command === "list_memos") return { memos: [], unreadable: 0 };
       if (command === "list_todos") return { todos, unreadable: 0 };
-      if (command === "list_goals") return structuredClone({ goals, unreadable: 0 });
+      if (command === "list_goals") return structuredClone({ goals, unreadable });
       if (command === "list_today_goal_tasks") {
         return answerList ? answerList() : { tasks: todayTasks(), unreadable };
       }
       calls.push([command, args]);
-      const { id, taskId } = args as { id: string; taskId: string };
-      const done = command === "complete_goal_task";
+      const { id, taskId, ...input } = args as { id: string; taskId: string; task?: NewTask };
+      const isDeleted = command === "delete_goal_task";
+      const changes = input.task ?? { done: command === "complete_goal_task" };
       goals = goals.map((goal) =>
         goal.id === id
           ? {
               ...goal,
-              tasks: goal.tasks.map((task) => (task.id === taskId ? { ...task, done } : task)),
+              tasks: goal.tasks.flatMap((task) => {
+                if (task.id !== taskId) return task;
+                return isDeleted ? [] : { ...task, ...changes };
+              }),
             }
           : goal,
       );
@@ -110,10 +114,8 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const find = (selector: string) =>
-  [...document.querySelectorAll<HTMLElement>(selector)].filter(
-    (element) => !element.closest("[hidden]"),
-  );
+const find = <T extends HTMLElement>(selector: string) =>
+  [...document.querySelectorAll<T>(selector)].filter((element) => !element.closest("[hidden]"));
 
 const button = (name: string) =>
   find("button").find(
@@ -121,37 +123,38 @@ const button = (name: string) =>
   )!;
 
 const click = (element: HTMLElement) => act(async () => element.click());
-const show = (view: string) => click(button(view));
 
-async function open() {
-  await act(async () => root.render(<App />));
-  await show("오늘 할 일");
-}
+const open = () => act(async () => root.render(<App />));
 
 const row = (title: string) =>
   find(".todo").find((row) => row.querySelector(".title")!.textContent === title)!;
 const checkbox = (title: string) => row(title).querySelector("input")!;
 const outline = () => find(".todos li").map((row) => row.textContent);
+/** The text of a row, which opens it. */
+const item = (title: string) => row(title).querySelector<HTMLElement>(".item")!;
+const editor = () => find<HTMLFormElement>("form[aria-label='할 일 수정']")[0];
 const shown = () => find(".todos")[0].textContent!;
 const alerts = () => find("[role=alert]").map((alert) => alert.textContent);
 const EMPTY = "오늘 할 일이 없습니다.";
 
-test("goal tasks stand between what is due by today and what is due later", async () => {
+test("goal tasks stand below what is due by today, and above what is done and what is due later", async () => {
   const flags = { done: false, overdue: false };
   todos = [
     { id: "1", revision: "1", title: "우유", due: null, later: false, ...flags },
+    { id: "3", revision: "1", title: "청소", due: null, later: false, ...flags, done: true },
     { id: "2", revision: "1", title: "세금", due: "2026-03-20", later: true, ...flags },
   ];
   await open();
+  await click(button("나중에 할 일 1개"));
 
   expect(outline()).toEqual([
-    "우유수정삭제",
-    "이번 주 목표 할 일",
-    "접수하기밀린 할 일자격증 따기",
-    "1장 읽기자격증 따기",
-    "책장 비우기집 정리",
-    "앞으로 할 일",
-    "세금마감 · 3월 20일 (금)수정삭제",
+    "우유",
+    "접수하기목표 · 자격증 따기 · 밀린 할 일",
+    "1장 읽기목표 · 자격증 따기",
+    "청소",
+    "책장 비우기목표 · 집 정리",
+    "나중에 할 일 1개",
+    "세금3월 20일 (금)까지",
   ]);
   expect(row("책장 비우기").classList).toContain("done");
   expect(checkbox("책장 비우기").checked).toBe(true);
@@ -166,12 +169,12 @@ test("a task is checked and unchecked, keeps the focus and is carried over again
   await click(checkbox("접수하기"));
   expect(calls).toEqual([["complete_goal_task", { id: "a", taskId: "t1" }]]);
   expect(checkbox("접수하기").checked).toBe(true);
-  expect(row("접수하기").textContent).toBe("접수하기자격증 따기");
+  expect(row("접수하기").textContent).toBe("접수하기목표 · 자격증 따기");
   expect(document.activeElement).toBe(checkbox("접수하기"));
 
   await click(checkbox("접수하기"));
   expect(calls[1]).toEqual(["uncomplete_goal_task", { id: "a", taskId: "t1" }]);
-  expect(row("접수하기").textContent).toBe("접수하기밀린 할 일자격증 따기");
+  expect(row("접수하기").textContent).toBe("접수하기목표 · 자격증 따기 · 밀린 할 일");
 });
 
 test("an unchecked task is marked as carried over even if the next read fails", async () => {
@@ -181,7 +184,7 @@ test("an unchecked task is marked as carried over even if the next read fails", 
 
   await click(checkbox("접수하기"));
 
-  expect(row("접수하기").textContent).toBe("접수하기밀린 할 일자격증 따기");
+  expect(row("접수하기").textContent).toBe("접수하기목표 · 자격증 따기 · 밀린 할 일");
 });
 
 test("a second click while a check is saved writes nothing", async () => {
@@ -196,52 +199,123 @@ test("a second click while a check is saved writes nothing", async () => {
   expect(checkbox("1장 읽기").checked).toBe(true);
 });
 
+/** Opens the goal of a task from its open row. */
+async function openGoalOf(title: string) {
+  if (!editor()) await click(item(title));
+  // As with the keyboard, which leaves the focus on a button that is then hidden.
+  button("목표 열기").focus();
+  await click(button("목표 열기"));
+}
+const heading = () => find(".goals h1")[0];
+
 test("a goal that was opened from here does not open again when the list is read again", async () => {
   await open();
-  await click(button("집 정리 목표 열기"));
-  await click(button("목표 목록"));
+  await openGoalOf("책장 비우기");
+  await click(button("오늘로 돌아가기"));
 
   await act(async () => window.dispatchEvent(new Event("focus")));
 
-  expect(find(".goals h1").map((heading) => heading.textContent)).toEqual(["목표"]);
+  expect(heading().textContent).toBe("3월 10일 화요일");
 });
 
-test("a change shows in the goal view and in the today view", async () => {
-  await act(async () => root.render(<App />));
-  await show("목표");
-  await click(find(".goals .memo-list button")[0]);
-  await show("오늘 할 일");
-
+test("a change shows in the goal and on the home screen", async () => {
+  await open();
   await click(checkbox("1장 읽기"));
-  await show("목표");
+  await click(find(".goal-list button")[0]);
   expect(checkbox("1장 읽기").checked).toBe(true);
 
   await click(checkbox("1장 읽기"));
-  await show("오늘 할 일");
+  await click(button("오늘로 돌아가기"));
   expect(checkbox("1장 읽기").checked).toBe(false);
 });
 
-test("the title of a goal opens it, also again, and takes the focus", async () => {
+test("the open row of a task opens its goal, also again, and gets the focus back", async () => {
   await open();
-  // As with the keyboard, which leaves the focus on a button that is then hidden.
-  const openGoal = () => {
-    button("집 정리 목표 열기").focus();
-    return click(button("집 정리 목표 열기"));
-  };
-
-  await openGoal();
-  const heading = () => find(".goals h1")[0];
+  await openGoalOf("책장 비우기");
   expect(heading().textContent).toBe("집 정리");
   expect(document.activeElement).toBe(heading());
 
-  await show("오늘 할 일");
-  await openGoal();
-  expect(document.activeElement).toBe(heading());
+  await click(button("오늘로 돌아가기"));
+  expect(document.activeElement).toBe(button("목표 열기"));
 
-  await click(button("목표 목록"));
-  await show("오늘 할 일");
-  await openGoal();
+  await openGoalOf("책장 비우기");
   expect(heading().textContent).toBe("집 정리");
+  expect(document.activeElement).toBe(heading());
+});
+
+const type = (input: HTMLInputElement | HTMLSelectElement, value: string) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")!.set!.call(input, value);
+    const kind = input.tagName === "SELECT" ? "change" : "input";
+    input.dispatchEvent(new Event(kind, { bubbles: true }));
+  });
+
+const press = (key: string) =>
+  act(async () => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  });
+
+test("a task is edited in its row, in the version of the goal on screen", async () => {
+  await open();
+  await click(item("1장 읽기"));
+  const title = editor().querySelector("input")!;
+  expect(document.activeElement).toBe(title);
+  await type(title, "1장 다시 읽기");
+  await press("Enter");
+
+  expect(calls).toEqual([
+    [
+      "edit_goal_task",
+      { id: "a", revision: "1", taskId: "t2", task: { week: "2026-03-09", title: "1장 다시 읽기" } },
+    ],
+  ]);
+  expect(editor()).toBeUndefined();
+  expect(document.activeElement).toBe(item("1장 다시 읽기"));
+});
+
+test("a task that moves to a later week leaves the list", async () => {
+  await open();
+  await click(item("1장 읽기"));
+  await type(editor().querySelector("select")!, "2026-03-16");
+  await click(button("저장"));
+
+  expect(row("1장 읽기")).toBeUndefined();
+  expect(goals[0].tasks.find(({ id }) => id === "t2")!.week).toBe("2026-03-16");
+});
+
+test("Escape closes the open row without saving and gives the focus back", async () => {
+  await open();
+  await click(item("1장 읽기"));
+  await type(editor().querySelector("input")!, "다른 글");
+  await press("Escape");
+
+  expect(calls).toEqual([]);
+  expect(document.activeElement).toBe(item("1장 읽기"));
+});
+
+test("a failed edit says why and keeps the text, also when the task leaves the list", async () => {
+  await open();
+  await click(item("1장 읽기"));
+  await type(editor().querySelector("input")!, "내 글");
+  failures.edit_goal_task = "conflict";
+  goals = [goal("a", "자격증 따기", [])];
+  await press("Enter");
+
+  expect(alerts()[0]).toContain("이 목표가 다른 곳에서 바뀌어 처리하지 않았습니다.");
+  expect(editor().querySelector("input")!.value).toBe("내 글");
+});
+
+test("a task is deleted only after the question", async () => {
+  await open();
+  await click(item("1장 읽기"));
+  await click(button("삭제"));
+  expect(calls).toEqual([]);
+  expect(shown()).toContain("되돌릴 수 없습니다.");
+  await click(button("삭제"));
+
+  expect(calls).toEqual([["delete_goal_task", { id: "a", revision: "1", taskId: "t2" }]]);
+  expect(row("1장 읽기")).toBeUndefined();
+  expect(document.activeElement).toBe(find("[aria-label='새 할 일']")[0]);
 });
 
 test("without a task the view says that it is empty, but not while goal tasks load", async () => {
@@ -253,7 +327,6 @@ test("without a task the view says that it is empty, but not while goal tasks lo
 
   await act(async () => answer({ tasks: [], unreadable: 0 }));
   expect(shown()).toContain(EMPTY);
-  expect(shown()).not.toContain("이번 주 목표 할 일");
 });
 
 test("a failed read of goals hides nothing else, does not claim to be empty and can be retried", async () => {
@@ -281,7 +354,7 @@ test("a goal file that cannot be read is said, instead of that the view is empty
   goals = [];
   unreadable = 1;
   await open();
-  expect(shown()).toContain("목표 파일 1개를 읽지 못했습니다.");
+  expect(document.body.textContent!.split("목표 파일 1개를 읽지 못했습니다.")).toHaveLength(2);
   expect(shown()).not.toContain(EMPTY);
 });
 

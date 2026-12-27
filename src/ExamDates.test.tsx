@@ -128,6 +128,7 @@ beforeEach(() => {
       if (command === "list_today_reminders") return { access: "denied", reminders: [] };
       if (command === "list_memos") return { memos: [], unreadable: 0 };
       if (command === "list_todos") return { todos: [], unreadable: 0 };
+      if (command === "list_today_goal_tasks") return { tasks: [], unreadable: 0 };
       if (command === "list_goals") {
         return { goals: [goal("a", "정보처리기사 따기", "2026-04-30")], unreadable: 0 };
       }
@@ -192,15 +193,13 @@ async function openNew() {
       </StrictMode>,
     ),
   );
-  await click("목표");
   await click("새 목표");
   await type(find<HTMLInputElement>(".goal-form input")[0], "면허 따기");
 }
 
 async function openSaved() {
   await act(async () => root.render(<App />));
-  await click("목표");
-  await act(async () => find<HTMLButtonElement>(".goals .memo-list button")[0].click());
+  await act(async () => find<HTMLButtonElement>(".goal-list button")[0].click());
 }
 
 async function search() {
@@ -595,14 +594,14 @@ test("a cancel stops the search and drops a late answer, also for the next searc
 test("a search goes on in another view, and its result and choices stay", async () => {
   held = { commands: ["find_exam_dates"], answers: [] };
   await search();
-  await click("목표 목록");
-  await click("일정");
+  await click("오늘로 돌아가기");
+  await click("메모");
   await act(async () => held!.answers[0]());
-  await click("목표");
+  await click("오늘");
   await click("새 목표");
   await tick("필기");
   await click("메모");
-  await click("목표");
+  await click("오늘");
   expect(box("필기").checked).toBe(false);
   expect(called("cancel_exam_search")).toEqual([]);
 });

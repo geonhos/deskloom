@@ -68,7 +68,7 @@ export function NewGoal(props: NewGoalProps) {
       <div className="title-bar">
         <h1>새 목표</h1>
         <button type="button" onKeyDown={ignoreHeldKey} onClick={onClose}>
-          목표 목록
+          오늘로 돌아가기
         </button>
       </div>
       <GoalForm

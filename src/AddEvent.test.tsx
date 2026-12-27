@@ -39,7 +39,8 @@ beforeEach(() => {
       if (failure) return Promise.reject({ code: failure, message: "" });
       return saving ?? null;
     }
-    listed++;
+    if (command === "calendar_access") return { events: "fullAccess", reminders: "denied" };
+    if (command === "list_events") listed++;
     return [];
   });
   root = createRoot(document.body.appendChild(document.createElement("div")));
@@ -54,7 +55,14 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-const open = (version = 0) => act(async () => root.render(<Events version={version} />));
+const render = (version: number) =>
+  act(async () => root.render(<Events version={version} asked={undefined} onChange={() => {}} />));
+const toggle = () => document.querySelector<HTMLButtonElement>("header button")!;
+
+async function open(version = 0) {
+  await render(version);
+  if (toggle().textContent === "일정 추가") await act(async () => toggle().click());
+}
 
 type Field = HTMLInputElement | HTMLSelectElement;
 const field = (name: string) =>
@@ -343,4 +351,22 @@ test("a form that is left empty moves on with the hour", async () => {
   await fill("새 일정", "");
   await act(async () => void (await vi.advanceTimersByTimeAsync(60 * 60_000)));
   expect(field("시작 시간").value).toBe("15");
+});
+
+test("the form is behind a button, and Escape closes it but keeps the text", async () => {
+  await render(0);
+  expect(field("새 일정")).toBeUndefined();
+  await act(async () => toggle().click());
+  expect(document.activeElement).toBe(field("새 일정"));
+  await fill("새 일정", "회의");
+
+  await act(async () => {
+    field("새 일정").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(field("새 일정").closest("[hidden]")).not.toBeNull();
+  expect(document.activeElement).toBe(toggle());
+
+  await act(async () => toggle().click());
+  expect(field("새 일정").closest("[hidden]")).toBeNull();
+  expect(field("새 일정").value).toBe("회의");
 });

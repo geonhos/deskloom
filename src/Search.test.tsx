@@ -25,12 +25,21 @@ let files: (query: string) => unknown;
 let calendar: (query: string) => unknown;
 /** What `list_memos` answers. */
 let list: () => unknown;
+/** What the lists of the home screen answer. */
+let todos: object[];
+let reminders: object[];
+let goals: object[];
+let events: object[];
 
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   localStorage.clear();
   // Only these, because React's `act` needs the others.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  todos = [];
+  reminders = [];
+  goals = [];
+  events = [];
   files = () => noFiles;
   calendar = () => noCalendar;
   const memos = [memo("a", "장보기"), memo("b", "치과 예약")];
@@ -42,8 +51,11 @@ beforeEach(async () => {
       if (command === "search_calendar") return calendar(query);
       if (command === "list_memos") return list();
       if (command === "list_today_goal_tasks") return { tasks: [], unreadable: 0 };
-      if (command === "list_todos") return { todos: [], unreadable: 0 };
-      if (command === "calendar_access") return { events: "denied", reminders: "denied" };
+      if (command === "list_goals") return { goals, unreadable: 0 };
+      if (command === "list_events") return events;
+      if (command === "list_today_reminders") return { access: "fullAccess", reminders };
+      if (command === "list_todos") return { todos, unreadable: 0 };
+      if (command === "calendar_access") return { events: "fullAccess", reminders: "fullAccess" };
       if (command === "tidy_state") return { consent: true };
       if (command === "save_memo") return new Promise(() => {});
       return [];
@@ -99,13 +111,14 @@ const pause = () => act(async () => void (await vi.advanceTimersByTimeAsync(250)
 const shown = () => document.querySelector("[role=search]")!.textContent;
 
 test.each(["f", "F", "ㄹ"])("Cmd+%s opens search from another screen", async (key) => {
-  await click(button("일정"));
+  await click(button("메모"));
   await press(key, { metaKey: true });
 
   expect(document.activeElement).toBe(searchBox());
 });
 
 test("Escape puts the focus back into the text that was being typed, which is kept", async () => {
+  await click(button("메모"));
   await click(button("치과 예약"));
   await type(editor()!, "치과 예약 금요일");
 
@@ -223,6 +236,7 @@ test("keys during a Korean composition do nothing", async () => {
 });
 
 test("a found memo that is open behind the trash gets the focus", async () => {
+  await click(button("메모"));
   await click(button("치과 예약"));
   await click(button("휴지통"));
   const focus = vi.spyOn(editor()!, "focus").mockImplementation(function (this: HTMLElement) {
@@ -299,30 +313,59 @@ test.each([
   expect(document.activeElement).toBe(editor());
 });
 
+const LATER = "2099-12-24";
+const flags = { done: false, overdue: false, later: true };
+const plain = { externalId: null, title: "우유", listName: "집", isRecurring: false };
+
 test.each([
-  ["할 일", "todos", { id: "t", title: "우유", due: null, done: true }, "오늘 할 일"],
-  [
-    "일정",
-    "events",
-    { title: "우유 회의", calendarName: "업무", time: { kind: "allDay", firstDay: "2026-12-24" } },
-    "일정과 미리 알림",
-  ],
-  ["미리 알림", "reminders", { title: "우유", listName: "집", due: null }, "일정과 미리 알림"],
-  [
-    "마감일 있는 미리 알림",
-    "reminders",
-    { title: "우유", listName: "집", due: { kind: "date", date: "2026-12-24" } },
-    "오늘 할 일",
-  ],
-])("a found item of %s shows its screen", async (_, kind, found, heading) => {
+  ["할 일", "todos", { id: "t", title: "우유", due: LATER, done: false }],
+  ["마감일 없는 미리 알림", "reminders", { ...plain, id: "r", due: null }],
+  ["마감일 있는 미리 알림", "reminders", { ...plain, id: "s", due: { kind: "date", date: LATER } }],
+])("a found item (%s) gets the focus, also from a folded part and from an open goal", async (_, kind, found) => {
+  todos = [{ id: "t", revision: "1", title: "우유", due: LATER, ...flags }];
+  reminders = [
+    { ...plain, id: "r", due: null, day: null, ...flags, later: false },
+    { ...plain, id: "s", due: { kind: "date", date: LATER }, day: LATER, ...flags },
+  ];
+  goals = [{ id: "g", title: "집 정리", end: LATER, tasks: [], weeks: [], hoursPerWeek: null, notes: null }];
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  await click(button("집 정리"));
+  const shownTitle = () =>
+    [...document.querySelectorAll("h1")].filter((h1) => !h1.closest("[hidden]")).map((h1) => h1.textContent);
+  expect(shownTitle()).toEqual(["집 정리"]);
   files = () => ({ ...noFiles, ...(kind === "todos" && { todos: group(found) }) });
   calendar = () => ({ ...noCalendar, ...(kind !== "todos" && { [kind]: group(found) }) });
   await search("우유");
 
-  await click(button("우유"));
+  await click(document.querySelector<HTMLElement>("[role=search] li button")!);
 
-  const headings = [...document.querySelectorAll("h1")].filter((h1) => !h1.closest("[hidden]"));
-  expect(headings.map((h1) => h1.textContent)).toEqual([heading]);
+  expect(shownTitle()).not.toContain("집 정리");
+  const position = { t: 0, s: 1, r: 2 }[found.id];
+  const rows = [...document.querySelectorAll(".todo .item")];
+  expect(rows).toHaveLength(3);
+  expect(document.activeElement).toBe(rows[position!]);
+  expect(rows[position!].closest("[hidden]")).toBeNull();
+});
+
+test("a found event shows the events of the next days", async () => {
+  const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  const event = {
+    title: "우유 회의",
+    calendarName: "업무",
+    time: { kind: "timed", start: tomorrow, end: tomorrow, timeZone: null },
+  };
+  events = [event];
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  calendar = () => ({ ...noCalendar, events: group(event) });
+  await click(button("메모"));
+  expect(document.querySelector(".event")).toBeNull();
+  await search("우유");
+  await click(document.querySelector<HTMLElement>("[role=search] li button")!);
+
+  expect(searchBox()).toBeNull();
+  expect(document.querySelector(".event")!.textContent).toContain("우유 회의");
+  expect(document.querySelector(".event")!.closest("[hidden]")).toBeNull();
+  expect(document.activeElement!.textContent).toBe("앞으로 7일 1개");
 });
 
 test("the arrow keys move between the search box and the results", async () => {
@@ -339,10 +382,10 @@ test("the arrow keys move between the search box and the results", async () => {
   expect(document.activeElement).toBe(searchBox());
 });
 
-test("a found todo shows the list of todos, also when its trash was open", async () => {
-  await click(button("오늘 할 일"));
+test("a found todo that is not listed any more shows the home screen, also from the trash", async () => {
+  await click(button("메모"));
   await click(button("휴지통"));
-  files = () => ({ ...noFiles, todos: group({ id: "t", title: "우유", due: null, done: false }) });
+  files = () => ({ ...noFiles, todos: group({ id: "t", title: "우유", due: null, done: true }) });
   await search("우유");
   await press("Enter");
 
@@ -355,5 +398,5 @@ test("Cmd+2 leaves search for that screen", async () => {
   await press("2", { metaKey: true });
 
   expect(searchBox()).toBeNull();
-  expect(button("일정").getAttribute("aria-current")).toBe("page");
+  expect(button("메모").getAttribute("aria-current")).toBe("page");
 });

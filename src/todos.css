@@ -1,9 +1,11 @@
-.todos {
-  max-width: 640px;
+.add-todo {
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 
-.todos > .error {
-  margin-bottom: 16px;
+.add-todo .options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
 }
 
 .todo-form {
@@ -12,38 +14,45 @@
 
 .todo {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 0;
+  flex-wrap: wrap;
+  align-items: flex-start;
   border-bottom: 1px solid var(--border-hairline);
 }
 
-.todo > label {
-  display: flex;
-  flex: 1;
-  align-items: flex-start;
-  gap: 8px;
-  color: var(--text-primary);
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 1.6;
-}
-
-.todo > label > span {
-  display: grid;
-  min-width: 0;
-}
-
-.todo input[type="checkbox"] {
+/* Larger than the box, so that a finger finds it. */
+.tick {
   flex: none;
+  padding: 11px 12px 11px 0;
+}
+
+.tick input {
+  display: block;
   width: 16px;
   height: 16px;
-  margin-top: 3px;
   accent-color: var(--accent);
 }
 
-.todo > button {
-  flex: none;
+.item {
+  display: grid;
+  flex: 1;
+  height: auto;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  font-weight: 400;
+  line-height: 1.6;
+  text-align: left;
+}
+
+/* A fill would start right at the text. */
+.item:hover:enabled,
+.goal-list button:hover:enabled {
+  background: transparent;
+}
+
+.item:hover .title,
+.goal-list button:hover .title {
+  color: var(--accent);
 }
 
 .done .title {
@@ -51,53 +60,35 @@
   text-decoration: line-through;
 }
 
-.todo .due {
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-
-.todo .source,
-.connect {
+.source {
   color: var(--text-muted);
   font-size: 12px;
 }
 
-.connect {
-  margin-top: 24px;
-}
-
-.todo .overdue {
+.source.overdue,
+.source .overdue {
   color: var(--status-danger);
 }
 
-/* A long goal title leaves the task its room. */
-.goal-task > button {
-  max-width: 40%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.opened {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 0 8px 28px;
 }
 
-.todos .part {
-  margin-top: 32px;
+.home .part {
+  margin-top: 24px;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--border-hairline);
 }
 
-.todos .undated {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
 .todo form {
   flex: 1;
-  margin-bottom: 0;
-}
-
-.todo form .actions {
-  margin-top: 0;
+  margin: 8px 0;
 }
 
 /* The buttons of the editor take their own line. */
@@ -107,4 +98,10 @@
 
 .todo .todo-form .actions {
   grid-column: 1 / -1;
+  margin-top: 0;
+}
+
+/* The button that deletes, away from the one that saves. */
+.todo .actions > button:first-child {
+  margin-right: auto;
 }
