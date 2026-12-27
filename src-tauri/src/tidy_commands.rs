@@ -99,6 +99,26 @@ pub async fn set_ai_consent(
     .await
 }
 
+/// Whether memos can be and are tidied without a request for each.
+#[tauri::command]
+pub async fn auto_tidy_state(tidier: State<'_, Tidier>) -> Result<AutoTidyState, TidyFailure> {
+    blocking(&tidier, |tidier| {
+        Ok(AutoTidyState {
+            available: tidier.ask.is_some(),
+            consent: tidier.gate.has_consent(),
+            auto_tidy: tidier.gate.auto_tidy(),
+        })
+    })
+    .await
+}
+
+/// Turning it on also gives the consent of [`set_ai_consent`], whose withdrawal turns it off.
+#[tauri::command]
+pub async fn set_auto_tidy(tidier: State<'_, Tidier>, on: Arg<bool>) -> Result<(), TidyFailure> {
+    let on = on.0?;
+    blocking(&tidier, move |tidier| Ok(tidier.gate.set_auto_tidy(on)?)).await
+}
+
 #[derive(Clone)]
 pub struct Tidier {
     memos: MemoStore,
@@ -166,7 +186,7 @@ impl Tidier {
         let (tidied, record) = applied.map_err(|error| {
             // The record goes first, and stays only if the memo was changed after it.
             let failure = if self.record_count(id).is_ok_and(|count| count > known) {
-                let message = "not every todo could be added";
+                let message = "not every todo and suggestion could be added";
                 TidyFailure::new(TidyFailureCode::PartlyApplied, message)
             } else {
                 error.into()
@@ -267,6 +287,16 @@ pub struct TidyState {
     consent: bool,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoTidyState {
+    /// Whether this device can run the AI at all.
+    available: bool,
+    consent: bool,
+    /// `None` if the user was never asked.
+    auto_tidy: Option<bool>,
+}
+
 /// The memo's category and summary after a tidy, and what it added.
 #[derive(Debug, Serialize)]
 pub struct Tidied {
@@ -309,7 +339,7 @@ enum TidyFailureCode {
     CliFailed,
     UnusableAnswer,
     AlreadyRunning,
-    /// The memo changed, but not every todo was added. An undo takes it back.
+    /// The memo changed, but not every todo and suggestion was added. An undo takes it back.
     PartlyApplied,
     Conflict,
     NewerRecord,
@@ -616,6 +646,7 @@ mod tests {
                 todo("치과 가기", Day::parse("2026-03-12")),
                 todo("보험 확인", None),
             ],
+            ..TidyResult::default()
         }
     }
 
@@ -926,6 +957,26 @@ mod tests {
         let args = json!({ "id": "a", "revision": "r" });
         let error = invoke(&window, "tidy_memo", args).unwrap_err();
         assert_eq!(error["code"], "notAvailable");
+        let state = invoke(&window, "auto_tidy_state", json!({})).unwrap();
+        assert_eq!(state["available"], false);
+    }
+
+    #[test]
+    fn automatic_tidies_are_off_until_the_user_wants_them_and_end_with_the_consent() {
+        let root = Root::new(|_| Ok(answer()));
+        // From before there were automatic tidies.
+        root.write("settings.json", r#"{"aiConsent":true}"#);
+        let state = || invoke(&root.window, "auto_tidy_state", json!({})).unwrap();
+        let expected = |consent: bool, auto_tidy: Value| json!({ "available": true, "consent": consent, "autoTidy": auto_tidy });
+        assert_eq!(state(), expected(true, json!(null)));
+        root.set_consent(false);
+        for on in [true, false, true] {
+            invoke(&root.window, "set_auto_tidy", json!({ "on": on })).unwrap();
+            assert_eq!(state(), expected(true, json!(on)));
+        }
+        root.set_consent(false);
+        assert_eq!(state(), expected(false, json!(false)));
+        assert_eq!(root.call("tidy_memo").unwrap_err()["code"], "noConsent");
     }
 
     #[test]
@@ -940,6 +991,7 @@ mod tests {
                 json!({ "id": "a", "revision": "r", "excluded": null }),
             ),
             ("set_ai_consent", json!({ "consent": "true" })),
+            ("set_auto_tidy", json!({ "on": null })),
         ] {
             let error = invoke(&root.window, command, args).unwrap_err();
             assert_eq!(error["code"], "invalidInput", "{command}: {error}");

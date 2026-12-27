@@ -1,6 +1,11 @@
 //! Applies what an AI made of a memo, and undoes it later. Each applied tidy has a record in the
 //! `tidy` folder of the root, named `<id>.json` after the `id` inside it, until it is undone.
+//!
+//! The record does not name the suggestions of its tidy. They name the record, and count only while
+//! it is the newest one of the memo. So a new tidy replaces the open suggestions of an older one
+//! without a change to their files, and its undo brings them back.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -16,6 +21,7 @@ use crate::memo::{Memo, MemoStore};
 use crate::storage::{
     self, format_timestamp, parse_timestamp, Loaded, StorageError, StorageErrorCode,
 };
+use crate::suggestion::{Content, SuggestedEvent, SuggestedGoal, Suggestion, SuggestionStore};
 use crate::todo::{self, Day, Todo, TodoError, TodoStore};
 
 /// What an AI extracted from a memo. A missing or blank field leaves the memo's value as it is.
@@ -25,6 +31,9 @@ pub struct TidyResult {
     pub category: Option<String>,
     pub summary: Option<String>,
     pub todos: Vec<NewTodo>,
+    /// Only suggested to the user, like the goal.
+    pub events: Vec<SuggestedEvent>,
+    pub goal: Option<SuggestedGoal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,6 +214,7 @@ pub struct TidyStore {
     folder: PathBuf,
     memos: MemoStore,
     todos: TodoStore,
+    suggestions: SuggestionStore,
 }
 
 impl TidyStore {
@@ -213,13 +223,14 @@ impl TidyStore {
             folder: root.as_ref().join("tidy"),
             memos: MemoStore::new(&root),
             todos: TodoStore::new(&root),
+            suggestions: SuggestionStore::new(&root),
         }
     }
 
-    /// Changes the memo's metadata and adds todos. The body and updated time stay. Unsaved changes
+    /// Changes the memo's metadata and adds todos and suggestions. The body and updated time stay. Unsaved changes
     /// in `memo` are ignored: the returned memo is what the file holds.
     ///
-    /// If adding a todo fails, the changes made so far stay, and so does the record to undo them.
+    /// If adding one of them fails, the changes made so far stay, and so does the record to undo them.
     pub fn apply(
         &self,
         result: &TidyResult,
@@ -278,22 +289,67 @@ impl TidyStore {
         for todo in &record.todos {
             self.todos.create(todo)?;
         }
+        let events = result.events.iter().cloned().map(Content::Event);
+        let goal = result.goal.iter().cloned().map(Content::Goal);
+        for content in events.chain(goal) {
+            self.suggestions
+                .create(content, memo.id(), record.id, record.applied_at)?;
+        }
         Ok((tidied, record))
     }
 
     /// The applied tidies of a memo, oldest first. The failures are those of all records, because
     /// the memo of an unreadable one is unknown.
     pub fn records(&self, memo_id: &str) -> Result<Loaded<TidyRecord>, StorageError> {
+        let mut loaded = self.all_records()?;
+        loaded.items.retain(|record| record.memo_id == memo_id);
+        Ok(loaded)
+    }
+
+    /// Those of every memo, oldest first.
+    fn all_records(&self) -> Result<Loaded<TidyRecord>, StorageError> {
         let mut loaded = storage::load(&self.folder, Some("json"), |path| {
             TidyRecord::parse(path, &storage::read(path)?)
         })?;
-        loaded.items.retain(|record| record.memo_id == memo_id);
         loaded.items.sort_by_key(TidyRecord::order);
         Ok(loaded)
     }
 
+    /// The suggestions that wait for the user's answer, oldest first. Of each memo, these are only
+    /// those of its newest tidy, and none that the user answered already after an older one. The
+    /// failures are also those of the records, because an unreadable one can hide a suggestion.
+    pub fn suggestions(&self) -> Result<Loaded<Suggestion>, StorageError> {
+        // Not in the middle of an apply or an undo.
+        let _guard = lock();
+        let records = self.all_records()?;
+        let newest: HashMap<_, _> = records
+            .items
+            .iter()
+            .map(|record| (record.memo_id.as_str(), record.id))
+            .collect();
+        let Loaded {
+            items,
+            mut failures,
+        } = self.suggestions.load()?;
+        failures.extend(records.failures);
+        let (answered, mut open): (Vec<_>, Vec<_>) = items
+            .into_iter()
+            .partition(|suggestion| suggestion.answer().is_some());
+        open.retain(|suggestion| {
+            newest.get(suggestion.memo_id()) == Some(&suggestion.tidy_id())
+                && !answered
+                    .iter()
+                    .any(|answered| suggestion.is_answered_by(answered))
+        });
+        open.sort_by_key(Suggestion::order);
+        Ok(Loaded {
+            items: open,
+            failures,
+        })
+    }
+
     /// Restores each metadata field that still holds the tidied value, and erases the added todos
-    /// that are unchanged. Only the newest record of a memo can be undone, because an older one no
+    /// that are unchanged and the suggestions that are open. Only the newest record of a memo can be undone, because an older one no
     /// longer finds its values in the memo.
     ///
     /// The record goes last, so after an error or an interruption the undo can be tried again.
@@ -346,6 +402,12 @@ impl TidyStore {
         for todo in &record.todos {
             if !self.todos.erase(todo)? {
                 kept_todo_ids.push(todo.id());
+            }
+        }
+        // An unreadable one is not shown without its record anyway.
+        for suggestion in self.suggestions.load()?.items {
+            if suggestion.tidy_id() == id && suggestion.answer().is_none() {
+                self.suggestions.erase(&suggestion)?;
             }
         }
         if !storage::erase(&path, &data)? {
@@ -416,6 +478,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::calendar::LocalTime;
+    use crate::suggestion::Answer;
 
     fn at(text: &str) -> DateTime<Utc> {
         text.parse().unwrap()
@@ -442,6 +506,7 @@ mod tests {
             category: Some("AI category".into()),
             summary: Some("AI summary".into()),
             todos: ["one", "two", "three"].map(new_todo).into(),
+            ..TidyResult::default()
         }
     }
 
@@ -738,6 +803,262 @@ mod tests {
             assert_eq!(memo.revision(), root.memo("a.md").revision());
         }
         assert_eq!(root.tidy.undo_newest(&root.memo("a.md")), Ok(None));
+    }
+
+    fn event(title: &str, start: &str) -> SuggestedEvent {
+        SuggestedEvent {
+            title: title.into(),
+            start: LocalTime::parse(start).unwrap(),
+            end: None,
+        }
+    }
+
+    fn goal(title: &str, exam: Option<&str>) -> SuggestedGoal {
+        SuggestedGoal {
+            title: title.into(),
+            end: Day::parse("2026-06-30"),
+            exam: exam.map(str::to_owned),
+        }
+    }
+
+    fn suggesting(events: &[SuggestedEvent], goal: Option<SuggestedGoal>) -> TidyResult {
+        TidyResult {
+            title: Some("AI title".into()),
+            events: events.into(),
+            goal,
+            ..TidyResult::default()
+        }
+    }
+
+    const FRIDAY_15: &str = "2026-03-13T15:00";
+
+    impl Root {
+        /// Tidies `a.md` and returns the id of the record.
+        fn tidy(&self, result: &TidyResult) -> Uuid {
+            let applied = self.tidy.apply(result, &self.memo("a.md"), t0());
+            applied.unwrap().1.id()
+        }
+
+        fn suggestions(&self) -> Vec<Suggestion> {
+            let loaded = self.tidy.suggestions().unwrap();
+            assert_eq!(loaded.failures, []);
+            loaded.items
+        }
+
+        fn suggested(&self) -> Vec<String> {
+            let titles = self.suggestions().into_iter();
+            titles
+                .map(|suggestion| match suggestion.content() {
+                    Content::Event(event) => event.title.clone(),
+                    Content::Goal(goal) => goal.title.clone(),
+                })
+                .collect()
+        }
+
+        fn answer(&self, title: &str, answer: Answer) {
+            let index = self.suggested().iter().position(|other| other == title);
+            let id = self.suggestions()[index.unwrap()].id();
+            let store = SuggestionStore::new(self.folder.path());
+            store.answer(id, answer, later()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_tidy_suggests_events_and_a_goal_which_its_undo_takes_back() {
+        let root = Root::new();
+        root.write("memos/a.md", MEMO);
+        let mut dentist = event("치과", FRIDAY_15);
+        dentist.end = LocalTime::parse("2026-03-13T16:00");
+        let birthday = event("생신", "2026-03-12");
+        let exam = goal("정보처리기사 따기", Some("정보처리기사"));
+        let result = suggesting(&[dentist.clone(), birthday.clone()], Some(exam.clone()));
+        let id = root.tidy(&result);
+
+        let suggestions = root.suggestions();
+        let contents: Vec<_> = suggestions.iter().map(|s| s.content().clone()).collect();
+        assert_eq!(
+            contents,
+            [
+                Content::Event(birthday),
+                Content::Event(dentist),
+                Content::Goal(exam)
+            ]
+        );
+        assert!(suggestions.iter().all(|s| s.memo_id() == "a"));
+
+        root.tidy.undo(id).unwrap();
+        assert_eq!(root.suggested(), [""; 0]);
+        let folder = root.folder.path().join("suggestions");
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_second_tidy_replaces_the_open_suggestions_until_it_is_undone() {
+        let root = Root::new();
+        root.write("memos/a.md", MEMO);
+        root.write("memos/b.md", "---\nid: b\n---\nraw");
+        root.tidy(&suggesting(
+            &[event("치과", FRIDAY_15)],
+            Some(goal("운동하기", None)),
+        ));
+        let other = suggesting(&[event("치과", FRIDAY_15)], None);
+        root.tidy
+            .apply(&other, &root.memo("b.md"), later())
+            .unwrap();
+
+        // The AI words both in another way.
+        let second = root.tidy(&suggesting(
+            &[event("이 치료", FRIDAY_15)],
+            Some(goal("매주 헬스장 가기", None)),
+        ));
+        assert_eq!(root.suggested(), ["이 치료", "매주 헬스장 가기", "치과"]);
+
+        root.tidy.undo(second).unwrap();
+        assert_eq!(root.suggested(), ["치과", "운동하기", "치과"]);
+        root.tidy(&suggesting(&[], None));
+        assert_eq!(root.suggested(), ["치과"]);
+    }
+
+    #[test]
+    fn what_the_user_answered_is_not_suggested_again() {
+        let all = |events: &[SuggestedEvent], goal| suggesting(events, Some(goal));
+        let first = all(
+            &[event("치과", FRIDAY_15), event("생신", "2026-03-14")],
+            goal("정보처리기사 따기", Some("정보처리기사")),
+        );
+        for (events, second_goal, expected) in [
+            (first.events.clone(), first.goal.clone().unwrap(), vec![]),
+            // The same things in other words.
+            (
+                vec![
+                    event("이 치료", FRIDAY_15),
+                    event("엄마 생신", "2026-03-14"),
+                ],
+                goal("자격증 취득", Some("정보 처리기사")),
+                vec![],
+            ),
+            (vec![], goal("정보처리기사 따기 도전", None), vec![]),
+            // Other things.
+            (
+                vec![
+                    event("치과", "2026-03-20T15:00"),
+                    event("회의", "2026-03-13T17:00"),
+                    event("결혼식", "2026-03-14"),
+                ],
+                goal("마라톤 완주", None),
+                vec!["회의", "결혼식", "치과", "마라톤 완주"],
+            ),
+        ] {
+            for answer in [Answer::Accepted, Answer::Dismissed] {
+                let root = Root::new();
+                root.write("memos/a.md", MEMO);
+                root.tidy(&first);
+                for title in ["치과", "생신", "정보처리기사 따기"] {
+                    root.answer(title, answer);
+                }
+                assert_eq!(root.suggested(), [""; 0]);
+
+                let id = root.tidy(&all(&events, second_goal.clone()));
+                assert_eq!(root.suggested(), expected);
+                root.tidy.undo(id).unwrap();
+                assert_eq!(root.suggested(), [""; 0]);
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_counts_for_one_suggestion_of_its_tidy_and_outlives_undos() {
+        let root = Root::new();
+        root.write("memos/a.md", MEMO);
+        let result = suggesting(
+            &[event("치과", FRIDAY_15), event("치과 결제", FRIDAY_15)],
+            None,
+        );
+        let first = root.tidy(&result);
+        let second = root.tidy(&suggesting(&[event("치과", FRIDAY_15)], None));
+        root.answer("치과", Answer::Dismissed);
+        root.tidy.undo(second).unwrap();
+        // Dismissed after the second tidy, so the older copy does not come back either.
+        assert_eq!(root.suggested(), [""; 0]);
+        root.tidy.undo(first).unwrap();
+        root.tidy(&suggesting(&[event("치과", FRIDAY_15)], None));
+        assert_eq!(root.suggested(), [""; 0]);
+
+        let root = Root::new();
+        root.write("memos/a.md", MEMO);
+        root.tidy(&result);
+        root.answer("치과", Answer::Dismissed);
+        assert_eq!(root.suggested(), ["치과 결제"]);
+    }
+
+    #[test]
+    fn an_apply_that_failed_to_add_a_suggestion_can_be_undone() {
+        let root = Root::new();
+        root.write("memos/a.md", MEMO);
+        root.tidy(&suggesting(&[event("치과", FRIDAY_15)], None));
+        let folder = root.folder.path().join("suggestions");
+        let moved = root.folder.path().join("moved");
+        fs::rename(&folder, &moved).unwrap();
+        fs::write(&folder, "not a folder").unwrap();
+        let mut result = suggesting(&[event("회의", FRIDAY_15)], None);
+        result.todos = vec![new_todo("one")];
+
+        let applied = root.tidy.apply(&result, &root.memo("a.md"), later());
+
+        assert_eq!(storage_code(applied), StorageErrorCode::Io);
+        assert_eq!(root.todo_titles(), ["one"]);
+        fs::remove_file(&folder).unwrap();
+        fs::rename(&moved, &folder).unwrap();
+        assert_eq!(root.suggested(), [""; 0]);
+        root.tidy.undo_newest(&root.memo("a.md")).unwrap();
+        assert_eq!(root.todo_titles(), [""; 0]);
+        assert_eq!(root.suggested(), ["치과"]);
+    }
+
+    #[test]
+    fn an_undo_that_stopped_before_the_record_was_erased_can_be_tried_again() {
+        let root = Root::new();
+        root.write("memos/a.md", MEMO);
+        let events = [event("치과", FRIDAY_15), event("생신", "2026-03-14")];
+        let id = root.tidy(&suggesting(&events, None));
+        let left = [
+            root.file("tidy", id),
+            root.file("suggestions", root.suggestions()[1].id()),
+        ]
+        .map(|path| (text(&path), path));
+        root.tidy.undo(id).unwrap();
+        for (content, path) in left {
+            fs::write(path, content).unwrap();
+        }
+        assert_eq!(root.suggested(), ["생신"]);
+        root.tidy.undo(id).unwrap();
+        assert_eq!(root.suggested(), [""; 0]);
+    }
+
+    #[test]
+    fn unreadable_files_are_told_and_an_answer_keeps_unknown_keys() {
+        let root = Root::new();
+        root.write("memos/a.md", MEMO);
+        root.tidy(&suggesting(&[event("치과", FRIDAY_15)], None));
+        let id = root.suggestions()[0].id();
+        let path = root.file("suggestions", id);
+        let content = text(&path).replace("\n}", ",\n  \"zz\" : 1\n}");
+        fs::write(&path, &content).unwrap();
+        root.write("suggestions/copy.json", &content);
+        root.write("suggestions/bad.json", "{");
+        let loaded = root.tidy.suggestions().unwrap();
+        assert_eq!(loaded.items.len(), 1);
+        let codes: Vec<_> = loaded.failures.iter().map(|f| f.error.code).collect();
+        assert_eq!(codes, [StorageErrorCode::Io, StorageErrorCode::OutsideRoot]);
+
+        let store = SuggestionStore::new(root.folder.path());
+        store.answer(id, Answer::Accepted, later()).unwrap();
+        // The first answer stays.
+        store.answer(id, Answer::Dismissed, later()).unwrap();
+        assert!(text(&path).contains("\"zz\" : 1"));
+        let answer = store.find(id).unwrap().unwrap().answer();
+        assert_eq!(answer, Some(Answer::Accepted));
+        assert_eq!(root.tidy.suggestions().unwrap().items, []);
     }
 
     #[test]
