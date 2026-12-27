@@ -44,7 +44,6 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             list_events,
             list_event_calendars,
             add_event,
-            list_reminders,
             list_reminder_lists,
             add_reminder,
             reminder_commands::list_today_reminders,
@@ -147,11 +146,6 @@ async fn add_event(
         .with_notes(notes.0?)
         .with_url(url.0?)?;
     blocking(&provider, move |provider| provider.add_event(&event)).await
-}
-
-#[tauri::command]
-async fn list_reminders(provider: State<'_, Provider>) -> Result<Vec<Reminder>, CalendarError> {
-    blocking(&provider, |provider| provider.incomplete_reminders()).await
 }
 
 #[tauri::command]
@@ -565,6 +559,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::todo_commands::Clock;
 
     fn window(events: Vec<Event>) -> WebviewWindow<MockRuntime> {
         let access = Access {
@@ -574,6 +569,7 @@ mod tests {
         let app = register(mock_builder(), Arc::new(FakeCalendar::new(access, events)))
             .build(mock_context(noop_assets()))
             .unwrap();
+        app.manage::<Clock>(|| "2026-03-10T09:00:00+09:00".parse().unwrap());
         WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap()
@@ -617,10 +613,12 @@ mod tests {
         );
         add(due.clone()).unwrap();
         assert_eq!(
-            invoke(&window, "list_reminders", json!({})),
-            Ok(
-                json!([{ "id": "fake-1", "externalId": "fake-1", "title": "우유", "listName": "미리 알림", "due": due, "isRecurring": false }])
-            )
+            invoke(&window, "list_today_reminders", json!({})).unwrap()["reminders"],
+            json!([{
+                "id": "fake-1", "externalId": "fake-1", "title": "우유", "listName": "미리 알림",
+                "due": due, "isRecurring": false,
+                "day": "2026-03-10", "done": false, "overdue": false, "later": false,
+            }])
         );
     }
 
@@ -643,8 +641,8 @@ mod tests {
 
         assert_eq!(add("list-2").unwrap()["listName"], "회사");
         assert_eq!(add("gone").unwrap_err()["code"], "noReminderList");
-        let all = invoke(&window, "list_reminders", json!({})).unwrap();
-        assert_eq!(all.as_array().unwrap().len(), 1);
+        let all = invoke(&window, "list_today_reminders", json!({})).unwrap();
+        assert_eq!(all["reminders"].as_array().unwrap().len(), 1);
     }
 
     #[test]
