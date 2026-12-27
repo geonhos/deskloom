@@ -16,13 +16,15 @@ use crate::exam_commands::{add_once, read, AddOutcome, TimeView};
 use crate::tidy_commands::storage_message;
 use crate::todo_commands::Clock;
 
-/// Those that wait for the user, oldest first.
+/// Those that wait for the user, oldest first, without what is over or of a memo that is not there.
 #[tauri::command]
 pub async fn list_suggestions(
     suggestions: State<'_, Suggestions>,
+    clock: State<'_, Clock>,
 ) -> Result<SuggestionList, SuggestionFailure> {
-    blocking(&suggestions, |suggestions| {
-        let loaded = suggestions.tidies.suggestions()?;
+    let today = clock().date_naive();
+    blocking(&suggestions, move |suggestions| {
+        let loaded = suggestions.tidies.suggestions(today)?;
         Ok(SuggestionList {
             suggestions: loaded.items.iter().map(SuggestionView::new).collect(),
             unreadable: loaded.failures.len(),
@@ -282,10 +284,11 @@ mod tests {
     impl App {
         /// After a tidy whose answer had these events and this goal.
         fn new(events: Value, goal: Value) -> Self {
-            Self::in_zone(events, goal, || Some("Asia/Seoul".into()))
+            let clock = || "2026-03-10T09:00:00+09:00".parse().unwrap();
+            Self::with(events, goal, || Some("Asia/Seoul".into()), clock)
         }
 
-        fn in_zone(events: Value, goal: Value, zone: fn() -> Option<String>) -> Self {
+        fn with(events: Value, goal: Value, zone: fn() -> Option<String>, clock: Clock) -> Self {
             let folder = tempfile::tempdir().unwrap();
             let now = "2026-03-10T00:00:00Z".parse().unwrap();
             let memo = MemoStore::new(folder.path()).create("a", now).unwrap();
@@ -301,7 +304,7 @@ mod tests {
             let calendar = Arc::new(FakeCalendar::new(access, vec![]));
             let app = crate::commands::register(mock_builder(), calendar.clone())
                 .manage(suggestions)
-                .manage::<Clock>(|| "2026-03-10T09:00:00+09:00".parse().unwrap())
+                .manage(clock)
                 .build(mock_context(noop_assets()))
                 .unwrap();
             let window = WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -419,6 +422,17 @@ mod tests {
             assert_eq!(app.accept(id, false).unwrap_err()["code"], "conflict");
         }
         assert_eq!(app.events(), [] as [Value; 0]);
+    }
+
+    #[test]
+    fn an_event_is_listed_until_its_local_day_ends() {
+        let listed = |clock| {
+            let zone = || Some("Asia/Seoul".into());
+            App::with(dentist(), json!(null), zone, clock).list().len()
+        };
+        assert_eq!(listed(|| "2026-03-13T23:59:00+09:00".parse().unwrap()), 1);
+        // Still 13 March in UTC.
+        assert_eq!(listed(|| "2026-03-14T00:00:00+09:00".parse().unwrap()), 0);
     }
 
     #[test]
@@ -561,7 +575,8 @@ mod tests {
             Err(json!({ "code": "io", "message": message }))
         );
 
-        let app = App::in_zone(dentist(), json!(null), || None);
+        let clock = || "2026-03-10T09:00:00+09:00".parse().unwrap();
+        let app = App::with(dentist(), json!(null), || None, clock);
         assert_eq!(
             app.accept(&app.id(), false).unwrap_err()["code"],
             "internal"

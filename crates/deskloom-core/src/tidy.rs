@@ -5,14 +5,14 @@
 //! it is the newest one of the memo. So a new tidy replaces the open suggestions of an older one
 //! without a change to their files, and its undo brings them back.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use chrono::{DateTime, Duration, SubsecRound, Utc};
+use chrono::{DateTime, Duration, NaiveDate, SubsecRound, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use uuid::Uuid;
@@ -316,9 +316,11 @@ impl TidyStore {
     }
 
     /// The suggestions that wait for the user's answer, oldest first. Of each memo, these are only
-    /// those of its newest tidy, and none that the user answered already after an older one. The
-    /// failures are also those of the records, because an unreadable one can hide a suggestion.
-    pub fn suggestions(&self) -> Result<Loaded<Suggestion>, StorageError> {
+    /// those of its newest tidy, and none that the user answered already after an older one. Leaves
+    /// out what is over on `today`, the user's local date, and what is of a memo that is not there,
+    /// because it can come back from the trash. The failures are also those of the records and the
+    /// memos, because an unreadable one can hide a suggestion.
+    pub fn suggestions(&self, today: NaiveDate) -> Result<Loaded<Suggestion>, StorageError> {
         // Not in the middle of an apply or an undo.
         let _guard = lock();
         let records = self.all_records()?;
@@ -332,11 +334,16 @@ impl TidyStore {
             mut failures,
         } = self.suggestions.load()?;
         failures.extend(records.failures);
+        let memos = self.memos.load()?;
+        failures.extend(memos.failures);
+        let memo_ids: HashSet<_> = memos.items.iter().map(Memo::id).collect();
         let (answered, mut open): (Vec<_>, Vec<_>) = items
             .into_iter()
             .partition(|suggestion| suggestion.answer().is_some());
         open.retain(|suggestion| {
             newest.get(suggestion.memo_id()) == Some(&suggestion.tidy_id())
+                && memo_ids.contains(suggestion.memo_id())
+                && !suggestion.content().is_over(today)
                 && !answered
                     .iter()
                     .any(|answered| suggestion.is_answered_by(answered))
@@ -830,6 +837,16 @@ mod tests {
         }
     }
 
+    fn titles(suggestions: &[Suggestion]) -> Vec<String> {
+        let contents = suggestions.iter().map(Suggestion::content);
+        contents
+            .map(|content| match content {
+                Content::Event(event) => event.title.clone(),
+                Content::Goal(goal) => goal.title.clone(),
+            })
+            .collect()
+    }
+
     const FRIDAY_15: &str = "2026-03-13T15:00";
 
     impl Root {
@@ -840,19 +857,13 @@ mod tests {
         }
 
         fn suggestions(&self) -> Vec<Suggestion> {
-            let loaded = self.tidy.suggestions().unwrap();
+            let loaded = self.tidy.suggestions(t0().date_naive()).unwrap();
             assert_eq!(loaded.failures, []);
             loaded.items
         }
 
         fn suggested(&self) -> Vec<String> {
-            let titles = self.suggestions().into_iter();
-            titles
-                .map(|suggestion| match suggestion.content() {
-                    Content::Event(event) => event.title.clone(),
-                    Content::Goal(goal) => goal.title.clone(),
-                })
-                .collect()
+            titles(&self.suggestions())
         }
 
         fn answer(&self, title: &str, answer: Answer) {
@@ -1036,6 +1047,61 @@ mod tests {
     }
 
     #[test]
+    fn a_suggestion_is_left_out_once_its_last_day_is_over() {
+        let root = Root::new();
+        root.write("memos/a.md", MEMO);
+        let mut trip = event("여행", "2026-03-12");
+        trip.end = LocalTime::parse("2026-03-14");
+        let mut exam = goal("토익", None);
+        exam.end = Day::parse("2026-03-15");
+        root.tidy(&suggesting(&[event("치과", FRIDAY_15), trip], Some(exam)));
+        for (today, expected) in [
+            ("2026-03-13", vec!["여행", "치과", "토익"]),
+            ("2026-03-14", vec!["여행", "토익"]),
+            ("2026-03-15", vec!["토익"]),
+            ("2026-03-16", vec![]),
+        ] {
+            let suggestions = root.tidy.suggestions(today.parse().unwrap());
+            assert_eq!(titles(&suggestions.unwrap().items), expected, "{today}");
+        }
+
+        root.tidy(&suggesting(
+            &[],
+            Some(SuggestedGoal {
+                end: None,
+                ..goal("토익", None)
+            }),
+        ));
+        let suggestions = root.tidy.suggestions("2036-03-16".parse().unwrap());
+        assert_eq!(suggestions.unwrap().items.len(), 1);
+    }
+
+    #[test]
+    fn suggestions_of_a_memo_in_the_trash_wait_for_its_return() {
+        let root = Root::new();
+        root.write("memos/a.md", MEMO);
+        root.write("memos/b.md", "---\nid: b\n---\nraw");
+        root.tidy(&suggesting(&[event("치과", FRIDAY_15)], None));
+        let other = suggesting(&[event("회의", FRIDAY_15)], None);
+        root.tidy
+            .apply(&other, &root.memo("b.md"), later())
+            .unwrap();
+
+        let trashed = root.memos.trash(&root.memo("a.md"), later()).unwrap();
+        assert_eq!(root.suggested(), ["회의"]);
+        root.memos.restore(&trashed).unwrap();
+        assert_eq!(root.suggested(), ["치과", "회의"]);
+
+        // The others are still listed if a memo cannot be read.
+        root.write("memos/b.md", [0xff]);
+        let loaded = root.tidy.suggestions(t0().date_naive()).unwrap();
+        assert_eq!(loaded.items.len(), 1);
+        assert_eq!(loaded.items[0].memo_id(), "a");
+        let codes: Vec<_> = loaded.failures.iter().map(|f| f.error.code).collect();
+        assert_eq!(codes, [StorageErrorCode::NotUtf8]);
+    }
+
+    #[test]
     fn unreadable_files_are_told_and_an_answer_keeps_unknown_keys() {
         let root = Root::new();
         root.write("memos/a.md", MEMO);
@@ -1046,7 +1112,8 @@ mod tests {
         fs::write(&path, &content).unwrap();
         root.write("suggestions/copy.json", &content);
         root.write("suggestions/bad.json", "{");
-        let loaded = root.tidy.suggestions().unwrap();
+        let today = t0().date_naive();
+        let loaded = root.tidy.suggestions(today).unwrap();
         assert_eq!(loaded.items.len(), 1);
         let codes: Vec<_> = loaded.failures.iter().map(|f| f.error.code).collect();
         assert_eq!(codes, [StorageErrorCode::Io, StorageErrorCode::OutsideRoot]);
@@ -1058,7 +1125,7 @@ mod tests {
         assert!(text(&path).contains("\"zz\" : 1"));
         let answer = store.find(id).unwrap().unwrap().answer();
         assert_eq!(answer, Some(Answer::Accepted));
-        assert_eq!(root.tidy.suggestions().unwrap().items, []);
+        assert_eq!(root.tidy.suggestions(today).unwrap().items, []);
     }
 
     #[test]

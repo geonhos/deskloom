@@ -292,10 +292,9 @@ fn event(event: &Value, today: NaiveDate) -> Option<SuggestedEvent> {
         }
     }
     let end = end.filter(|end| *end != start);
-    if end.is_some_and(|end| end < start) || end.unwrap_or(start).day.0 < today {
-        return None;
-    }
-    Some(SuggestedEvent { title, start, end })
+    let event = SuggestedEvent { title, start, end };
+    let is_backwards = end.is_some_and(|end| end < start);
+    (!is_backwards && !event.is_over(today)).then_some(event)
 }
 
 /// Without its last day if that is over or not usable.

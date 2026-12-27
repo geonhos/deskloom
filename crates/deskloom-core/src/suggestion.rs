@@ -7,7 +7,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, SubsecRound, Utc};
+use chrono::{DateTime, NaiveDate, SubsecRound, Utc};
 use chrono_tz::Tz;
 use uuid::Uuid;
 
@@ -35,6 +35,11 @@ impl SuggestedEvent {
         let zone: Tz = zone.parse().ok()?;
         Some(EventTime::local(self.start, self.end, Some(zone)))
     }
+
+    /// Whether its last day is before `today`, the user's local date.
+    pub(crate) fn is_over(&self, today: NaiveDate) -> bool {
+        self.end.unwrap_or(self.start).day.0 < today
+    }
 }
 
 /// Something that the writer of a memo wants to achieve.
@@ -54,6 +59,14 @@ pub enum Content {
 }
 
 impl Content {
+    /// Whether its last day is before `today`, the user's local date.
+    pub(crate) fn is_over(&self, today: NaiveDate) -> bool {
+        match self {
+            Self::Event(event) => event.is_over(today),
+            Self::Goal(goal) => goal.end.is_some_and(|end| end.0 < today),
+        }
+    }
+
     /// Whether two tidies of one memo mean the same thing, although an AI can word it in another
     /// way each time. An event must be on the same day, because a new day is a new appointment.
     fn is_same(&self, other: &Self) -> bool {
