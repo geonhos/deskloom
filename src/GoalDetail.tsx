@@ -16,7 +16,6 @@ import {
   useProposal,
   weekLabel,
   WeekSelect,
-  withWeeksOf,
 } from "./GoalPlan.tsx";
 import {
   addGoalTask,
@@ -201,7 +200,7 @@ export function GoalDetail(props: GoalDetailProps) {
         <TaskRow
           key={task.id}
           task={task}
-          weeks={withWeeksOf([task], choices, goal.end)}
+          end={goal.end}
           isBusy={isBusy}
           save={save}
           onDelete={() => removeTask(task)}
@@ -376,14 +375,14 @@ function AddTask({ weeks, isBusy, titleInput, save }: AddTaskProps) {
 
 type TaskRowProps = {
   task: Task;
-  /** Those that the task can move to, with its own. */
-  weeks: Week[];
+  /** The last day of the goal. */
+  end: string;
   isBusy: boolean;
   save: (change: Change) => Promise<boolean>;
   onDelete: () => void;
 };
 
-function TaskRow({ task, weeks, isBusy, save, onDelete }: TaskRowProps) {
+function TaskRow({ task, end, isBusy, save, onDelete }: TaskRowProps) {
   const [isOpen, setIsOpen] = useState(false);
   /** The text gets the focus back, once. */
   const wantsFocus = useRef(false);
@@ -403,7 +402,7 @@ function TaskRow({ task, weeks, isBusy, save, onDelete }: TaskRowProps) {
       {isOpen ? (
         <TaskEditor
           task={task}
-          weeks={weeks}
+          end={end}
           isBusy={isBusy}
           onSave={submit}
           onDelete={onDelete}

@@ -1,14 +1,14 @@
 import { useState, type ReactNode } from "react";
 import { ConfirmButton } from "./ConfirmButton.tsx";
-import type { Week } from "./dates.ts";
-import { weekLabel, WeekSelect } from "./GoalPlan.tsx";
+import { localDay, weeksUntil } from "./dates.ts";
+import { weekLabel, WeekSelect, withWeeksOf } from "./GoalPlan.tsx";
 import type { NewTask, Task } from "./goals.ts";
 import { isComposing, submitOnEnter } from "./keys.ts";
 
 type TaskEditorProps = {
   task: Task;
-  /** Those that the task can move to, with its own. */
-  weeks: Week[];
+  /** The last day of its goal. */
+  end: string;
   isBusy: boolean;
   onSave: (task: NewTask) => void;
   onDelete: () => void;
@@ -19,10 +19,12 @@ type TaskEditorProps = {
 
 /** The open row of a task of a goal. Its text stays until the row closes. */
 export function TaskEditor(props: TaskEditorProps) {
-  const { task, weeks, isBusy, onSave, onDelete, onClose, children } = props;
+  const { task, end, isBusy, onSave, onDelete, onClose, children } = props;
   const [start] = useState(task);
   const [title, setTitle] = useState(task.title);
   const [week, setWeek] = useState(task.week);
+  // Also the one that a save sends, which the task can have left meanwhile.
+  const weeks = withWeeksOf([task, { title, week }], weeksUntil(end, localDay(new Date())), end);
   const isChanged = start.title !== task.title || start.week !== task.week;
   return (
     <form

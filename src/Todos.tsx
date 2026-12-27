@@ -2,8 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AddTodo } from "./AddTodo.tsx";
 import { errorCode, type TodayReminder } from "./calendar.ts";
 import { Connect } from "./Connect.tsx";
-import { dueText, formatDueDay, localDay, weeksUntil } from "./dates.ts";
-import { withWeeksOf } from "./GoalPlan.tsx";
+import { dueText, formatDueDay, localDay } from "./dates.ts";
 import type { Goal, NewTask, TodayGoalTask } from "./goals.ts";
 import type { GoalListState } from "./Goals.tsx";
 import { ItemLine } from "./ItemLine.tsx";
@@ -476,7 +475,7 @@ export function Todos(props: TodosProps) {
         {open && goal ? (
           <TaskEditor
             task={stored}
-            weeks={withWeeksOf([stored], weeksUntil(goal.end, localDay(new Date())), goal.end)}
+            end={goal.end}
             isBusy={isBusy}
             onSave={(changes) => void saveTask(goal, id, changes)}
             onDelete={() => void removeTask(goal, id)}

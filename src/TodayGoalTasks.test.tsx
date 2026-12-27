@@ -400,3 +400,18 @@ test.each([
   expect(editor().querySelector("input")!.value).toBe("1장 다시 읽기");
   expect(calls).toEqual([]);
 });
+
+test("an open edit still shows the past week that a save would send when the task was moved elsewhere", async () => {
+  await open();
+  await click(item("접수하기"));
+
+  goals[0] = {
+    ...goals[0],
+    tasks: goals[0].tasks.map((task) => (task.id === "t1" ? { ...task, week: THIS_WEEK } : task)),
+  };
+  await act(async () => window.dispatchEvent(new Event("focus")));
+
+  const week = editor().querySelector("select")!;
+  expect(week.value).toBe("2026-03-02");
+  expect(week.selectedOptions[0].textContent).toBe("3월 2일 – 3월 8일");
+});
