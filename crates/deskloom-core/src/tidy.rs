@@ -21,9 +21,7 @@ use crate::memo::{Memo, MemoStore};
 use crate::storage::{
     self, format_timestamp, parse_timestamp, Loaded, StorageError, StorageErrorCode,
 };
-use crate::suggestion::{
-    self, Content, SuggestedEvent, SuggestedGoal, Suggestion, SuggestionStore,
-};
+use crate::suggestion::{Content, SuggestedEvent, SuggestedGoal, Suggestion, SuggestionStore};
 use crate::todo::{self, Day, Todo, TodoError, TodoStore};
 
 /// What an AI extracted from a memo. A missing or blank field leaves the memo's value as it is.
@@ -318,7 +316,7 @@ impl TidyStore {
     }
 
     /// The suggestions that wait for the user's answer, oldest first. Of each memo, these are only
-    /// those of its newest tidy, and none that the user answered already after an older one. Leaves
+    /// those of its newest tidy, and none that the user answered already in another one. Leaves
     /// out what is over on `today`, the user's local date, and what is of a memo that is not there,
     /// because it can come back from the trash. The failures are also those of the records and the
     /// memos, because an unreadable one can hide a suggestion.
@@ -339,20 +337,18 @@ impl TidyStore {
         let memos = self.memos.load()?;
         failures.extend(memos.failures);
         let memo_ids: HashSet<_> = memos.items.iter().map(Memo::id).collect();
-        let (mut current, mut older): (Vec<_>, Vec<_>) = items
+        let (answered, mut open): (Vec<_>, Vec<_>) = items
             .into_iter()
-            .partition(|item| newest.get(item.memo_id()) == Some(&item.tidy_id()));
-        current.sort_by_key(Suggestion::order);
-        older.retain(|suggestion| suggestion.answer().is_some());
-        let answered = suggestion::answered_before(&current, &older);
-        current.retain(|suggestion| {
-            suggestion.answer().is_none()
-                && !answered.contains(&suggestion.id())
+            .partition(|suggestion| suggestion.answer().is_some());
+        open.retain(|suggestion| {
+            newest.get(suggestion.memo_id()) == Some(&suggestion.tidy_id())
                 && memo_ids.contains(suggestion.memo_id())
                 && !suggestion.content().is_over(today)
+                && !answered.iter().any(|other| other.is_same(suggestion))
         });
+        open.sort_by_key(Suggestion::order);
         Ok(Loaded {
-            items: current,
+            items: open,
             failures,
         })
     }
@@ -840,8 +836,13 @@ mod tests {
     }
 
     fn titles(suggestions: &[Suggestion]) -> Vec<String> {
-        let titles = suggestions.iter().map(|item| item.content().title());
-        titles.map(str::to_owned).collect()
+        let contents = suggestions.iter().map(Suggestion::content);
+        contents
+            .map(|content| match content {
+                Content::Event(event) => event.title.clone(),
+                Content::Goal(goal) => goal.title.clone(),
+            })
+            .collect()
     }
 
     const FRIDAY_15: &str = "2026-03-13T15:00";
@@ -936,12 +937,9 @@ mod tests {
         );
         for (events, second_goal, expected) in [
             (first.events.clone(), first.goal.clone().unwrap(), vec![]),
-            // The same things in other words.
+            // The same things in another spelling, and a goal with the same exam.
             (
-                vec![
-                    event("치과 진료", FRIDAY_15),
-                    event("엄마 생신", "2026-03-14"),
-                ],
+                vec![event("치 과", FRIDAY_15), event("생신", "2026-03-14")],
                 goal("자격증 취득", Some("정보 처리기사")),
                 vec![],
             ),
@@ -978,7 +976,7 @@ mod tests {
         let at = |title: &str, time: &str| event(title, &format!("2026-03-13{time}"));
         let events = |events: &[SuggestedEvent]| suggesting(events, None);
         let goals = |title: &str, exam| suggesting(&[], Some(goal(title, exam)));
-        // The first of the first tidy is answered, and then the second one comes.
+        // The first event or the goal of the first tidy is answered, and then the second one comes.
         for (first, second, expected) in [
             (
                 events(&[at("회의", "T10:00"), at("디자인 회의", "T16:00")]),
@@ -1015,7 +1013,11 @@ mod tests {
                 goals("운동 매일", None),
                 vec!["운동 매일"],
             ),
-            // One answer hides one, and rather that with its title, wherever it is.
+            (
+                events(&[at("시험", ""), at("시험 접수", "")]),
+                events(&[at("시험 접수", "")]),
+                vec!["시험 접수"],
+            ),
             (
                 events(&[at("회의", "T10:00")]),
                 events(&[
@@ -1030,7 +1032,9 @@ mod tests {
                 let root = Root::new();
                 root.write("memos/a.md", MEMO);
                 root.tidy(&first);
-                root.answer(&root.suggested()[0], answer);
+                let event = first.events.first().map(|event| &event.title);
+                let goal = first.goal.as_ref().map(|goal| &goal.title);
+                root.answer(event.or(goal).unwrap(), answer);
                 root.tidy(&second);
                 let mut suggested = root.suggested();
                 // Those at the same time have no fixed order.
@@ -1051,7 +1055,7 @@ mod tests {
         };
         tidy(&["치과"]);
         root.answer("치과", Answer::Dismissed);
-        for titles in [["치과"], ["치과 진료"], ["치과"]] {
+        for titles in [["치과"], ["치과 "], ["치과"]] {
             assert_eq!(tidy(&titles), [""; 0]);
         }
         // Both answers of two tidies count, each for its own title.

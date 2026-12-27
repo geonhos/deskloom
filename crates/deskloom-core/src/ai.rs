@@ -242,9 +242,9 @@ pub fn schema() -> Value {
 /// date. Fails only if nothing is usable.
 pub fn parse_answer(answer: &Value, today: NaiveDate) -> Result<TidyResult, AiError> {
     let items = |name: &str| answer[name].as_array().into_iter().flatten();
-    let mut events = Vec::new();
+    let mut events: Vec<SuggestedEvent> = Vec::new();
     for event in items("events").filter_map(|event| self::event(event, today)) {
-        if events.len() < MAX_EVENTS && !events.contains(&event) {
+        if events.len() < MAX_EVENTS && !events.iter().any(|other| other.is_same(&event)) {
             events.push(event);
         }
     }
@@ -278,10 +278,17 @@ pub fn parse_answer(answer: &Value, today: NaiveDate) -> Result<TidyResult, AiEr
 /// `None` if it is over or a day is not usable, or if it ends before it starts.
 fn event(event: &Value, today: NaiveDate) -> Option<SuggestedEvent> {
     let title = text(&event["title"], MAX_SUGGESTION_TITLE)?;
-    let mut start = local_time(&event["start"])??;
+    let mut start = local_time(&event["start"])?.ok()?;
     let mut end = match &event["end"] {
         Value::Null => None,
-        end => local_time(end)?,
+        end => match local_time(end)? {
+            Ok(end) => Some(end),
+            // Enough for whole days, but a time needs one at its end too.
+            Err(day) if start.time.is_none() && day > start.day => {
+                Some(LocalTime { day, time: None })
+            }
+            Err(_) => None,
+        },
     };
     if let Some(last) = end.as_mut() {
         if last.time.is_none() && last.day == start.day {
@@ -302,15 +309,15 @@ fn event(event: &Value, today: NaiveDate) -> Option<SuggestedEvent> {
     (!is_backwards && !event.is_over(today)).then_some(event)
 }
 
-/// `None` without a usable day, and `Some(None)` if it has a time that cannot be read, because the
-/// day alone would mean something else.
-fn local_time(value: &Value) -> Option<Option<LocalTime>> {
+/// `None` without a usable day. Fails with the day if there is a time that cannot be read, because
+/// the day alone can mean something else.
+fn local_time(value: &Value) -> Option<Result<LocalTime, Day>> {
     let (day, time) = value.as_str()?.trim().split_at_checked(10)?;
     let day = Day::parse(day)?;
     if time.is_empty() {
-        return Some(Some(LocalTime { day, time: None }));
+        return Some(Ok(LocalTime { day, time: None }));
     }
-    Some(clock_time(day, time))
+    Some(clock_time(day, time).ok_or(day))
 }
 
 /// Reads `T15:00`, also with seconds or an offset. The time counts as written, whatever the offset
@@ -563,6 +570,23 @@ mod tests {
             (at_15, Some("2026-03-13T24:30"), Some((at_15, None))),
             (at_15, Some("2026-03-13T저녁"), Some((at_15, None))),
             (at_15, Some("2026-03-13T16:00+what"), Some((at_15, None))),
+            (at_15, Some("2026-03-15T저녁"), Some((at_15, None))),
+            // Its day is enough for an event of whole days.
+            (
+                "2026-03-13",
+                Some("2026-03-15T저녁"),
+                Some(("2026-03-13", Some("2026-03-15"))),
+            ),
+            (
+                "2026-03-13",
+                Some("2026-03-13T저녁"),
+                Some(("2026-03-13", None)),
+            ),
+            (
+                "2026-03-13",
+                Some("2026-03-12T저녁"),
+                Some(("2026-03-13", None)),
+            ),
             ("2026-03-13T25:00", None, None),
             ("2026-03-13T3pm", None, None),
             ("2026-03-13T", None, None),
@@ -617,7 +641,11 @@ mod tests {
                 { "title": "toeic 900", "due": null },
                 { "title": "우유 사기", "due": null },
             ],
-            "events": [event("2026-03-13"), event("2026-03-13")],
+            // The same event twice, although the second one has an end.
+            "events": [
+                event("2026-03-13"),
+                { "title": "치과가기", "start": "2026-03-13", "end": "2026-03-14" },
+            ],
             "goal": { "title": "TOEIC 900", "endDate": null, "exam": "TOEIC" },
         });
         let titles = |answer: &Value| {

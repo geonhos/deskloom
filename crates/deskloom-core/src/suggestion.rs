@@ -2,7 +2,7 @@
 //! folder of the root, one per suggestion, named like a todo. The user's answer is written into the
 //! file, which stays, so that a later tidy does not suggest the same thing again.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -36,6 +36,11 @@ impl SuggestedEvent {
         Some(EventTime::local(self.start, self.end, Some(zone)))
     }
 
+    /// Whether both have the same start and title. A tidy never suggests two such events.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        self.start == other.start && title_key(&self.title) == title_key(&other.title)
+    }
+
     /// Whether its last day is before `today`, the user's local date.
     pub(crate) fn is_over(&self, today: NaiveDate) -> bool {
         self.end.unwrap_or(self.start).day.0 < today
@@ -67,23 +72,11 @@ impl Content {
         }
     }
 
-    pub fn title(&self) -> &str {
-        match self {
-            Self::Event(event) => &event.title,
-            Self::Goal(goal) => &goal.title,
-        }
-    }
-
-    /// Whether two tidies of one memo surely mean the same thing. An AI can word an event in another
-    /// way each time, so there one title may be a longer form of the other. When in doubt they are
-    /// not the same, because showing something again is better than hiding something new.
+    /// Whether two tidies of one memo surely mean the same thing. An AI can use other words each time,
+    /// but showing something again is better than hiding something new.
     fn is_same(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Event(one), Self::Event(other)) => {
-                let (title, other_title) = (title_key(&one.title), title_key(&other.title));
-                one.start == other.start
-                    && (title.contains(&other_title) || other_title.contains(&title))
-            }
+            (Self::Event(one), Self::Event(other)) => one.is_same(other),
             (Self::Goal(one), Self::Goal(other)) => match (&one.exam, &other.exam) {
                 (Some(exam), Some(other)) => title_key(exam) == title_key(other),
                 (None, None) => title_key(&one.title) == title_key(&other.title),
@@ -92,34 +85,6 @@ impl Content {
             _ => false,
         }
     }
-}
-
-/// The ids of those in `current`, which are of the newest tidies, that the user has answered already
-/// when another tidy suggested them. `answered` are the answered ones of the other tidies. Each of
-/// them stands for one suggestion at most, and for one with its very title if there is one.
-pub(crate) fn answered_before(current: &[Suggestion], answered: &[Suggestion]) -> HashSet<Uuid> {
-    let mut found = HashSet::new();
-    for by_title in [true, false] {
-        for answered in answered {
-            let has_title = |suggestion: &&Suggestion| {
-                title_key(suggestion.content.title()) == title_key(answered.content.title())
-            };
-            let same = || {
-                current.iter().filter(|suggestion| {
-                    suggestion.memo_id == answered.memo_id
-                        && suggestion.content.is_same(&answered.content)
-                })
-            };
-            if same().any(|suggestion| has_title(&suggestion)) != by_title {
-                continue;
-            }
-            let mut left = same().filter(|suggestion| !by_title || has_title(suggestion));
-            if let Some(suggestion) = left.find(|suggestion| !found.contains(&suggestion.id)) {
-                found.insert(suggestion.id);
-            }
-        }
-    }
-    found
 }
 
 /// Leaves out the case and the white space.
@@ -167,6 +132,11 @@ impl Suggestion {
     /// `None` while it is open.
     pub fn answer(&self) -> Option<Answer> {
         self.answer.map(|(answer, _)| answer)
+    }
+
+    /// Whether both are of one memo and mean the same thing.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        self.memo_id == other.memo_id && self.content.is_same(&other.content)
     }
 
     /// Oldest first, and of one tidy the events first, by their start.
