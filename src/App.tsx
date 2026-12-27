@@ -4,12 +4,16 @@ import { Connect } from "./Connect.tsx";
 import { Events } from "./Events.tsx";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { Goals } from "./Goals.tsx";
+import { KeptNotices } from "./KeptNotices.tsx";
 import { singleClicks } from "./keys.ts";
 import { Memos } from "./Memos.tsx";
+import { listMemos, withFirst } from "./memos.ts";
+import { QuickWrite } from "./QuickWrite.tsx";
 import { Reminders } from "./Reminders.tsx";
 import { Search, useSearch } from "./Search.tsx";
 import type { MemoHit } from "./search.ts";
 import { Todos } from "./Todos.tsx";
+import { useKept } from "./useKept.ts";
 import { useLoad } from "./useLoad.ts";
 
 const CHANGE_DELAY_MS = 300;
@@ -30,6 +34,9 @@ export function App() {
   /** The goal that the todos asked to open. */
   const [openedGoal, setOpenedGoal] = useState<{ id: string }>();
   const access = useLoad(getAccess, version);
+  const memos = useLoad(listMemos, version);
+  const keptState = useKept();
+  const { kept, setKept } = keptState;
   const [view, setView] = useState<keyof typeof VIEWS>("memos");
   // Mounted on the first visit, which puts the focus in its quick add.
   const [hasShownTodos, setHasShownTodos] = useState(false);
@@ -132,8 +139,19 @@ export function App() {
       )}
       {/* Views stay mounted, so that unsaved text survives a switch. */}
       <div hidden={isSearching || view !== "memos"}>
+        <KeptNotices {...keptState} />
+        <QuickWrite
+          quick={kept.quick}
+          onChange={(quick) => setKept((current) => ({ ...current, quick }))}
+          onCreated={(created) => {
+            memos.update(withFirst(created));
+            void memos.reload();
+          }}
+        />
         <Memos
           version={version}
+          memos={memos}
+          keptState={keptState}
           opened={openedMemo}
           onChange={() => setTidyCount((current) => current + 1)}
           taken={taken}

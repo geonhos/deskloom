@@ -34,3 +34,9 @@ export const discardMemo = (revision: string) => invoke<null>("discard_memo", { 
 
 export const titleOf = (title: string | null, body: string) =>
   title || body.split("\n").find((line) => line.trim())?.trim() || "내용 없음";
+
+/** The list with the memo at its top, for a memo that was just written. */
+export const withFirst = (memo: Memo) => (list: MemoList | undefined) => ({
+  unreadable: list?.unreadable ?? 0,
+  memos: [memo, ...(list?.memos ?? []).filter((other) => other.id !== memo.id)],
+});
