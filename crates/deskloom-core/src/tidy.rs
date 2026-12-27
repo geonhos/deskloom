@@ -21,7 +21,9 @@ use crate::memo::{Memo, MemoStore};
 use crate::storage::{
     self, format_timestamp, parse_timestamp, Loaded, StorageError, StorageErrorCode,
 };
-use crate::suggestion::{Content, SuggestedEvent, SuggestedGoal, Suggestion, SuggestionStore};
+use crate::suggestion::{
+    self, Content, SuggestedEvent, SuggestedGoal, Suggestion, SuggestionStore,
+};
 use crate::todo::{self, Day, Todo, TodoError, TodoStore};
 
 /// What an AI extracted from a memo. A missing or blank field leaves the memo's value as it is.
@@ -337,20 +339,20 @@ impl TidyStore {
         let memos = self.memos.load()?;
         failures.extend(memos.failures);
         let memo_ids: HashSet<_> = memos.items.iter().map(Memo::id).collect();
-        let (answered, mut open): (Vec<_>, Vec<_>) = items
+        let (mut current, mut older): (Vec<_>, Vec<_>) = items
             .into_iter()
-            .partition(|suggestion| suggestion.answer().is_some());
-        open.retain(|suggestion| {
-            newest.get(suggestion.memo_id()) == Some(&suggestion.tidy_id())
+            .partition(|item| newest.get(item.memo_id()) == Some(&item.tidy_id()));
+        current.sort_by_key(Suggestion::order);
+        older.retain(|suggestion| suggestion.answer().is_some());
+        let answered = suggestion::answered_before(&current, &older);
+        current.retain(|suggestion| {
+            suggestion.answer().is_none()
+                && !answered.contains(&suggestion.id())
                 && memo_ids.contains(suggestion.memo_id())
                 && !suggestion.content().is_over(today)
-                && !answered
-                    .iter()
-                    .any(|answered| suggestion.is_answered_by(answered))
         });
-        open.sort_by_key(Suggestion::order);
         Ok(Loaded {
-            items: open,
+            items: current,
             failures,
         })
     }
@@ -838,13 +840,8 @@ mod tests {
     }
 
     fn titles(suggestions: &[Suggestion]) -> Vec<String> {
-        let contents = suggestions.iter().map(Suggestion::content);
-        contents
-            .map(|content| match content {
-                Content::Event(event) => event.title.clone(),
-                Content::Goal(goal) => goal.title.clone(),
-            })
-            .collect()
+        let titles = suggestions.iter().map(|item| item.content().title());
+        titles.map(str::to_owned).collect()
     }
 
     const FRIDAY_15: &str = "2026-03-13T15:00";
@@ -942,13 +939,12 @@ mod tests {
             // The same things in other words.
             (
                 vec![
-                    event("이 치료", FRIDAY_15),
+                    event("치과 진료", FRIDAY_15),
                     event("엄마 생신", "2026-03-14"),
                 ],
                 goal("자격증 취득", Some("정보 처리기사")),
                 vec![],
             ),
-            (vec![], goal("정보처리기사 따기 도전", None), vec![]),
             // Other things.
             (
                 vec![
@@ -978,6 +974,95 @@ mod tests {
     }
 
     #[test]
+    fn something_that_the_user_never_answered_is_not_hidden_by_something_similar() {
+        let at = |title: &str, time: &str| event(title, &format!("2026-03-13{time}"));
+        let events = |events: &[SuggestedEvent]| suggesting(events, None);
+        let goals = |title: &str, exam| suggesting(&[], Some(goal(title, exam)));
+        // The first of the first tidy is answered, and then the second one comes.
+        for (first, second, expected) in [
+            (
+                events(&[at("회의", "T10:00"), at("디자인 회의", "T16:00")]),
+                events(&[at("회의", "T10:00"), at("디자인 회의", "T16:00")]),
+                vec!["디자인 회의"],
+            ),
+            (
+                events(&[at("치과", "T15:00")]),
+                events(&[at("설명회", "T15:00")]),
+                vec!["설명회"],
+            ),
+            (
+                events(&[at("치과", "T15:00")]),
+                events(&[at("치과", "T17:00")]),
+                vec!["치과"],
+            ),
+            (
+                events(&[at("치과", "")]),
+                events(&[at("치과", "T15:00")]),
+                vec!["치과"],
+            ),
+            (
+                goals("토익", Some("토익")),
+                goals("토익 스피킹", Some("토익 스피킹")),
+                vec!["토익 스피킹"],
+            ),
+            (
+                goals("토익", Some("토익")),
+                goals("토익", None),
+                vec!["토익"],
+            ),
+            (
+                goals("운동", None),
+                goals("운동 매일", None),
+                vec!["운동 매일"],
+            ),
+            // One answer hides one, and rather that with its title, wherever it is.
+            (
+                events(&[at("회의", "T10:00")]),
+                events(&[
+                    at("팀 회의", "T10:00"),
+                    at("회의", "T10:00"),
+                    at("회의 준비", "T10:00"),
+                ]),
+                vec!["팀 회의", "회의 준비"],
+            ),
+        ] {
+            for answer in [Answer::Accepted, Answer::Dismissed] {
+                let root = Root::new();
+                root.write("memos/a.md", MEMO);
+                root.tidy(&first);
+                root.answer(&root.suggested()[0], answer);
+                root.tidy(&second);
+                let mut suggested = root.suggested();
+                // Those at the same time have no fixed order.
+                suggested.sort();
+                assert_eq!(suggested, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_lasts_for_every_later_tidy() {
+        let root = Root::new();
+        root.write("memos/a.md", MEMO);
+        let tidy = |titles: &[&str]| {
+            let events: Vec<_> = titles.iter().map(|title| event(title, FRIDAY_15)).collect();
+            root.tidy(&suggesting(&events, None));
+            root.suggested()
+        };
+        tidy(&["치과"]);
+        root.answer("치과", Answer::Dismissed);
+        for titles in [["치과"], ["치과 진료"], ["치과"]] {
+            assert_eq!(tidy(&titles), [""; 0]);
+        }
+        // Both answers of two tidies count, each for its own title.
+        assert_eq!(tidy(&["치과", "치과 결제"]), ["치과 결제"]);
+        root.answer("치과 결제", Answer::Accepted);
+        for _ in 0..2 {
+            assert_eq!(tidy(&["치과 결제", "치과"]), [""; 0]);
+        }
+    }
+
+    #[test]
     fn an_answer_counts_for_one_suggestion_of_its_tidy_and_outlives_undos() {
         let root = Root::new();
         root.write("memos/a.md", MEMO);
@@ -989,8 +1074,8 @@ mod tests {
         let second = root.tidy(&suggesting(&[event("치과", FRIDAY_15)], None));
         root.answer("치과", Answer::Dismissed);
         root.tidy.undo(second).unwrap();
-        // Dismissed after the second tidy, so the older copy does not come back either.
-        assert_eq!(root.suggested(), [""; 0]);
+        // The older copy does not come back either, but the other one was never answered.
+        assert_eq!(root.suggested(), ["치과 결제"]);
         root.tidy.undo(first).unwrap();
         root.tidy(&suggesting(&[event("치과", FRIDAY_15)], None));
         assert_eq!(root.suggested(), [""; 0]);
@@ -1112,11 +1197,21 @@ mod tests {
         fs::write(&path, &content).unwrap();
         root.write("suggestions/copy.json", &content);
         root.write("suggestions/bad.json", "{");
+        // Named after their ids, but with a blank title and an unreadable time.
+        let own_id = id.to_string().to_uppercase();
+        for (id, from, to) in [
+            (ID_1, "\"치과\"", "\" \""),
+            (ID_2, FRIDAY_15, "2026-03-13T25:00"),
+        ] {
+            let damaged = content.replace(&own_id, id).replace(from, to);
+            root.write(&format!("suggestions/{id}.json"), damaged);
+        }
         let today = t0().date_naive();
         let loaded = root.tidy.suggestions(today).unwrap();
         assert_eq!(loaded.items.len(), 1);
         let codes: Vec<_> = loaded.failures.iter().map(|f| f.error.code).collect();
-        assert_eq!(codes, [StorageErrorCode::Io, StorageErrorCode::OutsideRoot]);
+        let (io, outside) = (StorageErrorCode::Io, StorageErrorCode::OutsideRoot);
+        assert_eq!(codes, [io, io, io, outside]);
 
         let store = SuggestionStore::new(root.folder.path());
         store.answer(id, Answer::Accepted, later()).unwrap();

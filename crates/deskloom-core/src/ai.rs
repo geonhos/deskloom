@@ -5,12 +5,13 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveTime, Timelike};
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::calendar::LocalTime;
 use crate::memo::Memo;
+use crate::storage::parse_timestamp;
 use crate::suggestion::{title_key, SuggestedEvent, SuggestedGoal};
 use crate::tidy::{NewTodo, TidyResult};
 use crate::todo::Day;
@@ -277,16 +278,20 @@ pub fn parse_answer(answer: &Value, today: NaiveDate) -> Result<TidyResult, AiEr
 /// `None` if it is over or a day is not usable, or if it ends before it starts.
 fn event(event: &Value, today: NaiveDate) -> Option<SuggestedEvent> {
     let title = text(&event["title"], MAX_SUGGESTION_TITLE)?;
-    let mut start = LocalTime::parse(event["start"].as_str()?)?;
+    let mut start = local_time(&event["start"])??;
     let mut end = match &event["end"] {
         Value::Null => None,
-        end => Some(LocalTime::parse(end.as_str()?)?),
+        end => local_time(end)?,
     };
     if let Some(last) = end.as_mut() {
         if last.time.is_none() && last.day == start.day {
             // It says nothing that the start does not.
             end = None;
         } else if last.time.is_none() || start.time.is_none() {
+            if last.time == Some(NaiveTime::MIN) && last.day > start.day {
+                // An end at midnight does not take up its day.
+                last.day = Day(last.day.0.pred_opt()?);
+            }
             // The calendar takes a time for both or for neither.
             (start.time, last.time) = (None, None);
         }
@@ -295,6 +300,38 @@ fn event(event: &Value, today: NaiveDate) -> Option<SuggestedEvent> {
     let event = SuggestedEvent { title, start, end };
     let is_backwards = end.is_some_and(|end| end < start);
     (!is_backwards && !event.is_over(today)).then_some(event)
+}
+
+/// `None` without a usable day, and `Some(None)` if it has a time that cannot be read, because the
+/// day alone would mean something else.
+fn local_time(value: &Value) -> Option<Option<LocalTime>> {
+    let (day, time) = value.as_str()?.trim().split_at_checked(10)?;
+    let day = Day::parse(day)?;
+    if time.is_empty() {
+        return Some(Some(LocalTime { day, time: None }));
+    }
+    Some(clock_time(day, time))
+}
+
+/// Reads `T15:00`, also with seconds or an offset. The time counts as written, whatever the offset
+/// says, because the memo has none.
+fn clock_time(day: Day, text: &str) -> Option<LocalTime> {
+    let text = text.strip_prefix(['T', ' '])?;
+    let (clock, offset) = text.split_at(text.find(['Z', '+', '-']).unwrap_or(text.len()));
+    if !offset.is_empty() {
+        parse_timestamp(&format!("2000-01-01T00:00:00{offset}"))?;
+    }
+    if matches!(clock, "24:00" | "24:00:00") {
+        // The end of the day is the start of the next one.
+        let day = Day::parse(&day.0.succ_opt()?.to_string())?;
+        let time = Some(NaiveTime::MIN);
+        return Some(LocalTime { day, time });
+    }
+    let time = NaiveTime::parse_from_str(clock, "%H:%M")
+        .or_else(|_| NaiveTime::parse_from_str(clock, "%H:%M:%S%.f"));
+    let time = time.ok()?;
+    let time = NaiveTime::from_hms_opt(time.hour(), time.minute(), 0);
+    Some(LocalTime { day, time })
 }
 
 /// Without its last day if that is over or not usable.
@@ -489,6 +526,55 @@ mod tests {
             let events = parse_answer(&answer, today()).unwrap().events;
             let expected = expected.map(|(start, end)| event("치과", start, end));
             assert_eq!(events, Vec::from_iter(expected), "{start} {end}");
+        }
+    }
+
+    #[test]
+    fn a_time_of_an_event_is_taken_as_written_and_never_lost() {
+        let at_15 = "2026-03-13T15:00";
+        for (start, end, expected) in [
+            ("2026-03-13T15:00:00", None, Some((at_15, None))),
+            ("2026-03-13T15:00+09:00", None, Some((at_15, None))),
+            ("2026-03-13T15:00:59.5Z", None, Some((at_15, None))),
+            ("2026-03-13 15:00", None, Some((at_15, None))),
+            (
+                "2026-03-13T15:00:00-0500",
+                Some("2026-03-13T16:30:00-05:00"),
+                Some((at_15, Some("2026-03-13T16:30"))),
+            ),
+            (
+                at_15,
+                Some("2026-03-13T24:00"),
+                Some((at_15, Some("2026-03-14T00:00"))),
+            ),
+            (
+                at_15,
+                Some("2026-03-31T24:00:00+09:00"),
+                Some((at_15, Some("2026-04-01T00:00"))),
+            ),
+            // The whole day, and not a part of the next one.
+            (
+                "2026-03-13",
+                Some("2026-03-13T24:00"),
+                Some(("2026-03-13", None)),
+            ),
+            // What cannot be read.
+            (at_15, Some("2026-03-13T25:00"), Some((at_15, None))),
+            (at_15, Some("2026-03-13T24:30"), Some((at_15, None))),
+            (at_15, Some("2026-03-13T저녁"), Some((at_15, None))),
+            (at_15, Some("2026-03-13T16:00+what"), Some((at_15, None))),
+            ("2026-03-13T25:00", None, None),
+            ("2026-03-13T3pm", None, None),
+            ("2026-03-13T", None, None),
+            ("2026-03-13T오후", Some("2026-03-13T16:00"), None),
+        ] {
+            let answer = json!({
+                "title": "a",
+                "events": [{ "title": "치과", "start": start, "end": end }],
+            });
+            let events = parse_answer(&answer, today()).unwrap().events;
+            let expected = expected.map(|(start, end)| event("치과", start, end));
+            assert_eq!(events, Vec::from_iter(expected), "{start} {end:?}");
         }
     }
 

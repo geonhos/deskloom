@@ -2,7 +2,7 @@
 //! folder of the root, one per suggestion, named like a todo. The user's answer is written into the
 //! file, which stays, so that a later tidy does not suggest the same thing again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -67,29 +67,59 @@ impl Content {
         }
     }
 
-    /// Whether two tidies of one memo mean the same thing, although an AI can word it in another
-    /// way each time. An event must be on the same day, because a new day is a new appointment.
+    pub fn title(&self) -> &str {
+        match self {
+            Self::Event(event) => &event.title,
+            Self::Goal(goal) => &goal.title,
+        }
+    }
+
+    /// Whether two tidies of one memo surely mean the same thing. An AI can word an event in another
+    /// way each time, so there one title may be a longer form of the other. When in doubt they are
+    /// not the same, because showing something again is better than hiding something new.
     fn is_same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Event(one), Self::Event(other)) => {
-                let has_time = one.start.time.is_some();
-                has_time && one.start == other.start
-                    || one.start.day == other.start.day && is_same_title(&one.title, &other.title)
+                let (title, other_title) = (title_key(&one.title), title_key(&other.title));
+                one.start == other.start
+                    && (title.contains(&other_title) || other_title.contains(&title))
             }
-            (Self::Goal(one), Self::Goal(other)) => {
-                let exams = one.exam.as_ref().zip(other.exam.as_ref());
-                exams.is_some_and(|(one, other)| is_same_title(one, other))
-                    || is_same_title(&one.title, &other.title)
-            }
+            (Self::Goal(one), Self::Goal(other)) => match (&one.exam, &other.exam) {
+                (Some(exam), Some(other)) => title_key(exam) == title_key(other),
+                (None, None) => title_key(&one.title) == title_key(&other.title),
+                _ => false,
+            },
             _ => false,
         }
     }
 }
 
-/// Whether one title is the other, or a longer form of it.
-fn is_same_title(one: &str, other: &str) -> bool {
-    let (one, other) = (title_key(one), title_key(other));
-    one.contains(&other) || other.contains(&one)
+/// The ids of those in `current`, which are of the newest tidies, that the user has answered already
+/// when another tidy suggested them. `answered` are the answered ones of the other tidies. Each of
+/// them stands for one suggestion at most, and for one with its very title if there is one.
+pub(crate) fn answered_before(current: &[Suggestion], answered: &[Suggestion]) -> HashSet<Uuid> {
+    let mut found = HashSet::new();
+    for by_title in [true, false] {
+        for answered in answered {
+            let has_title = |suggestion: &&Suggestion| {
+                title_key(suggestion.content.title()) == title_key(answered.content.title())
+            };
+            let same = || {
+                current.iter().filter(|suggestion| {
+                    suggestion.memo_id == answered.memo_id
+                        && suggestion.content.is_same(&answered.content)
+                })
+            };
+            if same().any(|suggestion| has_title(&suggestion)) != by_title {
+                continue;
+            }
+            let mut left = same().filter(|suggestion| !by_title || has_title(suggestion));
+            if let Some(suggestion) = left.find(|suggestion| !found.contains(&suggestion.id)) {
+                found.insert(suggestion.id);
+            }
+        }
+    }
+    found
 }
 
 /// Leaves out the case and the white space.
@@ -137,15 +167,6 @@ impl Suggestion {
     /// `None` while it is open.
     pub fn answer(&self) -> Option<Answer> {
         self.answer.map(|(answer, _)| answer)
-    }
-
-    /// Whether the user has answered this already, when another tidy of the memo suggested it. Two
-    /// suggestions of one tidy are never the same thing.
-    pub(crate) fn is_answered_by(&self, other: &Self) -> bool {
-        other.answer.is_some()
-            && other.memo_id == self.memo_id
-            && other.tidy_id != self.tidy_id
-            && other.content.is_same(&self.content)
     }
 
     /// Oldest first, and of one tidy the events first, by their start.
@@ -244,13 +265,18 @@ fn parse(path: &Path, data: &[u8]) -> Result<(Suggestion, Fields), StorageError>
         let at: Option<String> = optional(&fields, key).map_err(invalid)?;
         at.map(time).transpose()
     };
-    let title = required(&fields, "title").map_err(invalid)?;
+    let title: String = required(&fields, "title").map_err(invalid)?;
+    if title.trim().is_empty() {
+        return Err(invalid("the title is empty".into()));
+    }
     let end: Option<String> = optional(&fields, "end").map_err(invalid)?;
     let kind: String = required(&fields, "kind").map_err(invalid)?;
     let content = match kind.as_str() {
         "event" => {
-            let local =
-                |text: String| LocalTime::parse(&text).ok_or_else(|| invalid("invalid day".into()));
+            let local = |text: String| {
+                let at = LocalTime::parse(&text).filter(|at| at.to_string() == text);
+                at.ok_or_else(|| invalid("invalid day or time".into()))
+            };
             Content::Event(SuggestedEvent {
                 title,
                 start: local(required(&fields, "start").map_err(invalid)?)?,
