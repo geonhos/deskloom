@@ -550,6 +550,7 @@ dependencies = [
  "chrono",
  "deskloom-core",
  "deskloom-eventkit",
+ "iana-time-zone",
  "objc2-foundation",
  "serde",
  "serde_json",

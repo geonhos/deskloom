@@ -1,7 +1,8 @@
 //! Files under a root folder that the caller supplies. Other devices and editors change them too.
 //! A file is never erased. It can only move to a free name, or to a trash that the caller supplies.
-//! The one exception is undoing a tidy, which erases two kinds of file that the app itself made: the
-//! tidy record, and an added todo whose file still holds exactly the bytes the tidy wrote.
+//! The one exception is undoing a tidy, which erases three kinds of file that the app itself made: the
+//! tidy record, an added todo whose file still holds exactly the bytes the tidy wrote, and a
+//! suggestion that the user has not answered.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;

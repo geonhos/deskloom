@@ -64,6 +64,17 @@ impl AiGate {
         Ok(())
     }
 
+    /// See [`SettingsStore::auto_tidy`].
+    pub fn auto_tidy(&self) -> Option<bool> {
+        self.settings.auto_tidy()
+    }
+
+    /// Turning it on also gives the consent. Turning it off stops no call.
+    pub fn set_auto_tidy(&self, on: bool) -> Result<(), StorageError> {
+        let _calls = self.lock();
+        self.settings.set_auto_tidy(on)
+    }
+
     /// Excludes the memo from AI or includes it, and leaves its text and updated time. Unsaved
     /// changes in `memo` are ignored. An exclusion stops the call that has the memo and returns once
     /// it has ended, with the same exception as a withdrawal.

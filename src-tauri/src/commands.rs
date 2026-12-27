@@ -23,7 +23,8 @@ use tauri::{
 };
 
 use crate::{
-    exam_commands, goal_commands, reminder_commands, search_commands, tidy_commands, todo_commands,
+    exam_commands, goal_commands, reminder_commands, search_commands, suggestion_commands,
+    tidy_commands, todo_commands,
 };
 
 pub(crate) type Provider = Arc<dyn CalendarProvider>;
@@ -62,6 +63,11 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             tidy_commands::undo_tidy,
             tidy_commands::set_excluded_from_ai,
             tidy_commands::set_ai_consent,
+            tidy_commands::auto_tidy_state,
+            tidy_commands::set_auto_tidy,
+            suggestion_commands::list_suggestions,
+            suggestion_commands::dismiss_suggestion,
+            suggestion_commands::accept_event_suggestion,
             todo_commands::list_todos,
             todo_commands::add_todo,
             todo_commands::edit_todo,

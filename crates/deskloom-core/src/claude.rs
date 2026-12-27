@@ -135,7 +135,7 @@ impl ClaudeCli {
         let schema = ai::schema();
         let (status, output) =
             self.run(Tools::None, ai::INSTRUCTIONS, &schema, input, permission)?;
-        ai::parse_answer(&answer(status, &output)?)
+        ai::parse_answer(&answer(status, &output)?, today)
     }
 
     /// Sends the goal and its tasks to Anthropic like [`Self::tidy`], and returns the proposed

@@ -1,7 +1,13 @@
 use std::fmt;
 
-use chrono::{DateTime, Datelike, Months, NaiveDate, NaiveDateTime, SubsecRound, Utc};
+use chrono::{
+    DateTime, Datelike, Months, NaiveDate, NaiveDateTime, NaiveTime, SubsecRound, TimeDelta,
+    TimeZone, Utc,
+};
+use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
+
+use crate::todo::Day;
 
 /// Where events and reminders come from. Calls may block, so never make them on the UI thread.
 pub trait CalendarProvider: Send + Sync {
@@ -156,6 +162,71 @@ pub enum EventTime {
         first_day: NaiveDate,
         last_day: NaiveDate,
     },
+}
+
+impl EventTime {
+    /// How something at these local times of `zone` goes into a calendar. It is timed only if every
+    /// day has a known time, and an end on the day of the start needs none. Without a later end it
+    /// lasts for an hour. All else takes up its whole days.
+    pub(crate) fn local(start: LocalTime, end: Option<LocalTime>, zone: Option<Tz>) -> Self {
+        let timed = || {
+            let zone = zone?;
+            // There is none for a time that the clocks skip.
+            let at = |at: LocalTime| {
+                let local = at.day.0.and_time(at.time?);
+                Some(zone.from_local_datetime(&local).earliest()?.to_utc())
+            };
+            let first = at(start)?;
+            let last = match end {
+                Some(end) if end.time.is_some() || end.day != start.day => at(end)?,
+                _ => first,
+            };
+            Some(Self::Timed {
+                start: first,
+                end: if last > first {
+                    last
+                } else {
+                    first + TimeDelta::hours(1)
+                },
+                time_zone: Some(zone.name().to_owned()),
+            })
+        };
+        timed().unwrap_or(Self::AllDay {
+            first_day: start.day.0,
+            last_day: end.unwrap_or(start).day.0,
+        })
+    }
+}
+
+/// A day at some place, with its local time if that is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LocalTime {
+    pub day: Day,
+    pub time: Option<NaiveTime>,
+}
+
+impl LocalTime {
+    /// Reads `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, and leaves out a time that is not valid.
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let (day, time) = match text.split_once('T') {
+            Some((day, time)) => (day, NaiveTime::parse_from_str(time, "%H:%M").ok()),
+            None => (text, None),
+        };
+        let day = Day::parse(day)?;
+        Some(Self { day, time })
+    }
+}
+
+/// What [`LocalTime::parse`] reads.
+impl fmt::Display for LocalTime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.day.fmt(f)?;
+        match self.time {
+            Some(time) => write!(f, "T{}", time.format("%H:%M")),
+            None => Ok(()),
+        }
+    }
 }
 
 /// The name of a time zone, exactly as the source gives it. `None` in its place means floating:
