@@ -95,6 +95,11 @@ export function Goals(props: GoalsProps) {
       all.some((other) => other.goal.id === opened.goal.id) ? all : [...all, opened],
     );
 
+  // What search asked for takes the focus, and not what opened the goal. Before the effect below.
+  useLayoutEffect(() => {
+    opener.current = undefined;
+  }, [homeAsked]);
+
   useLayoutEffect(() => {
     if (screen !== "home") return;
     opener.current?.focus();

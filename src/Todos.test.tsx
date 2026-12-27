@@ -829,3 +829,15 @@ test("an open edit and a new title stay while another screen is open", async () 
   expect(field("할 일 수정", "할 일").value).toBe("두유");
   expect(newTitle().value).toBe("빨래");
 });
+
+test("undo of a delete reopens the edit with the text that was not saved", async () => {
+  await open();
+  await openRow("우유");
+  await type(field("할 일 수정", "할 일"), "우유 두 팩과 달걀");
+  await click(button("삭제"));
+
+  await click(button("되돌리기"));
+
+  expect(field("할 일 수정", "할 일").value).toBe("우유 두 팩과 달걀");
+  expect(document.activeElement).toBe(field("할 일 수정", "할 일"));
+});

@@ -960,3 +960,20 @@ test("a saved task leaves the focus where the user went", async () => {
   expect(find('form[aria-label="할 일 수정"]')).toEqual([]);
   expect(document.activeElement).toBe(heading);
 });
+
+test("a task that changed elsewhere is shown as stored before it is deleted", async () => {
+  await openGoal("자격증");
+  await openTask("1장 읽기");
+  await type(field("할 일 수정", "할 일"), "내 제목");
+  await click("삭제");
+
+  change("a", ({ tasks }) => ({
+    tasks: tasks.map((task) => (task.title === "1장 읽기" ? { ...task, title: "환불 신청" } : task)),
+  }));
+  await act(async () => window.dispatchEvent(new Event("focus")));
+
+  expect(shown()).not.toContain("이 할 일을 삭제하시겠습니까?");
+  expect(shown()).toContain("지금 저장된 것은 ‘환불 신청’, ");
+  expect(field("할 일 수정", "할 일").value).toBe("내 제목");
+  expect(called("delete_goal_task")).toEqual([]);
+});

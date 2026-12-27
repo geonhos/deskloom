@@ -377,3 +377,26 @@ test("the tasks are read again when the day changes", async () => {
   expect(row("새 주 할 일")).toBeDefined();
   expect(row("1장 읽기")).toBeUndefined();
 });
+
+test.each([
+  ["renamed", { title: "환불 신청" }, "‘환불 신청’, 이번 주 · "],
+  ["moved to a later week", { week: "2026-03-16" }, "‘1장 읽기’, 3월 16일"],
+])("a task that was %s elsewhere is shown as stored before it is deleted", async (_, changes, stored) => {
+  await open();
+  await click(item("1장 읽기"));
+  await type(editor().querySelector("input")!, "1장 다시 읽기");
+  await click(button("삭제"));
+  expect(editor().textContent).toContain("이 할 일을 삭제하시겠습니까?");
+
+  goals[0] = {
+    ...goals[0],
+    revision: "2",
+    tasks: goals[0].tasks.map((task) => (task.id === "t2" ? { ...task, ...changes } : task)),
+  };
+  await act(async () => window.dispatchEvent(new Event("focus")));
+
+  expect(editor().textContent).not.toContain("이 할 일을 삭제하시겠습니까?");
+  expect(editor().textContent).toContain(`지금 저장된 것은 ${stored}`);
+  expect(editor().querySelector("input")!.value).toBe("1장 다시 읽기");
+  expect(calls).toEqual([]);
+});

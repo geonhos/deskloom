@@ -31,6 +31,7 @@ let todos: object[];
 let late: Promise<void> | undefined;
 let reminders: object[];
 let goals: object[];
+let tasks: object[];
 let events: object[];
 
 beforeEach(async () => {
@@ -42,6 +43,7 @@ beforeEach(async () => {
   late = undefined;
   reminders = [];
   goals = [];
+  tasks = [];
   events = [];
   files = () => noFiles;
   calendar = () => noCalendar;
@@ -53,7 +55,7 @@ beforeEach(async () => {
       if (command === "search_files") return files(query);
       if (command === "search_calendar") return calendar(query);
       if (command === "list_memos") return list();
-      if (command === "list_today_goal_tasks") return { tasks: [], unreadable: 0 };
+      if (command === "list_today_goal_tasks") return { tasks, unreadable: 0 };
       if (command === "list_goals") return { goals, unreadable: 0 };
       if (command === "list_events") return events;
       if (command === "list_today_reminders") return { access: "fullAccess", reminders };
@@ -348,6 +350,21 @@ test.each([
   expect(rows).toHaveLength(3);
   expect(document.activeElement).toBe(rows[position!]);
   expect(rows[position!].closest("[hidden]")).toBeNull();
+});
+
+test("a found todo gets the focus from a goal that was opened from a task", async () => {
+  todos = [{ id: "t", revision: "1", title: "우유", due: null, ...flags, later: false }];
+  goals = [{ id: "g", title: "집 정리", end: LATER, tasks: [], weeks: [], hoursPerWeek: null, notes: null }];
+  tasks = [{ id: "k", goalId: "g", goalTitle: "집 정리", week: "2026-03-09", title: "책장", done: false, carriedOver: false }];
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  await click(button("책장"));
+  await click(button("목표 열기"));
+  files = () => ({ ...noFiles, todos: group({ id: "t", title: "우유", due: null, done: false }) });
+  await search("우유");
+
+  await click(document.querySelector<HTMLElement>("[role=search] li button")!);
+
+  expect(document.activeElement!.textContent).toBe("우유");
 });
 
 test("a found event shows the events of the next days", async () => {

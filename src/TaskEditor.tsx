@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import type { Week } from "./dates.ts";
-import { WeekSelect } from "./GoalPlan.tsx";
+import { weekLabel, WeekSelect } from "./GoalPlan.tsx";
 import type { NewTask, Task } from "./goals.ts";
 import { isComposing, submitOnEnter } from "./keys.ts";
 
@@ -52,11 +52,18 @@ export function TaskEditor(props: TaskEditorProps) {
       </label>
       {isChanged && (
         <p className="notice" role="status">
-          이 할 일이 다른 곳에서 바뀌었으며, 저장하면 지금 입력한 내용으로 덮어씁니다.
+          이 할 일이 다른 곳에서 바뀌었으며, 지금 저장된 것은 ‘{task.title}’,{" "}
+          {weekLabel(weeks.find(({ start }) => start === task.week)!)}입니다. 저장하면 지금 입력한 내용으로
+          덮어쓰고, 삭제하면 바뀐 할 일을 삭제합니다.
         </p>
       )}
       <div className="actions">
-        <ConfirmButton label="삭제" seen={task.title} isBusy={isBusy} onConfirm={onDelete}>
+        <ConfirmButton
+          label="삭제"
+          seen={JSON.stringify([task.title, task.week])}
+          isBusy={isBusy}
+          onConfirm={onDelete}
+        >
           이 할 일을 삭제하시겠습니까? 되돌릴 수 없습니다.
         </ConfirmButton>
         {children}

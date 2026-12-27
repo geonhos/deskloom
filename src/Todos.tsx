@@ -61,7 +61,15 @@ function merge<T extends Placed>(items: T[], others: T[]): T[] {
 type Item = Placed & { key: string; row: () => ReactNode };
 
 /** An edit that is not saved yet. */
-type Draft = { todo: Todo; title: string; due: string; isBusy?: boolean; error?: unknown };
+type Draft = {
+  todo: Todo;
+  title: string;
+  due: string;
+  isBusy?: boolean;
+  error?: unknown;
+  /** It was reopened while the user was elsewhere. */
+  leavesFocus?: boolean;
+};
 
 /** The open row of a task, with the version of its goal that is on screen. */
 type OpenTask = { task: TodayGoalTask; goal: Goal };
@@ -71,6 +79,8 @@ type Deleted = {
   todo: Todo;
   revision: string;
   takesFocus: boolean;
+  /** The edit that was open with text not saved. Undo opens it again. */
+  draft?: Draft;
   isBusy?: boolean;
   error?: unknown;
 };
@@ -244,6 +254,9 @@ export function Todos(props: TodosProps) {
     dismiss();
     setDeleting({ todo, isBusy: true });
     const focused = document.activeElement;
+    const open = drafts.get(id);
+    const isTyped = open && (open.title !== open.todo.title || open.due !== (open.todo.due ?? ""));
+    const draft = isTyped ? { todo: open.todo, title: open.title, due: open.due } : undefined;
     try {
       const revision = await deleteTodo(id, todo.revision);
       const takesFocus =
@@ -253,7 +266,7 @@ export function Todos(props: TodosProps) {
         todos: (list?.todos ?? []).filter((other) => other.id !== id),
       }));
       setDraft(id, undefined);
-      setDeleted({ todo, revision, takesFocus });
+      setDeleted({ todo, revision, takesFocus, draft });
       setDeleting(undefined);
       onChange();
     } catch (cause) {
@@ -270,7 +283,9 @@ export function Todos(props: TodosProps) {
     setDeleted({ ...last, isBusy: true, error: undefined });
     try {
       const restored = await restoreTodo(last.revision);
-      if (mayMoveFocus(deletedNotice.current)) refocus.current = restored.id;
+      const takesFocus = mayMoveFocus(deletedNotice.current);
+      if (last.draft) setDraft(restored.id, { ...last.draft, leavesFocus: !takesFocus });
+      else if (takesFocus) refocus.current = restored.id;
       showPlaceOf(restored);
       // At once, so that its row can take the focus. The next list has its place.
       update((list) => ({
@@ -332,7 +347,7 @@ export function Todos(props: TodosProps) {
         <label>
           할 일
           <input
-            autoFocus
+            autoFocus={!draft.leavesFocus}
             value={draft.title}
             readOnly={isBusy}
             onChange={(event) => change({ title: event.target.value })}
@@ -454,12 +469,14 @@ export function Todos(props: TodosProps) {
     const isBusy = tasks.busy.has(id);
     const open = openTasks.get(id);
     const goal = goals.goals.find((goal) => goal.id === goalId) ?? open?.goal;
+    // As the goal has it, also when it is not for today any more. A delete removes this version.
+    const stored = goal?.tasks.find((other) => other.id === id) ?? task;
     return (
       <li key={`goal-${id}`} ref={rowRef(id)} className={done ? "todo done" : "todo"}>
         {open && goal ? (
           <TaskEditor
-            task={task}
-            weeks={withWeeksOf([task], weeksUntil(goal.end, localDay(new Date())), goal.end)}
+            task={stored}
+            weeks={withWeeksOf([stored], weeksUntil(goal.end, localDay(new Date())), goal.end)}
             isBusy={isBusy}
             onSave={(changes) => void saveTask(goal, id, changes)}
             onDelete={() => void removeTask(goal, id)}
