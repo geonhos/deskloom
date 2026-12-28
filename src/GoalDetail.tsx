@@ -50,13 +50,15 @@ type GoalDetailProps = {
   onReload: () => Promise<unknown>;
   /** The calendar or the access to it can be different now. */
   onChange: () => void;
+  /** Names the place that `onClose` goes to. */
+  backLabel: string;
   onClose: () => void;
 };
 
 /** Stays mounted while hidden, so that open edits, a running call and a plan survive. */
 export function GoalDetail(props: GoalDetailProps) {
   const { version, opened, listed, isGone, isNew, dates, isShown, asked } = props;
-  const { onSaved, onDelete, onReload, onChange, onClose } = props;
+  const { onSaved, onDelete, onReload, onChange, backLabel, onClose } = props;
   // Stays as it was last read when it is gone.
   const [goal, setGoal] = useState(listed ?? opened);
   if (listed && listed !== goal) setGoal(listed);
@@ -85,7 +87,11 @@ export function GoalDetail(props: GoalDetailProps) {
 
   useEffect(() => {
     if (isShown) title.current?.focus();
-  }, [isShown, asked]);
+  }, [isShown]);
+
+  useEffect(() => {
+    if (isShown && asked) title.current?.focus();
+  }, [asked]);
 
   useEffect(() => {
     if (isEditing) editTitle.current?.focus();
@@ -207,7 +213,7 @@ export function GoalDetail(props: GoalDetailProps) {
           {goal.title}
         </h1>
         <button type="button" onKeyDown={ignoreHeldKey} onClick={onClose}>
-          오늘로 돌아가기
+          {backLabel}
         </button>
       </div>
       {edit ? (

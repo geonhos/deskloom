@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
 import { Events } from "./Events.tsx";
+import { useEvents } from "./useEvents.ts";
 
 let root: Root;
 const answers: Record<string, unknown> = {
@@ -45,7 +46,10 @@ afterEach(async () => {
 const render = (node: ReactNode) => act(async () => root.render(node));
 
 test("the events are read again when the version changes, and only then", async () => {
-  const list = (version: number) => <Events version={version} asked={undefined} onChange={() => {}} />;
+  function Screen({ version }: { version: number }) {
+    return <Events version={version} state={useEvents(version)} asked={undefined} onChange={() => {}} />;
+  }
+  const list = (version: number) => <Screen version={version} />;
   await render(list(0));
   await render(list(0));
   expect(calls.list_events).toBe(1);
@@ -73,7 +77,7 @@ const button = (text: string) =>
   [...document.querySelectorAll("button")].find((button) => button.textContent === text)!;
 const click = (text: string) => act(async () => button(text).click());
 
-test("the untouched times of a new event are current when the home screen is shown again", async () => {
+test("the untouched times of a new event are current when the form is shown again", async () => {
   vi.useFakeTimers({ now: new Date("2026-03-10T12:20:00+09:00"), toFake: ["Date"] });
   await render(<App />);
   await click("일정 추가");
@@ -82,13 +86,13 @@ test("the untouched times of a new event are current when the home screen is sho
   expect(day()).toBe("2026-03-10");
 
   vi.setSystemTime(new Date("2026-03-11T08:10:00+09:00"));
-  await click("오늘");
+  await click("일정·할 일");
 
   expect(day()).toBe("2026-03-11");
   vi.useRealTimers();
 });
 
-test("the home screen shows today's events, and the others behind a control with their count", async () => {
+test("the full list shows today's events, and the others behind a control with their count", async () => {
   vi.useFakeTimers({ now: new Date("2026-03-10T12:20:00+09:00"), toFake: ["Date"] });
   const event = (title: string, firstDay: string, lastDay = firstDay) => ({
     externalId: title,

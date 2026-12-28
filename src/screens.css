@@ -1,20 +1,16 @@
-.home {
+.screen {
   max-width: 640px;
 }
 
-.home h1 {
+.screen > h1 {
   margin-bottom: 16px;
 }
 
-.home .title-bar h1 {
-  margin-bottom: 0;
-}
-
-.home > div > section {
+:is(.screen, .screen > div) > section {
   margin-top: 24px;
 }
 
-.home > div > section > header {
+:is(.screen, .screen > div) > section > header {
   align-items: center;
   min-height: 37px;
   margin-bottom: 8px;
@@ -22,7 +18,7 @@
 }
 
 /* The text of these buttons ends where the lines end. */
-.home > div > section > header .quiet {
+:is(.screen, .screen > div) > section > header .quiet {
   margin-right: -12px;
 }
 
@@ -157,25 +153,19 @@
 
 /* On a phone the buttons stand at the bottom, where the thumb is, and above the keyboard. */
 @media (pointer: coarse) and (max-width: 599px), (pointer: coarse) and (max-height: 500px) {
-  .home > div:has(> .quick) {
-    padding-bottom: 112px;
+  .screen:has(> .quick) {
+    padding-bottom: 80px;
   }
 
   .quick {
-    scroll-margin-bottom: calc(var(--keyboard, 0px) + 96px);
+    scroll-margin-bottom: calc(max(var(--keyboard, 0px), var(--tabs)) + 96px);
   }
 
   .quick.recording {
     position: static;
   }
 
-  /* They would cover another box that the keyboard is open for. */
-  .quick .actions:not(:has(button)),
-  .home:has(:is(input:not([type="checkbox"]), textarea, select):focus):not(
-      :has(.quick textarea:focus)
-    )
-    .quick:not(.recording)
-    .actions {
+  .quick .actions:not(:has(button)) {
     display: none;
   }
 
@@ -183,10 +173,11 @@
     position: fixed;
     z-index: 2;
     right: 0;
-    bottom: var(--keyboard, 0px);
+    /* The keyboard covers the tabs. */
+    bottom: max(var(--keyboard, 0px), var(--tabs));
     left: 0;
     padding: 8px calc(env(safe-area-inset-right) + 16px)
-      max(8px, env(safe-area-inset-bottom) - var(--keyboard, 0px))
+      max(8px, env(safe-area-inset-bottom) - max(var(--keyboard, 0px), var(--tabs)))
       calc(env(safe-area-inset-left) + 16px);
     border-top: 1px solid var(--border-hairline);
     background: var(--bg-surface);
@@ -195,6 +186,8 @@
   .quick .actions button {
     flex: 1;
     height: 48px;
+    padding: 0 8px;
+    white-space: nowrap;
     font-size: 16px;
   }
 
@@ -229,12 +222,18 @@
   margin-top: 8px;
 }
 
-.home .more {
+.screen .more {
   margin-top: 4px;
 }
 
-.home .more button {
+.screen .more button {
   margin-left: -12px;
+}
+
+@media (pointer: coarse) {
+  .more button {
+    height: 44px;
+  }
 }
 
 .more button::before {
@@ -247,7 +246,7 @@
   rotate: 90deg;
 }
 
-.home .day {
+.screen .day {
   margin-top: 16px;
 }
 

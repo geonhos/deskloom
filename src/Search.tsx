@@ -181,7 +181,7 @@ type SearchProps = {
   version: number;
   onClose: () => void;
   onOpenMemo: (memo: MemoHit) => void;
-  /** Gets the key that the home screen knows the todo or the reminder by. */
+  /** Gets the key that the list knows the todo or the reminder by. */
   onOpenItem: (key: string) => void;
   onOpenEvents: () => void;
 };

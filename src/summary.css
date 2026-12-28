@@ -1,0 +1,65 @@
+.summary {
+  margin-top: 24px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.summary li {
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.summary button {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  width: 100%;
+  height: auto;
+  min-height: 56px;
+  padding: 12px 0;
+  border: 0;
+  background: transparent;
+  line-height: 1.6;
+  text-align: left;
+}
+
+.summary button::after {
+  align-self: center;
+  color: var(--text-muted);
+  content: "›" / "";
+}
+
+/* A fill would start right at the text. */
+.summary button:hover:enabled {
+  background: transparent;
+}
+
+.summary button:hover .name {
+  color: var(--accent);
+}
+
+.summary .name {
+  flex: none;
+  width: 44px;
+  font-weight: 600;
+}
+
+.summary .lines {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  font-weight: 400;
+}
+
+.summary .title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary .when {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.summary .overdue {
+  color: var(--status-danger);
+}

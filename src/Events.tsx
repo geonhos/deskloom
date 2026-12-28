@@ -1,28 +1,27 @@
 import { useEffect, useRef, useState } from "react";
 import { AddEvent } from "./AddEvent.tsx";
-import { getAccess, listEvents, type CalendarEvent } from "./calendar.ts";
+import type { CalendarEvent } from "./calendar.ts";
 import { Connect } from "./Connect.tsx";
-import { formatDay, formatEventTime, groupByDay, startOfDay } from "./dates.ts";
+import { formatDay, formatEventTime, localDay } from "./dates.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { ignoreHeldKey, isComposing } from "./keys.ts";
-import { useLoad } from "./useLoad.ts";
+import { isToday, type EventsState } from "./useEvents.ts";
 
 type EventsProps = {
   version: number;
+  state: EventsState;
   /** Each new one shows the events of the next seven days. */
   asked: object | undefined;
   /** The access can be different now. */
   onChange: () => void;
 };
 
-export function Events({ version, asked, onChange }: EventsProps) {
-  const access = useLoad(getAccess, version);
-  const status = access.data?.events;
+export function Events({ version, state, asked, onChange }: EventsProps) {
+  const { access, status, reload } = state;
   const isConnected = status === "fullAccess";
   const [isAdding, setIsAdding] = useState(false);
   // Mounted on the first press, and then kept with its text.
   const [hasOpenedForm, setHasOpenedForm] = useState(false);
-  const [addedCount, setAddedCount] = useState(0);
   const addButton = useRef<HTMLButtonElement>(null);
 
   function close() {
@@ -64,22 +63,16 @@ export function Events({ version, asked, onChange }: EventsProps) {
           <AddEvent
             version={version}
             isShown={isAdding}
-            onAdded={() => setAddedCount((current) => current + 1)}
+            onAdded={() => void reload()}
           />
         </div>
       )}
-      {isConnected && <EventList version={version + addedCount} asked={asked} />}
+      {isConnected && <EventList {...state} asked={asked} />}
     </section>
   );
 }
 
-async function loadNextSevenDays() {
-  const today = startOfDay(new Date());
-  return groupByDay(await listEvents(today, startOfDay(today, 7)), today);
-}
-
-function EventList({ version, asked }: Pick<EventsProps, "version" | "asked">) {
-  const { data: days, error, reload } = useLoad(loadNextSevenDays, version);
+function EventList({ days, day, error, reload, asked }: EventsState & Pick<EventsProps, "asked">) {
   const [isWeekOpen, setIsWeekOpen] = useState(false);
   const weekButton = useRef<HTMLButtonElement>(null);
 
@@ -90,11 +83,11 @@ function EventList({ version, asked }: Pick<EventsProps, "version" | "asked">) {
   }, [asked]);
 
   if (error !== undefined) return <ErrorNotice error={error} onRetry={reload} />;
-  if (!days) return <p role="status">일정을 불러오는 중입니다.</p>;
+  // After midnight the days are those from yesterday on until the new ones come.
+  if (!days || day !== localDay(new Date())) return <p role="status">일정을 불러오는 중입니다.</p>;
   if (days.length === 0) return <p>앞으로 7일 동안 일정이 없습니다.</p>;
 
-  const midnight = startOfDay(new Date()).getTime();
-  const today = days.find(({ date }) => date.getTime() === midnight);
+  const today = days.find(isToday);
   const others = days.filter((day) => day !== today);
   const count = others.reduce((sum, { events }) => sum + events.length, 0);
   return (

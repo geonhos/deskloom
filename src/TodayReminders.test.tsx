@@ -113,7 +113,11 @@ const button = (name: string) =>
       !button.closest("[hidden]"),
   )!;
 
-const open = () => act(async () => root.render(<App />));
+/** The app starts at the summary. */
+async function open() {
+  await act(async () => root.render(<App />));
+  await click(button("일정·할 일"));
+}
 
 /** The titles of the rows and what stands between them, from top to bottom. */
 const outline = () =>

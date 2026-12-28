@@ -20,7 +20,7 @@ import { useLoad } from "./useLoad.ts";
 
 /** Loads on its own, so that slow or failing reminders do not hold back the todos. */
 export function useTodayReminders(version: number) {
-  const { data, error, reload, update } = useLoad(listTodayReminders, version);
+  const { data, day, error, reload, update } = useLoad(listTodayReminders, version);
   /** The reminders that are being checked. */
   const [busy, setBusy] = useState(new Set<string>());
   // A second click can arrive before the state above is rendered.
@@ -67,6 +67,7 @@ export function useTodayReminders(version: number) {
   return {
     access: data?.access,
     reminders: data?.reminders ?? [],
+    day,
     isLoading: !data && error === undefined,
     error,
     reload,
