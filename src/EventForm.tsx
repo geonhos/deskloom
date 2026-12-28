@@ -135,11 +135,16 @@ export function EventForm(props: EventFormProps) {
   const setTimes = (times: Times) => setChosen(times);
   const [location, setLocation] = useState(edited?.location ?? "");
   const [notes, setNotes] = useState(edited?.notes ?? "");
-  const [oldRepeat] = useState(edited ? repeatChoiceOf(edited) : "none");
-  const oldUntil = (oldRepeat !== KEPT && edited?.recurrence?.until) || undefined;
+  const [oldRepeat, setOldRepeat] = useState(edited ? repeatChoiceOf(edited) : "none");
+  /** The end of a series moves by as many days as its start. */
+  const oldUntil = edited?.recurrence?.until ?? undefined;
+  const movedUntil =
+    oldUntil && old && start.day ? addDays(oldUntil, daysBetween(old.start.day, start.day)) : oldUntil;
   const [repeat, setRepeat] = useState<RepeatChoice>(oldRepeat);
-  /** The last day of the repeats, if they end. */
-  const [until, setUntil] = useState<string | undefined>(oldUntil);
+  /** The last day of the repeats that the user chose, if they end. */
+  const [chosenUntil, setChosenUntil] = useState<{ day: string | undefined }>();
+  const until = chosenUntil ? chosenUntil.day : movedUntil;
+  const setUntil = (day: string | undefined) => setChosenUntil({ day });
   const oldAlert = edited ? alertChoiceOf(edited.alerts, isAllDay) : "none";
   /** Only what the user chose follows the event when it becomes all-day or stops being that. */
   const [chosenAlert, setChosenAlert] = useState<{ alert: AlertChoice; isAllDay: boolean }>();
@@ -234,7 +239,7 @@ export function EventForm(props: EventFormProps) {
       ...(calendarId !== seen.calendarId && { calendarId }),
       ...(location !== (seen.location ?? "") && { location }),
       ...(notes !== (seen.notes ?? "") && { notes }),
-      ...((repeat !== oldRepeat || (repeats && until !== oldUntil)) && { repeats: { to: repeats } }),
+      ...((repeat !== oldRepeat || (repeats && until !== movedUntil)) && { repeats: { to: repeats } }),
       ...(alert !== oldAlert && { alert: { to: alertSeconds } }),
     };
   }
@@ -252,9 +257,16 @@ export function EventForm(props: EventFormProps) {
       onDone();
     } catch (cause) {
       setError(cause);
-      if (errorCode(cause) === "noCalendar") {
+      const code = errorCode(cause);
+      if (code === "noCalendar") {
         setIsMoreOpen(true);
         void reloadCalendars();
+      }
+      if (code?.startsWith("seriesDays")) {
+        // The same repeats can be the answer, but only if the user chooses them as new ones.
+        setIsMoreOpen(true);
+        setOldRepeat(KEPT);
+        setRepeat(KEPT);
       }
     } finally {
       setIsSaving(false);
@@ -271,7 +283,6 @@ export function EventForm(props: EventFormProps) {
 
   function saveChanges(seen: EventDetails, span: EventSpan, changes: EventChanges) {
     setAsked(undefined);
-    if (span === "future" && changes.time && !changes.repeats && isTooEarly(seen.recurrence?.until)) return refuseUntil();
     void save(
       () =>
         editEvent(seen, span, changes).catch((error) => {
@@ -282,17 +293,14 @@ export function EventForm(props: EventFormProps) {
   }
 
   /** Where the end of a series goes with its start, if all later occurrences are changed. */
-  function movedUntil(seen: EventDetails, { time }: EventChanges): string {
-    const until = seen.recurrence?.until;
-    if (!time || !old || !until || isAllDay !== wasAllDay || start.day === old.start.day) return "";
+  function aboutUntil({ time, repeats }: EventChanges): string {
+    if (!time || repeats || !movedUntil || movedUntil === oldUntil || isAllDay !== wasAllDay) return "";
     // In another time zone the days can begin to differ with daylight saving time.
     const isHere =
       time.kind === "allDay" ||
       !time.timeZone ||
       time.timeZone === Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const target = isHere
-      ? `${formatDueDay(addDays(until, daysBetween(old.start.day, start.day)))}로`
-      : "시작과 같은 날수만큼";
+    const target = isHere ? `${formatDueDay(movedUntil)}로` : "시작과 같은 날수만큼";
     return ` ‘이후 모두’를 고르면 반복이 끝나는 날도 ${target} 옮깁니다.`;
   }
 
@@ -335,7 +343,7 @@ export function EventForm(props: EventFormProps) {
         setLocation("");
         setNotes("");
         setRepeat("none");
-        setUntil(undefined);
+        setChosenUntil(undefined);
         setChosenAlert(undefined);
         if (mayMoveFocus(form)) titleInput.current?.focus();
         onSaved(start.day);
@@ -507,7 +515,7 @@ export function EventForm(props: EventFormProps) {
           {isForOne(asked)
             ? "반복하는 일정입니다. 이 일정만 수정할지, 이 일정부터 이후 모두를 수정할지 고르십시오."
             : "반복이나 캘린더를 바꾸면 이 일정부터 이후 모두가 바뀝니다."}
-          {movedUntil(edited, asked)}
+          {aboutUntil(asked)}
         </Question>
       ) : (
         <div className="actions">
