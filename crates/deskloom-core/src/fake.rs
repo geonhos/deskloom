@@ -7,7 +7,7 @@ use chrono::{DateTime, Days, NaiveDate, NaiveTime, Utc};
 use crate::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, ErrorCode, Event,
     EventCalendar, EventDeletion, EventDetails, EventEdit, EventRange, EventSpan, EventTime,
-    Moment, NewEvent, NewReminder, Reminder, ReminderList,
+    Moment, NewEvent, NewReminder, ReadOnly, Reminder, ReminderList,
 };
 
 /// What another app or a failure does at a certain moment.
@@ -191,6 +191,7 @@ impl CalendarProvider for FakeCalendar {
         };
         let mut events = self.events.lock().unwrap();
         let index = unchanged(&events, seen)?;
+        check_later(&events, seen, edit.span())?;
         if let Some(time) = &changes.time {
             events[index].event.time = time.clone();
         }
@@ -221,6 +222,7 @@ impl CalendarProvider for FakeCalendar {
         self.require(AccessKind::Events)?;
         let mut events = self.events.lock().unwrap();
         unchanged(&events, deletion.seen())?;
+        check_later(&events, deletion.seen(), deletion.span())?;
         let is_meant = is_in(deletion.seen(), deletion.span());
         events.retain(|details| !is_meant(details));
         Ok(())
@@ -323,6 +325,23 @@ fn unchanged(events: &[EventDetails], seen: &EventDetails) -> Result<usize, Cale
         return Err(CalendarError::new(ErrorCode::ReadOnly, "read only"));
     }
     Ok(index)
+}
+
+/// Fails if a change reaches an occurrence with attendees.
+fn check_later(
+    events: &[EventDetails],
+    seen: &EventDetails,
+    span: EventSpan,
+) -> Result<(), CalendarError> {
+    let is_meant = is_in(seen, span);
+    let has_attendees = |details: &EventDetails| details.read_only == Some(ReadOnly::Attendees);
+    if events
+        .iter()
+        .any(|details| is_meant(details) && has_attendees(details))
+    {
+        return Err(CalendarError::new(ErrorCode::Attendees, "attendees"));
+    }
+    Ok(())
 }
 
 /// Whether an event is the occurrence that was seen or, for [`EventSpan::Future`], a later one.

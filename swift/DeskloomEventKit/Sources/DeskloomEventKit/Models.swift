@@ -269,6 +269,7 @@ public struct CalendarDay: Hashable, Sendable {
 public struct CalendarError: Error, Codable, Equatable, Sendable {
     public enum Code: String, Codable, Sendable {
         case invalidRange, rangeTooLong, invalidInput, notAuthorized, noReminderList, noCalendar, conflict, readOnly, seriesDays
+        case attendees
         case timedOut
         case eventKit, `internal`
     }

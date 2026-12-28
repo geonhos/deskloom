@@ -847,6 +847,19 @@ mod tests {
             let error = invoke(&window, "edit_event", args.clone()).unwrap_err();
             assert_eq!(error["code"], code, "{args}");
         }
+        // The occurrence before one with attendees.
+        details[0]["readOnly"] = Value::Null;
+        details[1]["readOnly"] = json!("attendees");
+        let later = window_with(details.clone());
+        let title = json!({ "title": "수영" });
+        let args = json!({ "seen": details[0], "span": "future", "changes": title });
+        let error = invoke(&later, "edit_event", args).unwrap_err();
+        assert_eq!(error["code"], "attendees");
+        let args = json!({ "seen": details[0], "span": "future" });
+        let error = invoke(&later, "delete_event", args).unwrap_err();
+        assert_eq!(error["code"], "attendees");
+        assert_eq!(march(&later).len(), 3);
+        details[0]["readOnly"] = json!("attendees");
         let args = json!({ "seen": details[0], "span": "future" });
         let error = invoke(&window, "delete_event", args).unwrap_err();
         assert_eq!(error["code"], "readOnly");

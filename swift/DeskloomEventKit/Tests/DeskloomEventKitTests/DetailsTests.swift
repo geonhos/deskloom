@@ -287,13 +287,16 @@ func aBadChangeIsRejected(changes: EventChanges) {
     }
 }
 
+/// An event in memory reads its days in UTC once its store is gone, so this one stays.
+nonisolated(unsafe) private let lastingStore = EKEventStore()
+
 private let newYork = TimeZone(identifier: "America/New_York")!
 
 /// Starts on Monday, 9 March, at 21:00 in New York, which is Tuesday at 10:00 in Seoul.
 private func newYorkSeries(
     _ frequency: EKRecurrenceFrequency, weekdays: [EKRecurrenceDayOfWeek]? = nil, days: [NSNumber]? = nil
 ) -> EKEvent {
-    let event = EKEvent(eventStore: EKEventStore())
+    let event = EKEvent(eventStore: lastingStore)
     event.title = "회의"
     event.startDate = at("2026-03-10T01:00:00Z")
     event.endDate = at("2026-03-10T02:00:00Z")
@@ -348,7 +351,7 @@ private func newYorkSeries(
 @Test func aSeriesWithANewTimeKeepsItsLastOccurrence() throws {
     /// The day on which the series ends after its time changed, and that moment.
     func end(_ old: String, _ times: EventTime) throws -> (CalendarDay?, Date?) {
-        let event = meeting(in: EKEventStore())
+        let event = meeting(in: lastingStore)
         event.addRecurrenceRule(
             EKRecurrenceRule(recurrenceWith: .weekly, interval: 1, end: EKRecurrenceEnd(end: at(old))))
         try EventChanges(time: times).apply(to: event, span: .future, local: seoul)

@@ -42,55 +42,24 @@ public final class EventKitCalendar: @unchecked Sendable {
             let predicate = store.predicateForEvents(withStart: range.start, end: range.end, calendars: nil)
             return store.events(matching: predicate)
                 .sorted { $0.startDate < $1.startDate }
-                .map { CalendarEvent($0, series: seriesTiming(of: $0, in: store), local: .current) }
+                .map { CalendarEvent($0, series: store.seriesTiming(of: $0), local: .current) }
         }
     }
 
     /// The occurrence that the user saw in a list, with its latest values.
     public func details(of seen: CalendarEvent) throws -> EventDetails {
-        try withStore(for: .events) { try occurrence(seen, in: $0).details }
-    }
-
-    /// Never another occurrence or a similar event: if not exactly one is as `seen` says, it throws
-    /// `conflict`.
-    private func occurrence(
-        _ seen: CalendarEvent, in store: EKEventStore
-    ) throws -> (event: EKEvent, details: EventDetails) {
-        let start = seen.time.start(local: .current)
-        let predicate = store.predicateForEvents(
-            withStart: start.addingTimeInterval(-86_400), end: start.addingTimeInterval(86_400), calendars: nil)
-        let found = try store.events(matching: predicate)
-            .filter { $0.eventIdentifier == seen.id }
-            .map { event in
-                let details = EventDetails(event, series: seriesTiming(of: event, in: store), local: .current)
-                return (event: event, details: try JSON.written(details))
-            }
-            .filter { $0.details.event.isSameOccurrence(as: seen) }
-        guard found.count == 1 else {
-            throw CalendarError(.conflict, "the event changed or disappeared since it was read")
-        }
-        return found[0]
+        try withStore(for: .events) { try StoreEvents(store: $0).occurrence(seen).details }
     }
 
     /// The calendars that take new events. There can be none.
     public func eventCalendars() throws -> [EventCalendar] {
-        try withStore(for: .events) { eventCalendars(in: $0) }
-    }
-
-    private func eventCalendars(in store: EKEventStore) -> [EventCalendar] {
-        let calendars = store.calendars(for: .event)
-            .filter(\.takesEvents)
-            .map {
-                EventCalendar(
-                    id: $0.calendarIdentifier, name: $0.title, account: $0.source?.title ?? "", isDefault: false)
-            }
-        return EventCalendar.arranged(calendars, defaultId: store.defaultCalendarForNewEvents?.calendarIdentifier)
+        try withStore(for: .events) { $0.eventCalendars() }
     }
 
     public func addEvent(_ new: NewEvent) throws -> CalendarEvent {
         let valid = try new.validated(local: .current)
         return try withStore(for: .events) { store in
-            let target = EventCalendar.target(among: eventCalendars(in: store), chosen: new.calendarId)
+            let target = EventCalendar.target(among: store.eventCalendars(), chosen: new.calendarId)
             guard let target, let calendar = store.calendar(withIdentifier: target.id)
             else {
                 throw CalendarError(.noCalendar, "the calendar is gone, or no calendar takes events")
@@ -117,48 +86,12 @@ public final class EventKitCalendar: @unchecked Sendable {
     }
 
     public func edit(_ edit: EventEdit) throws {
-        let changes = edit.changes
-        try edit.seen.check(edit.span)
-        // An occurrence cannot leave the calendar of its series.
-        guard changes.calendarId == nil || edit.span == .future || !edit.seen.event.isRecurring else {
-            throw CalendarError(.invalidInput, "one occurrence cannot go into another calendar")
-        }
-        try change(edit.seen) { store, event in
-            if let id = changes.calendarId {
-                let target = EventCalendar.target(among: eventCalendars(in: store), chosen: id)
-                guard let target, let calendar = store.calendar(withIdentifier: target.id) else {
-                    throw CalendarError(.noCalendar, "the calendar is gone")
-                }
-                event.calendar = calendar
-            }
-            try changes.apply(to: event, span: edit.span, local: .current)
-            try store.save(event, span: EKSpan(edit.span), commit: true)
-        }
+        try withStore(for: .events) { try StoreEvents(store: $0).edit(edit) }
     }
 
     /// Nothing brings the event back.
     public func delete(_ deletion: EventDeletion) throws {
-        try deletion.seen.check(deletion.span)
-        try change(deletion.seen) { store, event in
-            try store.remove(event, span: EKSpan(deletion.span), commit: true)
-        }
-    }
-
-    /// Runs `body` with the occurrence, if it still is exactly as `seen` says and can be changed.
-    private func change(_ seen: EventDetails, _ body: (EKEventStore, EKEvent) throws -> Void) throws {
-        try withStore(for: .events) { store in
-            // So that nothing is compared with values that the store read before.
-            store.reset()
-            let (event, current) = try occurrence(seen.event, in: store)
-            try current.check(against: seen)
-            do {
-                try body(store, event)
-            } catch {
-                // Otherwise the next save could commit this change too.
-                store.reset()
-                throw error
-            }
-        }
+        try withStore(for: .events) { try StoreEvents(store: $0).delete(deletion) }
     }
 
     public func incompleteReminders() throws -> [ReminderItem] {
@@ -288,20 +221,6 @@ public final class EventKitCalendar: @unchecked Sendable {
         }
     }
 
-    /// The timing of the series that a detached occurrence comes from, if EventKit still has an
-    /// unchanged occurrence to read it from.
-    private func seriesTiming(of event: EKEvent, in store: EKEventStore) -> Timing? {
-        guard event.isDetached, let identifier = event.calendarItemExternalIdentifier else { return nil }
-        // The same event can also be in other calendars.
-        return store.calendarItems(withExternalIdentifier: identifier).lazy
-            .compactMap { $0 as? EKEvent }
-            .first {
-                !$0.isDetached
-                    && $0.calendar?.calendarIdentifier == event.calendar?.calendarIdentifier
-            }
-            .map(Timing.init)
-    }
-
     private static func status(of kind: AccessKind) -> AccessStatus {
         switch EKEventStore.authorizationStatus(for: kind == .events ? .event : .reminder) {
         case .notDetermined: .notDetermined
@@ -311,6 +230,77 @@ public final class EventKitCalendar: @unchecked Sendable {
         case .fullAccess: .fullAccess
         @unknown default: .denied
         }
+    }
+}
+
+/// The events of a real store. Each call is one of EventKit's.
+private struct StoreEvents: EventSource {
+    let store: EKEventStore
+
+    func reset() { store.reset() }
+
+    func items(from start: Date, to end: Date, calendarId: String?) -> [EKEvent] {
+        // Nil also if the calendar is not found, and then all are read.
+        let calendar = calendarId.flatMap(store.calendar(withIdentifier:))
+        let predicate = store.predicateForEvents(withStart: start, end: end, calendars: calendar.map { [$0] })
+        return store.events(matching: predicate)
+    }
+
+    func place(of event: EKEvent) -> SeriesPlace {
+        SeriesPlace(
+            id: event.eventIdentifier ?? "", externalId: event.calendarItemExternalIdentifier,
+            calendarId: event.calendar?.calendarIdentifier ?? "", original: event.occurrenceDate ?? event.startDate,
+            start: event.startDate, seriesEnd: event.recurrenceRules?.first?.recurrenceEnd?.endDate,
+            hasAttendees: event.hasAttendees)
+    }
+
+    func details(of event: EKEvent) -> EventDetails {
+        EventDetails(event, series: store.seriesTiming(of: event), local: .current)
+    }
+
+    func apply(_ changes: EventChanges, span: EventSpan, to event: EKEvent) throws {
+        if let id = changes.calendarId {
+            let target = EventCalendar.target(among: store.eventCalendars(), chosen: id)
+            guard let target, let calendar = store.calendar(withIdentifier: target.id) else {
+                throw CalendarError(.noCalendar, "the calendar is gone")
+            }
+            event.calendar = calendar
+        }
+        try changes.apply(to: event, span: span, local: .current)
+    }
+
+    func save(_ event: EKEvent, span: EventSpan) throws {
+        try store.save(event, span: EKSpan(span), commit: true)
+    }
+
+    func remove(_ event: EKEvent, span: EventSpan) throws {
+        try store.remove(event, span: EKSpan(span), commit: true)
+    }
+}
+
+extension EKEventStore {
+    fileprivate func eventCalendars() -> [EventCalendar] {
+        let found = calendars(for: .event)
+            .filter(\.takesEvents)
+            .map {
+                EventCalendar(
+                    id: $0.calendarIdentifier, name: $0.title, account: $0.source?.title ?? "", isDefault: false)
+            }
+        return EventCalendar.arranged(found, defaultId: defaultCalendarForNewEvents?.calendarIdentifier)
+    }
+
+    /// The timing of the series that a detached occurrence comes from, if EventKit still has an
+    /// unchanged occurrence to read it from.
+    fileprivate func seriesTiming(of event: EKEvent) -> Timing? {
+        guard event.isDetached, let identifier = event.calendarItemExternalIdentifier else { return nil }
+        // The same event can also be in other calendars.
+        return calendarItems(withExternalIdentifier: identifier).lazy
+            .compactMap { $0 as? EKEvent }
+            .first {
+                !$0.isDetached
+                    && $0.calendar?.calendarIdentifier == event.calendar?.calendarIdentifier
+            }
+            .map(Timing.init)
     }
 }
 
