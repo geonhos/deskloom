@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AddTodo } from "./AddTodo.tsx";
 import { errorCode, type TodayReminder } from "./calendar.ts";
 import { Connect } from "./Connect.tsx";
@@ -15,49 +15,19 @@ import {
   submitOnEnter,
 } from "./keys.ts";
 import { reminderKey } from "./DeleteReminder.tsx";
-import { ReminderNotices, ReminderRow, useTodayReminders } from "./TodayReminders.tsx";
+import { ReminderNotices, ReminderRow } from "./TodayReminders.tsx";
 import { TaskEditor } from "./TaskEditor.tsx";
-import { GoalTaskNotices, useTodayGoalTasks } from "./TodayGoalTasks.tsx";
+import { GoalTaskNotices } from "./TodayGoalTasks.tsx";
 import { TodoError } from "./TodoError.tsx";
 import {
   deleteTodo,
   editTodo,
-  listTodos,
   restoreTodo,
   setTodoDone,
   type Todo,
 } from "./todos.ts";
-import { useLoad } from "./useLoad.ts";
+import type { Agenda, AgendaItem, Placed } from "./useAgenda.ts";
 import "./todos.css";
-
-/** What decides the place of an item. */
-type Placed = Pick<Todo, "done" | "overdue" | "later"> & { day: string | null };
-
-/** Whether an item is below today's. One that is done is among today's. */
-const isUpcoming = (item: Placed) => item.later && !item.done;
-
-/** The order of `agenda` in crates/deskloom-core/src/todo.rs, for all kinds of items together. */
-function byDue(a: Placed, b: Placed) {
-  const group = ({ done, overdue, later, day }: Placed) =>
-    done ? 3 : overdue ? 0 : later ? 4 : day ? 1 : 2;
-  if (group(a) !== group(b)) return group(a) - group(b);
-  // `YYYY-MM-DD` sorts as text. Those that are done stay in the order they were done.
-  if (a.done || a.day === b.day) return 0;
-  return a.day! < b.day! ? -1 : 1;
-}
-
-/** Puts each of the others below the items that come before it. The items keep their order. */
-function merge<T extends Placed>(items: T[], others: T[]): T[] {
-  const all = [...items];
-  for (const other of [...others].sort(byDue)) {
-    let index = all.length;
-    while (index > 0 && byDue(all[index - 1], other) > 0) index--;
-    all.splice(index, 0, other);
-  }
-  return all;
-}
-
-type Item = Placed & { key: string; row: () => ReactNode };
 
 /** An edit that is not saved yet. */
 type Draft = {
@@ -89,6 +59,7 @@ type Deleting = { todo: Todo; isBusy?: boolean; error?: unknown };
 
 type TodosProps = {
   version: number;
+  agenda: Agenda;
   /** The key of the item that search asked to show. A new object each time. */
   asked: { key: string } | undefined;
   /** The trash, the reminders or the access to them can be different now. */
@@ -101,10 +72,9 @@ type TodosProps = {
 };
 
 export function Todos(props: TodosProps) {
-  const { version, asked, onChange, taken, goals, onOpenGoal } = props;
-  const { data, error, reload, update } = useLoad(listTodos, version);
-  const apple = useTodayReminders(version);
-  const tasks = useTodayGoalTasks(version, goals.show, goals.onSaved);
+  const { version, agenda, asked, onChange, taken, goals, onOpenGoal } = props;
+  const { apple, tasks, today, upcoming, undated } = agenda;
+  const { data, error, reload, update } = agenda.todos;
   const [openTasks, setOpenTasks] = useState(new Map<string, OpenTask>());
   const [isLaterOpen, setIsLaterOpen] = useState(false);
   /** The item whose row takes the focus as soon as it is shown. A new object each time. */
@@ -135,31 +105,6 @@ export function Todos(props: TodosProps) {
   const orphanTasks = [...openTasks.values()]
     .map(({ task }) => task)
     .filter((task) => !tasks.tasks.some((other) => other.id === task.id));
-  /** Below the later ones, because a user can have hundreds of them. */
-  const isUndated = (reminder: TodayReminder) => !reminder.day && !reminder.done;
-  const toItem = (reminder: TodayReminder): Item => ({
-    ...reminder,
-    key: reminderKey(reminder),
-    row: () => reminderRow(reminder),
-  });
-  const items = merge(
-    merge<Item>(
-      listed.map((todo) => ({ ...todo, key: todo.id, day: todo.due, row: () => row(todo) })),
-      apple.reminders.filter((reminder) => !isUndated(reminder)).map(toItem),
-    ),
-    tasks.tasks.map((task) => ({
-      key: task.id,
-      done: task.done,
-      // Its week is not a due day.
-      overdue: false,
-      later: false,
-      day: null,
-      row: () => taskRow(task),
-    })),
-  );
-  const today = items.filter((item) => !isUpcoming(item));
-  const upcoming = items.filter(isUpcoming);
-  const undated = apple.reminders.filter(isUndated).map(toItem);
 
   // Once for each request, as soon as the item is there.
   const answered = useRef<typeof asked>(undefined);
@@ -512,12 +457,17 @@ export function Todos(props: TodosProps) {
     );
   }
 
+  function itemRow(item: AgendaItem) {
+    if (item.kind === "todo") return row(item.todo);
+    return item.kind === "reminder" ? reminderRow(item.reminder) : taskRow(item.task);
+  }
+
   // One array, so that a row that moves between the parts stays the same element, with its focus.
   const laterCount = upcoming.length + undated.length;
   const rows = [
     ...orphans.map(row),
     ...orphanTasks.map(taskRow),
-    ...today.map((item) => item.row()),
+    ...today.map(itemRow),
     ...(laterCount > 0
       ? [
           <li key="later" className="more">
@@ -535,13 +485,13 @@ export function Todos(props: TodosProps) {
         ]
       : []),
     // One that is being edited stays on screen.
-    ...upcoming.filter(({ key }) => isLaterOpen || drafts.has(key)).map((item) => item.row()),
+    ...upcoming.filter(({ key }) => isLaterOpen || drafts.has(key)).map(itemRow),
     ...(isLaterOpen && undated.length > 0
       ? [
           <li key="undated" className="part">
             <h3>마감일 없는 미리 알림</h3>
           </li>,
-          ...undated.map((item) => item.row()),
+          ...undated.map(itemRow),
         ]
       : []),
   ];

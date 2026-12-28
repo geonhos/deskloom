@@ -18,6 +18,8 @@ type NewGoalProps = {
   onCreated: (goal: Goal, dates?: FoundDates) => void;
   /** The calendar or the access to it can be different now. */
   onChange: () => void;
+  /** Names the place that `onClose` goes to. */
+  backLabel: string;
   onClose: () => void;
 };
 
@@ -26,7 +28,7 @@ export type FormWork = { title: string; isUnsaved: boolean };
 
 /** Stays mounted while hidden, so that the text, a running call and a plan survive. */
 export function NewGoal(props: NewGoalProps) {
-  const { version, suggestion, isShown, onWork, onCreated, onChange, onClose } = props;
+  const { version, suggestion, isShown, onWork, onCreated, onChange, backLabel, onClose } = props;
   const [start] = useState<GoalDetails>(() => ({
     title: suggestion?.title ?? "",
     end: suggestion?.endDate ?? "",
@@ -131,7 +133,7 @@ export function NewGoal(props: NewGoalProps) {
       <div className="title-bar">
         <h1>새 목표</h1>
         <button type="button" onKeyDown={ignoreHeldKey} onClick={onClose}>
-          오늘로 돌아가기
+          {backLabel}
         </button>
       </div>
       <GoalForm

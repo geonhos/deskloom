@@ -406,7 +406,7 @@ const LEFT = "다른 화면으로 이동해 녹음을 멈췄습니다.";
 test.each<[string, string, () => Promise<void>]>([
   ["the memo view", LEFT, () => click("메모")],
   ["the search", LEFT, () => press({ key: "f", metaKey: true })],
-  ["a new goal", LEFT, () => click("새 목표")],
+  ["another tab", LEFT, () => click("목표")],
   [
     "another window in front",
     "앱이 화면에 보이지 않아 녹음을 멈췄습니다.",
@@ -445,7 +445,7 @@ test("a missing model shows how far it is, goes on out of sight, and does not re
   await hear({ kind: "downloading", progress: 0.349 });
   expect(status()).toBe("한국어 음성 인식 모델을 받는 중34%");
   await click("메모");
-  await click("오늘");
+  await click("메인");
   expect(calls).toEqual(["start_voice 1"]);
   await end("modelReady");
   expect(note()).toBe("한국어 음성 인식 모델을 받았습니다. ‘말하기’를 다시 누르십시오.");

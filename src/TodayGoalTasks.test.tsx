@@ -125,7 +125,11 @@ const button = (name: string) =>
 
 const click = (element: HTMLElement) => act(async () => element.click());
 
-const open = () => act(async () => root.render(<App />));
+/** The app starts at the summary. */
+async function open() {
+  await act(async () => root.render(<App />));
+  await click(button("일정·할 일"));
+}
 
 const row = (title: string) =>
   find(".todo").find((row) => row.querySelector(".title")!.textContent === title)!;
@@ -207,26 +211,27 @@ async function openGoalOf(title: string) {
   button("목표 열기").focus();
   await click(button("목표 열기"));
 }
-const heading = () => find(".goals h1")[0];
+const heading = () => find("h1")[0];
 
 test("a goal that was opened from here does not open again when the list is read again", async () => {
   await open();
   await openGoalOf("책장 비우기");
-  await click(button("오늘로 돌아가기"));
+  await click(button("일정·할 일로 돌아가기"));
 
   await act(async () => window.dispatchEvent(new Event("focus")));
 
   expect(heading().textContent).toBe("3월 10일 화요일");
 });
 
-test("a change shows in the goal and on the home screen", async () => {
+test("a change shows in the goal and in the list of today", async () => {
   await open();
   await click(checkbox("1장 읽기"));
+  await click(button("목표"));
   await click(find(".goal-list button")[0]);
   expect(checkbox("1장 읽기").checked).toBe(true);
 
   await click(checkbox("1장 읽기"));
-  await click(button("오늘로 돌아가기"));
+  await click(button("일정·할 일"));
   expect(checkbox("1장 읽기").checked).toBe(false);
 });
 
@@ -236,7 +241,7 @@ test("the open row of a task opens its goal, also again, and gets the focus back
   expect(heading().textContent).toBe("집 정리");
   expect(document.activeElement).toBe(heading());
 
-  await click(button("오늘로 돌아가기"));
+  await click(button("일정·할 일로 돌아가기"));
   expect(document.activeElement).toBe(button("목표 열기"));
 
   await openGoalOf("책장 비우기");
@@ -356,6 +361,8 @@ test("a goal file that cannot be read is said, instead of that the view is empty
   unreadable = 1;
   await open();
   expect(document.body.textContent!.split("목표 파일 1개를 읽지 못했습니다.")).toHaveLength(2);
+  // The goals say it on their own screen.
+  expect(shown()).toContain("목표 파일 1개를 읽지 못해 목표의 할 일이 빠졌을 수 있습니다.");
   expect(shown()).not.toContain(EMPTY);
 });
 

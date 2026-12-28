@@ -198,6 +198,7 @@ async function openNew() {
       </StrictMode>,
     ),
   );
+  await click("목표");
   await click("새 목표");
   await type(find<HTMLInputElement>(".goal-form input")[0], "면허 따기");
   await showSearch();
@@ -211,6 +212,7 @@ async function showSearch() {
 
 async function openSaved() {
   await act(async () => root.render(<App />));
+  await click("목표");
   await act(async () => find<HTMLButtonElement>(".goal-list button")[0].click());
   await showSearch();
 }
@@ -621,14 +623,14 @@ test("a cancel stops the search and drops a late answer, also for the next searc
 test("a search goes on in another view, and its result and choices stay", async () => {
   held = { commands: ["find_exam_dates"], answers: [] };
   await search();
-  await click("오늘로 돌아가기");
+  await click("목표로 돌아가기");
   await click("메모");
   await act(async () => held!.answers[0]());
-  await click("오늘");
+  await click("목표");
   await click("새 목표");
   await tick("필기");
   await click("메모");
-  await click("오늘");
+  await click("목표");
   expect(box("필기").checked).toBe(false);
   expect(called("cancel_exam_search")).toEqual([]);
 });

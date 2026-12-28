@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { EventCalendar } from "./calendar.ts";
 import { Events } from "./Events.tsx";
+import { useEvents } from "./useEvents.ts";
 
 let root: Root;
 let calendars: EventCalendar[];
@@ -58,8 +59,11 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-const render = (version: number) =>
-  act(async () => root.render(<Events version={version} asked={undefined} onChange={() => {}} />));
+function Screen({ version }: { version: number }) {
+  return <Events version={version} state={useEvents(version)} asked={undefined} onChange={() => {}} />;
+}
+
+const render = (version: number) => act(async () => root.render(<Screen version={version} />));
 const toggle = () => document.querySelector<HTMLButtonElement>("header button")!;
 
 async function open(version = 0) {

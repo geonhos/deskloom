@@ -685,7 +685,7 @@ export function Memos(props: MemosProps) {
           {!data && error === undefined ? (
             <p role="status">메모를 불러오는 중입니다.</p>
           ) : rows.length === 0 ? (
-            data && data.unreadable === 0 && <p>아직 메모가 없습니다. ‘오늘’ 화면에 첫 메모를 적어 보십시오.</p>
+            data && data.unreadable === 0 && <p>아직 메모가 없습니다. ‘메인’ 화면에 첫 메모를 적어 보십시오.</p>
           ) : (
             <ul>
               {rows.map((row) => {

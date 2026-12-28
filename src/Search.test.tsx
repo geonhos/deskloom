@@ -337,6 +337,7 @@ test.each([
   ];
   goals = [{ id: "g", title: "집 정리", end: LATER, tasks: [], weeks: [] }];
   await act(async () => void window.dispatchEvent(new Event("focus")));
+  await click(button("목표"));
   await click(button("집 정리"));
   const shownTitle = () =>
     [...document.querySelectorAll("h1")].filter((h1) => !h1.closest("[hidden]")).map((h1) => h1.textContent);
@@ -424,7 +425,7 @@ test("a found todo that is listed late does not take the focus from where the us
   expect(document.activeElement).toBe(memo);
 });
 
-test("a found todo that is not listed any more shows the home screen, also from the trash", async () => {
+test("a found todo that is not listed any more shows the todos, also from the trash", async () => {
   await click(button("메모"));
   await click(button("휴지통"));
   files = () => ({ ...noFiles, todos: group({ id: "t", title: "우유", due: null, done: true }) });
@@ -434,10 +435,10 @@ test("a found todo that is not listed any more shows the home screen, also from 
   expect(document.querySelector(".todos")!.closest("[hidden]")).toBeNull();
 });
 
-test("Cmd+2 leaves search for that screen", async () => {
+test("Cmd+4 leaves search for that screen", async () => {
   await search("우유");
 
-  await press("2", { metaKey: true });
+  await press("4", { metaKey: true });
 
   expect(searchBox()).toBeNull();
   expect(button("메모").getAttribute("aria-current")).toBe("page");

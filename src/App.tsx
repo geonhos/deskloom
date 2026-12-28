@@ -1,21 +1,39 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { onCalendarChange } from "./calendar.ts";
-import { Home, type Wanted } from "./Home.tsx";
+import { formatDay } from "./dates.ts";
+import { Events } from "./Events.tsx";
+import { Goals, useGoalForms, useGoalList, type AskedGoal } from "./Goals.tsx";
 import { KeptNotices } from "./KeptNotices.tsx";
 import { singleClicks } from "./keys.ts";
+import { MainScreen } from "./MainScreen.tsx";
 import { Memos } from "./Memos.tsx";
 import { listMemos, withFirst } from "./memos.ts";
 import { Search, useSearch } from "./Search.tsx";
 import type { MemoHit } from "./search.ts";
+import type { GoalSuggestion } from "./suggestions.ts";
 import type { MemoChange } from "./TidyPanel.tsx";
+import { Todos } from "./Todos.tsx";
+import { useAgenda } from "./useAgenda.ts";
+import { useEvents } from "./useEvents.ts";
 import { useKept } from "./useKept.ts";
 import { useLoad } from "./useLoad.ts";
+import { useSuggestions } from "./useSuggestions.ts";
 import { useTidies } from "./useTidies.ts";
+import { idOf, useViews, VIEWS, type View } from "./useViews.ts";
+import "./screens.css";
 
 const CHANGE_DELAY_MS = 300;
 const DAY_CHECK_MS = 60_000;
 
-const VIEWS = { home: "오늘", memos: "메모" };
+const NAMES = Object.keys(VIEWS) as View[];
+
+const BACK = {
+  main: "메인으로 돌아가기",
+  agenda: "일정·할 일로 돌아가기",
+};
+
+/** What search asked to show: the todo or reminder with a key, or the events. */
+type Wanted = { key: string } | "events";
 
 export function App() {
   /** Goes up when all lists must be read again. */
@@ -33,36 +51,69 @@ export function App() {
   /** Set by the memo view, which knows the unsaved text. */
   const tidiedRef = useRef<(change?: MemoChange) => void>(undefined);
   const tidies = useTidies(memos.data?.memos, (change) => tidiedRef.current?.(change));
-  const [view, setView] = useState<keyof typeof VIEWS>("home");
+  const fileVersion = version + tidyCount + goalChanges;
+  const events = useEvents(version);
+  const goals = useGoalList(fileVersion, countGoalChange);
+  const agenda = useAgenda(fileVersion, goals);
+  const forms = useGoalForms();
+  const suggested = useSuggestions(fileVersion, refresh);
+  const { view, show } = useViews();
   const search = useSearch();
   const { isSearching, close: closeSearch } = search;
   /** The memo that search asked to open. */
   const [openedMemo, setOpenedMemo] = useState<MemoHit>();
-  /** What search asked the home screen to show. */
-  const [askedHome, setAskedHome] = useState<{ wanted: Wanted }>();
+  const [found, setFound] = useState<{ wanted: Wanted }>();
+  const wanted = found?.wanted;
+  const [askedGoal, setAskedGoal] = useState<AskedGoal>();
+  /** A new object goes back to the list of the goals. */
+  const [askedGoals, setAskedGoals] = useState<object>();
 
-  function show(name: keyof typeof VIEWS) {
+  /** For a press on a tab. That of the goals also leaves an open goal. */
+  const choose = useCallback(
+    (name: View, isShown: boolean) => {
+      if (name === "goals" && isShown) setAskedGoals({});
+      setAskedGoal(undefined);
+      closeSearch();
+      show(name);
+    },
+    [closeSearch, show],
+  );
+
+  function openFound(wanted: Wanted) {
     closeSearch();
-    setView(name);
+    show("agenda", { target: null });
+    setFound({ wanted });
   }
 
-  function showAtHome(wanted: Wanted) {
-    show("home");
-    setAskedHome({ wanted });
+  function openGoal(
+    goal: { id: string } | { suggestion: GoalSuggestion },
+    from: keyof typeof BACK,
+    opener: HTMLElement,
+  ) {
+    show("goals", { opener, target: null });
+    setAskedGoal({ ...goal, back: { label: BACK[from], go: () => show(from) } });
   }
+
+  const cards = {
+    state: suggested,
+    onChange: refresh,
+    hasUnsaved: forms.hasUnsaved,
+    onDismiss: async (id: string) => {
+      if (await suggested.dismiss(id)) forms.discard(id);
+    },
+  };
 
   // Without the system's keyboard navigation setting, Tab skips buttons on macOS.
   useEffect(() => {
     function switchView(event: KeyboardEvent) {
-      const name = (Object.keys(VIEWS) as (keyof typeof VIEWS)[])[Number(event.key) - 1];
+      const name = NAMES[Number(event.key) - 1];
       if (!event.metaKey || !name) return;
       event.preventDefault();
-      closeSearch();
-      setView(name);
+      choose(name, !isSearching && view === name);
     }
     window.addEventListener("keydown", switchView);
     return () => window.removeEventListener("keydown", switchView);
-  }, [closeSearch]);
+  }, [choose, isSearching, view]);
 
   useEffect(() => {
     // One sync sends many change events, so wait until they stop.
@@ -95,13 +146,13 @@ export function App() {
   return (
     <main {...singleClicks}>
       <nav aria-label="화면">
-        {(Object.keys(VIEWS) as (keyof typeof VIEWS)[]).map((name, index) => (
+        {NAMES.map((name, index) => (
           <button
             key={name}
             type="button"
             aria-current={!isSearching && view === name ? "page" : undefined}
             title={`⌘${index + 1}`}
-            onClick={() => show(name)}
+            onClick={() => choose(name, !isSearching && view === name)}
           >
             {VIEWS[name]}
           </button>
@@ -123,21 +174,20 @@ export function App() {
           version={version}
           onClose={search.back}
           onOpenMemo={(memo) => {
-            show("memos");
+            closeSearch();
+            show("memos", { target: null });
             setOpenedMemo({ ...memo });
           }}
-          onOpenItem={(key) => showAtHome({ key })}
-          onOpenEvents={() => showAtHome("events")}
+          onOpenItem={(key) => openFound({ key })}
+          onOpenEvents={() => openFound("events")}
         />
       )}
       <div hidden={isSearching}>
         <KeptNotices {...keptState} />
       </div>
       {/* Views stay mounted, so that unsaved text survives a switch. */}
-      <div hidden={isSearching || view !== "home"}>
-        <Home
-          version={version}
-          changes={tidyCount + goalChanges}
+      <div id={idOf("main")} hidden={isSearching || view !== "main"}>
+        <MainScreen
           quick={kept.quick}
           onQuickChange={(quick) => setKept((current) => ({ ...current, quick }))}
           isKept={!keptState.isStoreFailing}
@@ -147,13 +197,56 @@ export function App() {
             tidies.saved(created, wantsTidy);
           }}
           tidies={tidies}
-          asked={askedHome}
+          cards={{
+            ...cards,
+            onPlan: (suggestion, opener) => openGoal({ suggestion }, "main", opener),
+          }}
+          summary={{
+            events,
+            agenda,
+            goals,
+            onOpen: (part, opener) => {
+              if (part === "goals") setAskedGoals({});
+              setAskedGoal(undefined);
+              show(part === "goals" ? "goals" : "agenda", { opener, target: `${part}-title` });
+            },
+          }}
+        />
+      </div>
+      <div id={idOf("agenda")} hidden={isSearching || view !== "agenda"}>
+        <div className="screen">
+          <h1>{formatDay(new Date())}</h1>
+          <Events
+            version={version}
+            state={events}
+            asked={wanted === "events" ? found : undefined}
+            onChange={refresh}
+          />
+          <Todos
+            version={fileVersion}
+            agenda={agenda}
+            asked={typeof wanted === "object" ? wanted : undefined}
+            onChange={refresh}
+            taken={taken}
+            goals={goals}
+            onOpenGoal={(id, opener) => openGoal({ id }, "agenda", opener)}
+          />
+        </div>
+      </div>
+      <div id={idOf("goals")} hidden={isSearching || view !== "goals"}>
+        <Goals
+          version={fileVersion}
+          list={goals}
+          forms={forms}
+          asked={askedGoal}
+          listAsked={askedGoals}
+          cards={cards}
+          onPlanned={(id) => void suggested.dismiss(id)}
           onChange={refresh}
-          onGoalSaved={countGoalChange}
           taken={taken}
         />
       </div>
-      <div hidden={isSearching || view !== "memos"}>
+      <div id={idOf("memos")} hidden={isSearching || view !== "memos"}>
         <Memos
           version={version}
           memos={memos}

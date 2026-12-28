@@ -12,6 +12,8 @@
   --accent-hover: #255b68;
   --on-accent: #ffffff;
   --status-danger: #b3423e;
+  /* The height of the tabs, where they stand over the bottom of the page. */
+  --tabs: 0px;
   --font-sans: "Pretendard Variable", "Pretendard", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
 }
 
@@ -51,7 +53,8 @@ main {
   margin: 0 auto;
   /* Clear of the notch and the bar at the bottom of a phone. */
   padding: calc(env(safe-area-inset-top) + 24px) calc(env(safe-area-inset-right) + 24px)
-    calc(env(safe-area-inset-bottom) + 24px) calc(env(safe-area-inset-left) + 24px);
+    calc(max(env(safe-area-inset-bottom), var(--tabs)) + 24px)
+    calc(env(safe-area-inset-left) + 24px);
 }
 
 h1 {
@@ -232,6 +235,59 @@ nav button[aria-current] {
   background: var(--bg-subtle);
   color: var(--text-primary);
   font-weight: 600;
+}
+
+nav .search-open {
+  margin-left: auto;
+}
+
+@media (max-width: 599px) {
+  nav {
+    gap: 2px;
+  }
+
+  nav button {
+    padding: 0 8px;
+  }
+}
+
+@media (pointer: coarse) {
+  nav button,
+  .title-bar button,
+  .connect button,
+  section > header button {
+    min-width: 44px;
+    height: 44px;
+  }
+}
+
+/* On a phone the tabs stand where the thumb is. The keyboard covers them. */
+@media (pointer: coarse) and (max-width: 599px) {
+  :root {
+    --tabs: calc(env(safe-area-inset-bottom) + 53px);
+  }
+
+  nav {
+    position: fixed;
+    z-index: 2;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    height: var(--tabs);
+    margin: 0;
+    padding: 4px calc(env(safe-area-inset-right) + 8px) 0 calc(env(safe-area-inset-left) + 8px);
+    border-top: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+  }
+
+  nav button {
+    flex: 1 0 auto;
+    padding: 0 4px;
+  }
+
+  nav .search-open {
+    margin-left: 0;
+  }
 }
 
 .title-bar {
@@ -433,6 +489,11 @@ button[aria-disabled="true"]:hover {
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* A heading takes the focus after a switch, but there is nothing to press. */
+:is(h1, h2):focus-visible {
+  outline: 0;
 }
 
 .error button {

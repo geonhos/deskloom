@@ -276,7 +276,7 @@ test("unsaved text survives switching memos and views, and a refetch", async () 
   failure = "io";
   await click("회의");
   expect(box("메모 본문").value).toBe("회의");
-  await click("오늘");
+  await click("메인");
   await focusWindow();
   await click("메모");
   await click("장보기");
@@ -285,16 +285,18 @@ test("unsaved text survives switching memos and views, and a refetch", async () 
   expect(document.body.textContent).toContain("저장 안 함");
 });
 
-test("Cmd+1 and Cmd+2 switch between the views", async () => {
+test("Cmd+1 to Cmd+4 switch between the views, in the order of the tabs", async () => {
   await open();
   const current = () => document.querySelector('nav [aria-current="page"]')!.textContent;
   const shortcut = (key: string) =>
     act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: true })));
 
-  await shortcut("1");
-  expect(current()).toBe("오늘");
-  await shortcut("2");
-  expect(current()).toBe("메모");
+  const seen = [];
+  for (const key of ["2", "3", "4", "1", "5"]) {
+    await shortcut(key);
+    seen.push(current());
+  }
+  expect(seen).toEqual(["일정·할 일", "목표", "메모", "메인", "메인"]);
 });
 
 test("a save sends the version the user started from, not the refetched one", async () => {
@@ -986,7 +988,7 @@ test("a quick write shows in the list of memos, and its text survives a switch o
   await start();
   await type("새 메모", "새로 적은 글");
   await click("메모");
-  await click("오늘");
+  await click("메인");
   expect(box("새 메모").value).toBe("새로 적은 글");
   // The list on screen has it before it is read again.
   held.list = [];
@@ -1942,7 +1944,7 @@ test("the today screen shows the todos of a tidy that ends while it is open", as
   await click("장보기");
   held.tidy = [];
   await click("AI 정리");
-  await click("오늘");
+  await click("메인");
   const rows = () => [...document.querySelectorAll(".todo .title")].map((title) => title.textContent);
   expect(rows()).toEqual([]);
   await release(held.tidy);

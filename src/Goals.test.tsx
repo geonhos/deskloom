@@ -262,14 +262,16 @@ const openTask = (title: string) =>
 const called = (command: string) =>
   calls.filter(([name]) => name === command).map(([, args]) => args);
 
-const openView = () =>
-  act(async () =>
+async function openView() {
+  await act(async () =>
     root.render(
       <StrictMode>
         <App />
       </StrictMode>,
     ),
   );
+  await click("목표");
+}
 
 /** The rows of the goals. */
 const entries = () => find<HTMLButtonElement>(".goal-list button");
@@ -293,7 +295,7 @@ async function openTrash() {
   await click("휴지통");
 }
 
-test("the home screen shows the end of each goal and the progress of this week", async () => {
+test("the list shows the end of each goal and the progress of this week", async () => {
   await openView();
   expect(entries().map((entry) => entry.textContent)).toEqual([
     "자격증 따기3월 20일 (금)까지 · 이번 주 1/2 완료",
@@ -314,17 +316,17 @@ test("without a goal there is one action, and a failed read can be retried", asy
   expect(find("button").filter((button) => button.textContent === "새 목표")).toHaveLength(1);
 });
 
-test("an open goal takes the place of the home screen, and the way back gives the focus back", async () => {
+test("an open goal takes the place of the list, and the way back gives the focus back", async () => {
   await openGoal("자격증");
   expect(find("h1").map((title) => title.textContent)).toEqual(["자격증 따기"]);
-  expect(find("textarea[aria-label='새 메모']")).toEqual([]);
+  expect(entries()).toEqual([]);
 
-  await click("오늘로 돌아가기");
-  expect(find("textarea[aria-label='새 메모']")).toHaveLength(1);
+  await click("목표로 돌아가기");
+  expect(entries()).toHaveLength(2);
   expect(document.activeElement).toBe(entries()[0]);
 
   await click("새 목표");
-  await click("오늘로 돌아가기");
+  await click("목표로 돌아가기");
   expect(document.activeElement).toBe(button("새 목표"));
 });
 
@@ -360,7 +362,7 @@ test("a proposal is edited, and saved only on approval", async () => {
   expect(shown()).toContain("목표를 저장했습니다.");
   expect(row("학원 고르기")).toBeDefined();
 
-  await click("오늘로 돌아가기");
+  await click("목표로 돌아가기");
   await click("새 목표");
   expect(field("새 목표", "목표").value).toBe("");
 });
@@ -415,19 +417,19 @@ test("the form, a running call and its proposal survive a change of the view", a
   held = { commands: ["propose_goal"], answers: [] };
   await fillNew();
   await click("메모");
-  await click("오늘");
+  await click("목표");
   expect(field("새 목표", "목표").value).toBe("면허 따기");
 
   await click("계획 제안받기");
-  await click("오늘로 돌아가기");
+  await click("목표로 돌아가기");
   await click("메모");
   await act(async () => held!.answers[0]());
-  await click("오늘");
+  await click("목표");
   await click("새 목표");
   expect(planned()).toEqual(["시험 범위 확인", "기출 풀기"]);
   await retitle("시험 범위 확인", "고친 제목");
   await click("메모");
-  await click("오늘");
+  await click("목표");
   expect(planned()).toEqual(["고친 제목", "기출 풀기"]);
   expect(called("cancel_proposal")).toEqual([]);
 });
@@ -880,7 +882,7 @@ test("the goal is edited, and an open edit survives a visit to the list", async 
   await click("목표 수정");
   await type(field("목표 수정", "목표"), "기사 자격증");
   await type(field("목표 수정", "끝낼 날짜"), "2026-03-27");
-  await click("오늘로 돌아가기");
+  await click("목표로 돌아가기");
   await act(async () => entries()[0].click());
   expect(field("목표 수정", "목표").value).toBe("기사 자격증");
   field("목표 수정", "목표").focus();
@@ -922,7 +924,7 @@ test("the trash restores and discards a goal, which then has no undo", async () 
   await click("되돌리기");
   expect(shown()).toContain("‘자격증 따기’ 목표를 되돌렸습니다.");
 
-  await click("오늘");
+  await click("목표");
   expect(entries()).toHaveLength(2);
   expect(button("되돌리기")).toBeUndefined();
   await act(async () => entries()[1].click());
@@ -932,7 +934,7 @@ test("the trash restores and discards a goal, which then has no undo", async () 
   await click("Mac 휴지통으로 옮기기");
   expect(called("discard_goal")).toHaveLength(1);
   expect(shown()).toContain("목표를 Mac 휴지통으로 옮겼습니다.");
-  await click("오늘");
+  await click("목표");
   expect(button("되돌리기")).toBeUndefined();
 });
 
@@ -1093,10 +1095,10 @@ test("a proposal takes the focus, but not from where the user went", async () =>
   expect(document.activeElement!.textContent).toBe("계획 제안");
 
   await click("다시 제안받기");
-  button("오늘로 돌아가기").focus();
+  button("목표로 돌아가기").focus();
   await act(async () => held!.answers[1]());
   expect(planned()).toHaveLength(2);
-  expect(document.activeElement).toBe(button("오늘로 돌아가기"));
+  expect(document.activeElement).toBe(button("목표로 돌아가기"));
 });
 
 test("a goal saved after the user left the form does not open", async () => {
@@ -1104,9 +1106,9 @@ test("a goal saved after the user left the form does not open", async () => {
   await fillNew();
   await click("계획 제안받기");
   await click("승인");
-  await click("오늘로 돌아가기");
+  await click("목표로 돌아가기");
   await act(async () => held!.answers[0]());
-  expect(find("h1").map((title) => title.textContent)).toEqual(["3월 10일 화요일"]);
+  expect(find("h1").map((title) => title.textContent)).toEqual(["목표"]);
   expect(entries()).toHaveLength(3);
 });
 
@@ -1130,7 +1132,7 @@ test.each([undefined, "io"])(
 test("the plans of two goals have their own titles", async () => {
   await openGoal("자격증");
   await click("다시 제안받기");
-  await click("오늘로 돌아가기");
+  await click("목표로 돌아가기");
   await act(async () => entries()[1].click());
   await click("다시 제안받기");
   const ids = [...document.querySelectorAll(".plan [id]")].map(({ id }) => id);
@@ -1152,15 +1154,15 @@ test("a goal that comes back after the way home does not take the focus", async 
   const refresh = () => act(async () => void window.dispatchEvent(new Event("focus")));
   stored.goals = [other];
   await refresh();
-  await click("오늘로 돌아가기");
-  const memo = find<HTMLTextAreaElement>("textarea")[0];
-  memo.focus();
+  await click("목표로 돌아가기");
+  const newGoal = button("새 목표");
+  newGoal.focus();
 
   stored.goals = [other, gone];
   await refresh();
 
   expect(entries()).toHaveLength(2);
-  expect(document.activeElement).toBe(memo);
+  expect(document.activeElement).toBe(newGoal);
 });
 
 test("a saved task leaves the focus where the user went", async () => {

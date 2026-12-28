@@ -78,14 +78,18 @@ export function useTodayGoalTasks(
 
 type NoticeProps = Pick<
   ReturnType<typeof useTodayGoalTasks>,
-  "error" | "failure" | "reload"
+  "error" | "failure" | "unreadable" | "reload"
 >;
 
-/** The goals on the same screen say how many files could not be read. */
-export function GoalTaskNotices({ error, failure, reload }: NoticeProps) {
+export function GoalTaskNotices({ error, failure, unreadable, reload }: NoticeProps) {
   return (
     <>
       {failure !== undefined && <GoalError error={failure} />}
+      {unreadable > 0 && (
+        <p className="notice" role="status">
+          목표 파일 {unreadable}개를 읽지 못해 목표의 할 일이 빠졌을 수 있습니다.
+        </p>
+      )}
       {error !== undefined && (
         <div className="error" role="alert">
           <p>목표 할 일을 불러오지 못했습니다. 할 일은 그대로 쓸 수 있습니다.</p>
