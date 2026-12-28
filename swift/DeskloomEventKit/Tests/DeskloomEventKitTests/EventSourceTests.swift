@@ -211,3 +211,18 @@ func aWriteThatFailsLeavesNothingForTheNextOneToSave(call: String) {
     // An occurrence can have been moved to after the end.
     #expect(short.lastEnd == at("2027-06-30T00:00:00Z"))
 }
+
+@Test func aNewRuleIsNeverForOneOccurrenceOfASeries() throws {
+    let weekly = EventChanges(repeats: SetTo(to: Repeats(every: .weekly, until: nil)))
+    let series = FakeSource([first])
+    #expect {
+        try series.edit(EventEdit(seen: first.details, span: .this, changes: weekly))
+    } throws: { code($0) == .invalidInput }
+    #expect(series.calls == [])
+
+    var single = first
+    single.isSingle = true
+    let source = FakeSource([single])
+    try source.edit(EventEdit(seen: single.details, span: .this, changes: weekly))
+    #expect(source.calls == ["reset", "apply", "save future"])
+}

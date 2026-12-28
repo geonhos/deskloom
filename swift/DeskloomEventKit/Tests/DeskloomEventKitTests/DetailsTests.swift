@@ -173,7 +173,7 @@ func onlyTheOccurrenceTheUserSawIsTheSame(place: Moment) throws {
 }
 
 @Test func changesTouchOnlyWhatTheyName() throws {
-    let store = EKEventStore()
+    let store = lastingStore
     let event = meeting(in: store)
     event.location = "본관"
     event.notes = "메모"
@@ -233,7 +233,7 @@ func aBadChangeIsRejected(changes: EventChanges) {
         "isDetached":false,"isRecurring":true},"calendarId":"c","location":null,"notes":null,"link":null,
         "recurrence":{"every":"daily","interval":1,"weekdays":[],"monthDays":[],"months":[],"hasMore":false,
         "until":null,"count":null},"alerts":[{"kind":"offset","seconds":-600}],"readOnly":null},"span":"future",
-        "changes":{"title":"점검","time":null,"calendarId":null,"location":null,"notes":""}}
+        "changes":{"title":"점검","time":null,"calendarId":null,"location":null,"notes":"","repeats":{"to":null},"alert":{"to":-600}}}
         """#
     let edit: EventEdit = try JSON.decode(text)
     #expect(edit.span == .future)
@@ -242,6 +242,8 @@ func aBadChangeIsRejected(changes: EventChanges) {
     #expect(edit.changes.title == "점검")
     #expect(edit.changes.time == nil)
     #expect(edit.changes.notes == "")
+    #expect(edit.changes.repeats != nil && edit.changes.repeats?.to == nil)
+    #expect(edit.changes.alert?.to == -600)
 }
 
 @Test func aSeriesMovesToAnotherDayOnlyIfItsRuleCanFollow() throws {
@@ -386,4 +388,70 @@ private func newYorkSeries(
     #expect(until("2026-12-08T01:59:59Z") == CalendarDay("2026-12-07")!)
     // In summer it is at 10:00.
     #expect(until("2026-06-30T01:00:00Z") == CalendarDay("2026-06-30")!)
+}
+
+@Test func repeatsAndAnAlertAreSetAndTakenAwayAndOtherwiseStay() throws {
+    let store = EKEventStore()
+    let event = meeting(in: store)
+    let every = [Repeat.daily, .weekly, .monthly, .yearly]
+    for repeats in every {
+        try EventChanges(repeats: SetTo(to: Repeats(every: repeats, until: nil)))
+            .apply(to: event, span: .this, local: seoul)
+        #expect(
+            details(of: event).recurrence
+                == Recurrence(
+                    every: repeats, interval: 1, weekdays: [], monthDays: [], months: [], hasMore: false, until: nil,
+                    count: nil))
+    }
+    try EventChanges(alert: SetTo(to: -3600)).apply(to: event, span: .this, local: seoul)
+    #expect(details(of: event).alerts == [.offset(seconds: -3600)])
+
+    try EventChanges(title: "점검").apply(to: event, span: .future, local: seoul)
+    #expect(details(of: event).recurrence?.every == .yearly)
+    #expect(details(of: event).alerts == [.offset(seconds: -3600)])
+
+    try EventChanges(repeats: SetTo(to: nil), alert: SetTo(to: nil)).apply(to: event, span: .future, local: seoul)
+    #expect(details(of: event).recurrence == nil)
+    #expect(details(of: event).alerts == [])
+}
+
+@Test func repeatsEndWithTheChosenDayAndNotBeforeTheEventStarts() throws {
+    let store = lastingStore
+    func until(_ day: String, on event: EKEvent, local: TimeZone) throws -> CalendarDay? {
+        try event.setRepeats(Repeats(every: .weekly, until: CalendarDay(day)!), local: local)
+        return Recurrence(event.recurrenceRules ?? [], local: local)?.until
+    }
+    // 14:00 on 10 March in Seoul.
+    #expect(try until("2026-06-30", on: meeting(in: store), local: seoul) == CalendarDay("2026-06-30")!)
+    #expect(try until("2026-03-10", on: meeting(in: store), local: seoul) == CalendarDay("2026-03-10")!)
+    #expect {
+        _ = try until("2026-03-09", on: meeting(in: store), local: seoul)
+    } throws: { ($0 as? CalendarError)?.code == .invalidInput }
+
+    // EventKit places whole days with the time zone of the process.
+    let day = CalendarDay("2026-03-10")!
+    let allDay = meeting(in: store)
+    try EventChanges(time: .allDay(firstDay: day, lastDay: day)).apply(to: allDay, span: .this, local: .current)
+    #expect(try until("2026-03-10", on: allDay, local: .current) == day)
+    #expect {
+        _ = try until("2026-03-09", on: allDay, local: .current)
+    } throws: { ($0 as? CalendarError)?.code == .invalidInput }
+}
+
+@Test func aNewRuleGoesAlongWithAMoveToAnotherDay() throws {
+    let store = EKEventStore()
+    let event = meeting(in: store)
+    // On the second Tuesday, which cannot move to a Wednesday.
+    event.addRecurrenceRule(
+        EKRecurrenceRule(
+            recurrenceWith: .monthly, interval: 1, daysOfTheWeek: [.init(.tuesday, weekNumber: 2)],
+            daysOfTheMonth: nil, monthsOfTheYear: nil, weeksOfTheYear: nil, daysOfTheYear: nil, setPositions: nil,
+            end: nil))
+    let time = EventTime.timed(
+        start: at("2026-03-11T05:00:00Z"), end: at("2026-03-11T06:00:00Z"), timeZone: "Asia/Seoul")
+    try EventChanges(time: time, repeats: SetTo(to: Repeats(every: .weekly, until: nil)))
+        .apply(to: event, span: .future, local: seoul)
+    #expect(details(of: event).event.time == time)
+    #expect(details(of: event).recurrence?.every == .weekly)
+    #expect(details(of: event).recurrence?.weekdays == [])
 }

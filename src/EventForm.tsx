@@ -8,9 +8,21 @@ import {
   type EventDetails,
   type EventSpan,
   type EventTime,
+  type Repeat,
+  type Repeats,
 } from "./calendar.ts";
 import { formatDueDay, formatTime, localDay } from "./dates.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
+import {
+  alertAs,
+  alertChoiceOf,
+  alertsFor,
+  KEPT,
+  repeatChoiceOf,
+  type AlertChoice,
+  type RepeatChoice,
+} from "./eventChoices.ts";
+import { formatAlert, formatRecurrence } from "./eventText.ts";
 import { HOURS, ListSelect, MINUTES } from "./FormControls.tsx";
 import { ignoreHeldKey, mayMoveFocus } from "./keys.ts";
 import { Question } from "./Question.tsx";
@@ -56,10 +68,20 @@ function timesOf(time: EventTime): Times {
   return { start: at(time.start), end: at(time.end) };
 }
 
-const isSame = (one: Point, other: Point) => one.day === other.day && one.time === other.time;
+/** The value of the list that takes the day on which the repeats end. */
+const UNTIL_DAY = "day";
+
+const REPEATS: [Repeat, string][] = [
+  ["daily", "매일"],
+  ["weekly", "매주"],
+  ["monthly", "매월"],
+  ["yearly", "매년"],
+];
 
 /** Whether changes can be for one occurrence of a series. */
-const isForOne = ({ calendarId }: EventChanges) => calendarId === undefined;
+const isForOne = ({ calendarId, repeats }: EventChanges) => calendarId === undefined && !repeats;
+
+const isSame = (one: Point, other: Point) => one.day === other.day && one.time === other.time;
 
 /** The advice to change only one occurrence helps only where that can be chosen. */
 function adviceFor(changes: EventChanges, error: unknown): unknown {
@@ -113,6 +135,15 @@ export function EventForm(props: EventFormProps) {
   const setTimes = (times: Times) => setChosen(times);
   const [location, setLocation] = useState(edited?.location ?? "");
   const [notes, setNotes] = useState(edited?.notes ?? "");
+  const oldRepeat = edited ? repeatChoiceOf(edited) : "none";
+  const oldUntil = (oldRepeat !== KEPT && edited?.recurrence?.until) || undefined;
+  const [repeat, setRepeat] = useState<RepeatChoice>(oldRepeat);
+  /** The last day of the repeats, if they end. */
+  const [until, setUntil] = useState<string | undefined>(oldUntil);
+  const oldAlert = edited ? alertChoiceOf(edited.alerts, wasAllDay) : "none";
+  /** With whether the event was all-day then, so that nothing is lost when that is tried out. */
+  const [chosenAlert, setChosenAlert] = useState({ alert: oldAlert, isAllDay: wasAllDay });
+  const alert = chosenAlert.isAllDay === isAllDay ? chosenAlert.alert : alertAs(chosenAlert.alert, isAllDay);
   // All that an event has is in sight when it is changed.
   const [isMoreOpen, setIsMoreOpen] = useState(edited !== undefined);
   /** The changes of a recurring event, while the user is asked how much of it they are for. */
@@ -188,6 +219,9 @@ export function EventForm(props: EventFormProps) {
     !old || isAllDay !== wasAllDay || (isAllDay ? start.day !== old.start.day : !isSame(old.start, start)) ||
     (isAllDay ? end.day !== old.end.day : !isSame(old.end, end));
 
+  const repeats: Repeats | null = repeat === "none" || repeat === KEPT ? null : { every: repeat, until: until ?? null };
+  const alertSeconds = alert === "none" || alert === KEPT ? null : Number(alert);
+
   /** What is different from the event that is changed. */
   function changesOf(seen: EventDetails, time: EventTime | undefined): EventChanges {
     return {
@@ -196,6 +230,8 @@ export function EventForm(props: EventFormProps) {
       ...(calendarId !== seen.calendarId && { calendarId }),
       ...(location !== (seen.location ?? "") && { location }),
       ...(notes !== (seen.notes ?? "") && { notes }),
+      ...((repeat !== oldRepeat || (repeats && until !== oldUntil)) && { repeats: { to: repeats } }),
+      ...(alert !== oldAlert && { alert: { to: alertSeconds } }),
     };
   }
 
@@ -221,8 +257,17 @@ export function EventForm(props: EventFormProps) {
     }
   }
 
+  /** A day that was cleared is too early as well. */
+  const isTooEarly = (until: string | null | undefined) => typeof until === "string" && until < start.day;
+
+  function refuseUntil() {
+    setIsMoreOpen(true);
+    setError({ code: "repeatsEndTooEarly" });
+  }
+
   function saveChanges(seen: EventDetails, span: EventSpan, changes: EventChanges) {
     setAsked(undefined);
+    if (span === "future" && !changes.repeats && isTooEarly(seen.recurrence?.until)) return refuseUntil();
     void save(
       () =>
         editEvent(seen, span, changes).catch((error) => {
@@ -260,9 +305,11 @@ export function EventForm(props: EventFormProps) {
     if (edited) {
       const changes = changesOf(edited, time);
       if (Object.keys(changes).length === 0) return onCancel?.();
+      if (isTooEarly(changes.repeats?.to?.until)) return refuseUntil();
       if (edited.recurrence) return setAsked(changes);
       return saveChanges(edited, "this", changes);
     }
+    if (isTooEarly(repeats?.until)) return refuseUntil();
     const added = {
       title,
       time: time!,
@@ -270,6 +317,8 @@ export function EventForm(props: EventFormProps) {
       location: location.trim() || null,
       notes: notes.trim() || null,
       url: null,
+      repeats,
+      alert: alertSeconds,
     };
     void save(
       () => addEvent(added),
@@ -281,6 +330,9 @@ export function EventForm(props: EventFormProps) {
         setIsAllDay(false);
         setLocation("");
         setNotes("");
+        setRepeat("none");
+        setUntil(undefined);
+        setChosenAlert({ alert: "none", isAllDay: false });
         if (mayMoveFocus(form)) titleInput.current?.focus();
         onSaved(start.day);
       },
@@ -348,10 +400,71 @@ export function EventForm(props: EventFormProps) {
           onKeyDown={ignoreHeldKey}
           onClick={() => setIsMoreOpen(!isMoreOpen)}
         >
-          장소·메모·캘린더
+          반복·알림·장소·메모·캘린더
         </button>
       </p>
       <div className="wide extras" hidden={!isMoreOpen}>
+        {/* An occurrence that was changed on its own has no repeats, and cannot leave the calendar of its series. */}
+        {!edited?.event.isDetached && (
+          <label>
+            반복
+            <select value={repeat} onChange={(event) => setRepeat(event.target.value as RepeatChoice)}>
+              <option value="none">없음</option>
+              {oldRepeat === KEPT && <option value={KEPT}>그대로 두기</option>}
+              {REPEATS.map(([every, name]) => (
+                <option key={every} value={every}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label>
+          알림
+          <select
+            value={alert}
+            onChange={(event) => setChosenAlert({ alert: event.target.value as AlertChoice, isAllDay })}
+          >
+            <option value="none">없음</option>
+            {oldAlert === KEPT && <option value={KEPT}>그대로 두기</option>}
+            {alertsFor(isAllDay).map((seconds) => (
+              <option key={seconds} value={seconds}>
+                {formatAlert({ kind: "offset", seconds }, isAllDay)}
+              </option>
+            ))}
+          </select>
+        </label>
+        {/* A list on a phone has no room for these. */}
+        {edited?.recurrence && oldRepeat === KEPT && (
+          <p className="wide now">지금 반복: {formatRecurrence(edited.recurrence)}</p>
+        )}
+        {edited && oldAlert === KEPT && (
+          <p className="wide now">
+            지금 알림: {edited.alerts.map((alert) => formatAlert(alert, isAllDay)).join(", ")}
+          </p>
+        )}
+        {repeats && (
+          <>
+            <label>
+              반복 끝
+              <select
+                value={until === undefined ? "" : UNTIL_DAY}
+                onChange={(event) =>
+                  setUntil(event.target.value ? addDays(start.day || localDay(new Date()), 365) : undefined)
+                }
+              >
+                <option value="">계속 반복</option>
+                <option value={UNTIL_DAY}>날짜 정하기</option>
+              </select>
+            </label>
+            {until !== undefined && (
+              <label>
+                끝나는 날
+                <input type="date" value={until} onChange={(event) => setUntil(event.target.value)} />
+              </label>
+            )}
+          </>
+        )}
         <label className="wide">
           장소
           <input value={location} onChange={(event) => setLocation(event.target.value)} />
@@ -360,7 +473,6 @@ export function EventForm(props: EventFormProps) {
           메모
           <textarea rows={3} value={notes} onChange={(event) => setNotes(event.target.value)} />
         </label>
-        {/* An occurrence that was changed on its own cannot leave the calendar of its series. */}
         {!edited?.event.isDetached && (
           <ListSelect
             label="캘린더"
@@ -387,7 +499,7 @@ export function EventForm(props: EventFormProps) {
         >
           {isForOne(asked)
             ? "반복하는 일정입니다. 이 일정만 수정할지, 이 일정부터 이후 모두를 수정할지 고르십시오."
-            : "반복하는 일정의 캘린더를 바꾸면 이 일정부터 이후 모두가 옮겨집니다."}
+            : "반복이나 캘린더를 바꾸면 이 일정부터 이후 모두가 바뀝니다."}
           {movedUntil(edited, asked)}
         </Question>
       ) : (

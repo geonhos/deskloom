@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use deskloom_core::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, Due, ErrorCode, Event,
     EventCalendar, EventChanges, EventDeletion, EventDetails, EventEdit, EventRange, EventSpan,
-    EventTime, NewEvent, NewReminder, Reminder, ReminderList, Repeat,
+    EventTime, NewEvent, NewReminder, Reminder, ReminderList, Repeat, Repeats,
 };
 use deskloom_core::goal::{GoalStore, TrashedGoal};
 use deskloom_core::memo::{Memo, MemoStore, TrashedMemo};
@@ -155,6 +155,10 @@ async fn list_event_calendars(
 }
 
 /// Without `calendar_id`, the event goes to the default calendar.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a field of the event that the UI sends"
+)]
 #[tauri::command]
 async fn add_event(
     provider: State<'_, Provider>,
@@ -164,12 +168,16 @@ async fn add_event(
     location: Arg<Option<String>>,
     notes: Arg<Option<String>>,
     url: Arg<Option<String>>,
+    repeats: Arg<Option<Repeats>>,
+    alert: Arg<Option<i64>>,
 ) -> Result<Event, CalendarError> {
     let event = NewEvent::new(&title.0?, time.0?)?
         .in_calendar(calendar_id.0?)
         .with_location(location.0?)
         .with_notes(notes.0?)
-        .with_url(url.0?)?;
+        .with_url(url.0?)?
+        .repeating(repeats.0?)?
+        .with_alert(alert.0?);
     blocking(&provider, move |provider| provider.add_event(&event)).await
 }
 
@@ -747,6 +755,49 @@ mod tests {
         assert_eq!(add(json!("calendar-2")).unwrap()["calendarName"], "업무");
     }
 
+    #[test]
+    fn repeats_and_an_alert_are_added_changed_and_taken_away() {
+        let window = window_with(json!([]));
+        let time = json!({ "kind": "allDay", "firstDay": "2026-03-10", "lastDay": "2026-03-10" });
+        let args = json!({
+            "title": "운동", "time": time, "repeats": { "every": "weekly", "until": "2026-06-30" }, "alert": -600
+        });
+        invoke(&window, "add_event", args).unwrap();
+        let details = || {
+            let event = march(&window)[0].clone();
+            invoke(&window, "event_details", json!({ "event": event })).unwrap()
+        };
+        let edit = |span: &str, changes: Value| {
+            let args = json!({ "seen": details(), "span": span, "changes": changes });
+            invoke(&window, "edit_event", args)
+        };
+        let added = details();
+        assert_eq!(added["event"]["isRecurring"], true);
+        assert_eq!(added["recurrence"]["every"], "weekly");
+        assert_eq!(added["recurrence"]["until"], "2026-06-30");
+        assert_eq!(
+            added["alerts"],
+            json!([{ "kind": "offset", "seconds": -600 }])
+        );
+
+        let title = json!({ "title": "달리기" });
+        assert_eq!(edit("future", title), Ok(Value::Null));
+        let mut expected = added.clone();
+        expected["event"]["title"] = json!("달리기");
+        assert_eq!(details(), expected);
+
+        let error = edit("this", json!({ "repeats": { "to": null } })).unwrap_err();
+        assert_eq!(error["code"], "invalidInput");
+        let changes = json!({ "repeats": { "to": null }, "alert": { "to": null } });
+        assert_eq!(edit("future", changes), Ok(Value::Null));
+        assert_eq!(details()["recurrence"], Value::Null);
+        assert_eq!(details()["alerts"], json!([]));
+
+        let changes = json!({ "repeats": { "to": { "every": "daily", "until": null } } });
+        assert_eq!(edit("this", changes), Ok(Value::Null));
+        assert_eq!(details()["recurrence"]["every"], "daily");
+    }
+
     /// Every day at 09:00 in UTC, from 10 to 12 March.
     fn daily() -> Value {
         let occurrence = |day: u32| {
@@ -878,6 +929,8 @@ mod tests {
             json!({ "title": "회의", "time": { "kind": "allDay", "firstDay": "2026-03-10", "lastDay": "2026-03-09" } }),
             json!({ "title": " ", "time": timed(start, end) }),
             json!({ "title": "회의", "time": timed(start, end), "url": "file:///tmp" }),
+            json!({ "title": "회의", "time": timed(start, end), "repeats": { "every": "hourly" } }),
+            json!({ "title": "회의", "time": timed(start, end), "repeats": { "every": "daily", "until": "+10000-01-01" } }),
             json!({ "title": "회의" }),
         ];
         for args in cases {

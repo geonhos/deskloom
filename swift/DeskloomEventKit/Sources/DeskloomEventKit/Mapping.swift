@@ -232,7 +232,8 @@ extension EventChanges {
         if let time {
             let known = event.isAllDay ? nil : event.timeZone
             let valid = try time.validated(local: local, known: known)
-            if span == .future {
+            // A new rule names no days.
+            if span == .future, repeats == nil {
                 let new = Timetable(
                     start: valid.start, isAllDay: valid.isAllDay, timeZone: valid.timeZone, local: local)
                 try fitRule(of: event, to: new, local: local)
@@ -244,6 +245,8 @@ extension EventChanges {
         }
         if let location { event.location = location.isEmpty ? nil : location }
         if let notes { event.notes = notes.isEmpty ? nil : notes }
+        if let repeats { try event.setRepeats(repeats.to, local: local) }
+        if let alert { event.setAlert(alert.to) }
     }
 
     /// Makes the rule of a series fit its new time, which the event does not have yet. After that the
@@ -349,6 +352,29 @@ extension CalendarDay {
         // An all-day series can be saved with its last day in UTC, and noon is on the same day there in
         // nearly every time zone.
         isAllDay ? noon(in: zone) : midnight(after: 1, in: zone).addingTimeInterval(-1)
+    }
+}
+
+extension EKEvent {
+    /// The event has its time already, because the repeats begin with it.
+    func setRepeats(_ repeats: Repeats?, local: TimeZone) throws {
+        guard let repeats else {
+            recurrenceRules = nil
+            return
+        }
+        var end: Date?
+        if let until = repeats.until {
+            end = until.lastStart(isAllDay: isAllDay, in: local)
+            guard end! >= startDate else {
+                throw CalendarError(.invalidInput, "the repeats must not end before the event starts")
+            }
+        }
+        recurrenceRules = [EKRecurrenceRule(repeats.every, end: end.map(EKRecurrenceEnd.init(end:)))]
+    }
+
+    /// Takes the place of all alerts.
+    func setAlert(_ seconds: Int?) {
+        alarms = seconds.map { [EKAlarm(relativeOffset: TimeInterval($0))] }
     }
 }
 

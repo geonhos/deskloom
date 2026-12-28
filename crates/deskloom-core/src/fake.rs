@@ -5,9 +5,9 @@ use std::sync::Mutex;
 use chrono::{DateTime, Days, NaiveDate, NaiveTime, Utc};
 
 use crate::calendar::{
-    Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, ErrorCode, Event,
+    Access, AccessKind, AccessStatus, Alert, CalendarError, CalendarProvider, ErrorCode, Event,
     EventCalendar, EventDeletion, EventDetails, EventEdit, EventRange, EventSpan, EventTime,
-    Moment, NewEvent, NewReminder, ReadOnly, Reminder, ReminderList,
+    Moment, NewEvent, NewReminder, ReadOnly, Recurrence, Reminder, ReminderList, Repeats, SetTo,
 };
 
 /// What another app or a failure does at a certain moment.
@@ -141,6 +141,7 @@ impl CalendarProvider for FakeCalendar {
         ])
     }
 
+    /// Makes no later occurrences.
     fn add_event(&self, new: &NewEvent) -> Result<Event, CalendarError> {
         self.require(AccessKind::Events)?;
         let chosen = self.event_calendars()?.into_iter().find(|calendar| {
@@ -163,13 +164,15 @@ impl CalendarProvider for FakeCalendar {
                 EventTime::AllDay { first_day, .. } => Moment::Day(*first_day),
             },
             is_detached: false,
-            is_recurring: false,
+            is_recurring: new.repeats().is_some(),
             url: new.url().map(str::to_owned),
         };
         events.push(EventDetails {
             calendar_id: calendar.id,
             location: new.location().map(str::to_owned),
             notes: new.notes().map(str::to_owned),
+            recurrence: new.repeats().map(rule),
+            alerts: alerts(new.alert()),
             ..plain(event.clone())
         });
         drop(events);
@@ -213,6 +216,13 @@ impl CalendarProvider for FakeCalendar {
             }
             if let Some(notes) = &changes.notes {
                 details.notes = text(notes);
+            }
+            if let Some(SetTo { to }) = &changes.repeats {
+                details.recurrence = to.as_ref().map(rule);
+                details.event.is_recurring = to.is_some();
+            }
+            if let Some(SetTo { to }) = changes.alert {
+                details.alerts = alerts(to);
             }
         }
         Ok(())
@@ -355,6 +365,24 @@ fn is_in(seen: &EventDetails, span: EventSpan) -> impl Fn(&EventDetails) -> bool
                 EventSpan::Future => span_start(other) >= start,
             }
     }
+}
+
+fn rule(repeats: &Repeats) -> Recurrence {
+    Recurrence {
+        every: repeats.every,
+        interval: 1,
+        weekdays: vec![],
+        month_days: vec![],
+        months: vec![],
+        has_more: false,
+        until: repeats.until,
+        count: None,
+    }
+}
+
+fn alerts(seconds: Option<i64>) -> Vec<Alert> {
+    let alert = |seconds| Alert::Offset { seconds };
+    seconds.map(alert).into_iter().collect()
 }
 
 fn span_start(event: &Event) -> DateTime<Utc> {

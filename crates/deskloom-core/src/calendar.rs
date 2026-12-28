@@ -233,6 +233,23 @@ pub struct EventChanges {
     pub calendar_id: Option<String>,
     pub location: Option<String>,
     pub notes: Option<String>,
+    pub repeats: Option<SetTo<Repeats>>,
+    /// As in [`NewEvent::with_alert`]. It takes the place of all alerts.
+    pub alert: Option<SetTo<i64>>,
+}
+
+/// A new value. `None` is none, which is not the same as no change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetTo<T> {
+    pub to: Option<T>,
+}
+
+/// Repeats from the start of an event on, once in each period.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Repeats {
+    pub every: Repeat,
+    /// The last day on which it can take place. The provider checks that it is not before the start.
+    pub until: Option<NaiveDate>,
 }
 
 /// A validated change of the event that the user saw. A new title and a new time are as in
@@ -252,10 +269,13 @@ impl EventEdit {
     ) -> Result<Self, CalendarError> {
         check_span(&seen, span)?;
         let is_single = seen.event.is_recurring && span == EventSpan::This;
-        if is_single && changes.calendar_id.is_some() {
+        if is_single && (changes.calendar_id.is_some() || changes.repeats.is_some()) {
             return Err(invalid(
-                "one occurrence cannot leave the calendar of its series",
+                "one occurrence cannot leave the calendar or the rule of its series",
             ));
+        }
+        if let Some(SetTo { to: Some(repeats) }) = &changes.repeats {
+            check_until(repeats)?;
         }
         let zone = match &seen.event.time {
             EventTime::Timed { time_zone, .. } => time_zone.as_deref(),
@@ -496,6 +516,8 @@ pub struct NewEvent {
     location: Option<String>,
     notes: Option<String>,
     url: Option<String>,
+    repeats: Option<Repeats>,
+    alert: Option<i64>,
 }
 
 impl NewEvent {
@@ -507,6 +529,8 @@ impl NewEvent {
             location: None,
             notes: None,
             url: None,
+            repeats: None,
+            alert: None,
         })
     }
 
@@ -537,6 +561,18 @@ impl NewEvent {
         Ok(Self { url, ..self })
     }
 
+    pub fn repeating(self, repeats: Option<Repeats>) -> Result<Self, CalendarError> {
+        if let Some(repeats) = &repeats {
+            check_until(repeats)?;
+        }
+        Ok(Self { repeats, ..self })
+    }
+
+    /// Seconds after the start, so before it if negative. An all-day event starts at midnight.
+    pub fn with_alert(self, alert: Option<i64>) -> Self {
+        Self { alert, ..self }
+    }
+
     pub fn title(&self) -> &str {
         &self.title
     }
@@ -559,6 +595,14 @@ impl NewEvent {
 
     pub fn url(&self) -> Option<&str> {
         self.url.as_deref()
+    }
+
+    pub fn repeats(&self) -> Option<&Repeats> {
+        self.repeats.as_ref()
+    }
+
+    pub fn alert(&self) -> Option<i64> {
+        self.alert
     }
 }
 
@@ -612,6 +656,14 @@ fn valid_time(time: EventTime, known_zone: Option<&str>) -> Result<EventTime, Ca
         return Err(invalid("the years must be from 1 to 9999"));
     }
     Ok(time)
+}
+
+fn check_until(repeats: &Repeats) -> Result<(), CalendarError> {
+    let is_valid = |until: NaiveDate| (1..=9999).contains(&until.year());
+    if !repeats.until.is_none_or(is_valid) {
+        return Err(invalid("the last year must be from 1 to 9999"));
+    }
+    Ok(())
 }
 
 fn is_web_address(url: &str) -> bool {

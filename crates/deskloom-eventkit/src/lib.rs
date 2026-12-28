@@ -158,7 +158,7 @@ fn decode<T: DeserializeOwned>(json: &str) -> Result<T, CalendarError> {
 mod tests {
     use deskloom_core::calendar::{
         Alert, Due, EventChanges, EventSpan, EventTime, Moment, ReadOnly, Recurrence,
-        RecurrenceWeekday, Repeat,
+        RecurrenceWeekday, Repeat, Repeats, SetTo,
     };
 
     use super::*;
@@ -386,7 +386,7 @@ mod tests {
         .in_calendar(Some("a".into()));
         assert_eq!(
             serde_json::to_string(&timed).unwrap(),
-            r#"{"title":"회의","time":{"kind":"timed","start":"2026-03-10T14:00:00Z","end":"2026-03-10T15:00:00Z","timeZone":"Asia/Seoul"},"calendarId":"a","location":null,"notes":null,"url":null}"#
+            r#"{"title":"회의","time":{"kind":"timed","start":"2026-03-10T14:00:00Z","end":"2026-03-10T15:00:00Z","timeZone":"Asia/Seoul"},"calendarId":"a","location":null,"notes":null,"url":null,"repeats":null,"alert":null}"#
         );
         let all_day = NewEvent::new(
             "시험",
@@ -399,10 +399,16 @@ mod tests {
         .with_location(Some("본관".into()))
         .with_notes(Some("메모".into()))
         .with_url(Some("https://example.com".into()))
-        .unwrap();
+        .unwrap()
+        .repeating(Some(Repeats {
+            every: Repeat::Weekly,
+            until: Some("2026-06-30".parse().unwrap()),
+        }))
+        .unwrap()
+        .with_alert(Some(-600));
         assert_eq!(
             serde_json::to_string(&all_day).unwrap(),
-            r#"{"title":"시험","time":{"kind":"allDay","firstDay":"2026-03-10","lastDay":"2026-03-12"},"calendarId":null,"location":"본관","notes":"메모","url":"https://example.com"}"#
+            r#"{"title":"시험","time":{"kind":"allDay","firstDay":"2026-03-10","lastDay":"2026-03-12"},"calendarId":null,"location":"본관","notes":"메모","url":"https://example.com","repeats":{"every":"weekly","until":"2026-06-30"},"alert":-600}"#
         );
     }
 
@@ -427,13 +433,15 @@ mod tests {
         let changes = EventChanges {
             title: Some("점검".into()),
             notes: Some("".into()),
+            repeats: Some(SetTo { to: None }),
+            alert: Some(SetTo { to: Some(0) }),
             ..Default::default()
         };
         let edit = EventEdit::new(seen.clone(), EventSpan::Future, changes).unwrap();
         assert_eq!(
             serde_json::to_string(&edit).unwrap(),
             format!(
-                r#"{{{written},"changes":{{"title":"점검","time":null,"calendarId":null,"location":null,"notes":""}}}}"#
+                r#"{{{written},"changes":{{"title":"점검","time":null,"calendarId":null,"location":null,"notes":"","repeats":{{"to":null}},"alert":{{"to":0}}}}}}"#
             )
         );
         let deletion = EventDeletion::new(seen, EventSpan::Future).unwrap();
