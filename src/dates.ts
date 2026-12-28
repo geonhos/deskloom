@@ -140,15 +140,6 @@ export function formatWeek({ start, end }: Week): string {
 
 export const formatTime = (at: string) => timeFormat.format(new Date(at));
 
-type Placed = Record<"overdue" | "later" | "done", boolean>;
-
-/** What a row says about its due day, `YYYY-MM-DD`, and its time of the day if it has one. */
-export function dueText({ overdue, later, done }: Placed, day: string, time = ""): string {
-  const date = later || done || overdue ? formatDueDay(day) : "오늘";
-  const until = time ? `${date} ${time}` : date;
-  return overdue ? `기한 지남 · ${until}` : `${until}까지`;
-}
-
 /** Builds a due date from the values of a date input and a time input. */
 export function dueFromInput(date: string, time: string): Due | null {
   if (!date) return null;

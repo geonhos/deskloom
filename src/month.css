@@ -4,7 +4,7 @@
   gap: 4px;
 }
 
-.month-head h3 {
+.month-head h2 {
   margin: 0 auto 0 0;
   color: var(--text-primary);
   font-size: 14px;
@@ -85,6 +85,29 @@
 
 [aria-selected="true"] .dots i {
   background: currentColor;
+}
+
+.day-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 37px;
+  margin-bottom: 8px;
+}
+
+.day-head h1 {
+  margin: 0;
+}
+
+.day-head .today {
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* Its text ends where the lines end. */
+.day-head .quiet {
+  margin: 0 -12px 0 auto;
 }
 
 .event-row {
@@ -190,18 +213,28 @@
   }
 }
 
-/* The calendar and the todos stand side by side. */
+/* The calendar beside the list of the day, which can be long. */
 @media (min-width: 900px) {
   .screen.agenda {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template: auto 1fr / minmax(0, 5fr) minmax(0, 7fr);
     align-items: start;
     column-gap: 48px;
     max-width: none;
   }
 
-  .screen.agenda > h1 {
-    grid-column: 1 / -1;
-    margin-bottom: 0;
+  .agenda > .calendar {
+    position: sticky;
+    top: 24px;
+    grid-row: 1 / -1;
+  }
+
+  .agenda > .day-head,
+  .agenda > .todos {
+    grid-column: 2;
+  }
+
+  .agenda > .todos {
+    margin-top: 0;
   }
 }

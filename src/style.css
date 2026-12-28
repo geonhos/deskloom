@@ -112,10 +112,6 @@ section > header {
   line-height: 1.4;
 }
 
-.day + .day {
-  margin-top: 24px;
-}
-
 .event {
   display: grid;
   grid-template-columns: 112px 1fr auto;

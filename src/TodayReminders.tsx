@@ -6,7 +6,7 @@ import {
   uncompleteReminder,
   type TodayReminder,
 } from "./calendar.ts";
-import { dueText, formatTime, localDay } from "./dates.ts";
+import { localDay } from "./dates.ts";
 import {
   DeleteButton,
   DeleteNotice,
@@ -84,14 +84,16 @@ export function useTodayReminders(version: number) {
 
 type RowProps = {
   reminder: TodayReminder;
+  /** Its time column. */
+  when: string;
   isBusy: boolean;
   rowRef: Ref<HTMLLIElement>;
   onToggle: () => void;
   onDelete: () => void;
 };
 
-export function ReminderRow({ reminder, isBusy, rowRef, onToggle, onDelete }: RowProps) {
-  const { title, listName, due, day, done, overdue, isRecurring } = reminder;
+export function ReminderRow({ reminder, when, isBusy, rowRef, onToggle, onDelete }: RowProps) {
+  const { title, listName, done, overdue, isRecurring } = reminder;
   const [isOpen, setIsOpen] = useState(false);
   const text = useRef<HTMLButtonElement>(null);
   const isFinal = done && isRecurring;
@@ -114,19 +116,11 @@ export function ReminderRow({ reminder, isBusy, rowRef, onToggle, onDelete }: Ro
         onToggle={isFinal ? () => setIsOpen(true) : onToggle}
         onOpen={() => setIsOpen(!isOpen)}
         textRef={text}
+        when={when}
+        isLate={overdue}
       >
         <span className="source">
-          {day && (
-            <>
-              <span className={overdue ? "overdue" : undefined}>
-                {dueText(reminder, day, due?.kind === "dateTime" ? formatTime(due.at) : undefined)}
-              </span>
-              {" · "}
-            </>
-          )}
-          미리 알림
-          {/* Apple's default list has the same name. */}
-          {listName && listName !== "미리 알림" && ` · ${listName}`}
+          {listName || "미리 알림"}
           {isRecurring && " · 반복"}
         </span>
       </ItemLine>

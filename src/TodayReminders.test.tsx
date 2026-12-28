@@ -122,7 +122,7 @@ async function open() {
 /** The titles of the rows and what stands between them, from top to bottom. */
 const outline = () =>
   [...document.querySelectorAll(".todos li")].map(
-    (row) => row.querySelector(".title, h3, .quiet")!.textContent,
+    (row) => row.querySelector(".title, h2, .quiet")?.textContent ?? "",
   );
 const row = (title: string) =>
   [...document.querySelectorAll(".todo")].find(
@@ -166,22 +166,28 @@ test("reminders stand among the todos by due day, and the later ones and those w
   await open();
 
   const dated = [
+    "기한 지남",
     "그저께",
     "할 일 어제",
+    // What is late stands apart from the day.
+    "",
     "할 일 오늘",
     "오늘",
     "할 일 날짜 없음",
     "할 일 완료",
     "완료",
-    "나중에 할 일 5개",
+    "다음 일정·할 일 5개",
   ];
   expect(outline()).toEqual(dated);
 
   await toggleLater();
   expect(outline()).toEqual([
     ...dated,
+    "3월 11일 수요일",
     "할 일 내일",
+    "3월 12일 목요일",
     "모레",
+    "3월 17일 화요일",
     "할 일 다음 주",
     "마감일 없는 미리 알림",
     "언젠가",
@@ -200,10 +206,10 @@ test("a row shows its due day and time, its list and that it repeats, and can on
   await toggleLater();
 
   expect([...document.querySelectorAll(".todo")].map((row) => row.textContent)).toEqual([
-    "약기한 지남 · 3월 9일 (월) · 미리 알림 · 집",
-    "물오늘 15:00까지 · 미리 알림 · 집 · 반복",
-    "제목 없음3월 20일 (금) 09:30까지 · 미리 알림",
-    "우편3월 21일 (토)까지 · 미리 알림",
+    "3월 9일약집",
+    "15:00물집 · 반복",
+    "09:30제목 없음미리 알림",
+    "우편미리 알림",
   ]);
   await click(item("약"));
   expect([...row("약").querySelectorAll("button")].map((button) => button.textContent)).toEqual([
@@ -247,7 +253,7 @@ test("an unchecked reminder without a due day is shown, also when that part was 
 
   await click(box);
 
-  expect(outline()).toEqual(["나중에 할 일 1개", "마감일 없는 미리 알림", "우유"]);
+  expect(outline()).toEqual(["다음 일정·할 일 1개", "마감일 없는 미리 알림", "우유"]);
   expect(document.activeElement).toBe(box);
 });
 
@@ -480,7 +486,7 @@ test("a question about deleting closes when the due day changes elsewhere", asyn
   reminders = [reminder("우유", "2026-03-09")];
   await act(async () => void window.dispatchEvent(new Event("focus")));
 
-  expect(outline()).toEqual(["우유"]);
+  expect(outline()).toEqual(["기한 지남", "우유"]);
   expect(document.querySelector(".confirm")).toBeNull();
   expect(count("delete_reminder")).toBe(0);
 });
@@ -554,8 +560,8 @@ test("a click shows its result before the list is read again", async () => {
   expect(checkbox("약").checked).toBe(true);
 
   await click(checkbox("약"));
-  expect(outline()).toEqual(["약", "우유"]);
-  expect(row("약").textContent).toContain("기한 지남 · 3월 9일");
+  expect(outline()).toEqual(["기한 지남", "약", "", "우유"]);
+  expect(row("약").textContent).toContain("3월 9일");
 });
 
 test("a check that fails says so and leaves the reminder unchecked", async () => {
@@ -575,7 +581,7 @@ test("a completed recurring reminder says that it cannot be unchecked, and is no
   reminders = [{ ...water, done: true }, { ...reminder("물", "2026-03-11"), isRecurring: true }];
   await open();
   await toggleLater();
-  expect(outline()).toEqual(["물", "나중에 할 일 1개", "물"]);
+  expect(outline()).toEqual(["물", "다음 일정·할 일 1개", "3월 11일 수요일", "물"]);
 
   await click(checkbox("물"));
 
@@ -590,12 +596,12 @@ test("a done occurrence and the next one with its id stay two rows when others m
   reminders = [reminder("전화", TODAY), { ...water, done: true }, next];
   await open();
   await toggleLater();
-  expect(outline()).toEqual(["전화", "물", "나중에 할 일 1개", "물"]);
+  expect(outline()).toEqual(["전화", "물", "다음 일정·할 일 1개", "3월 11일 수요일", "물"]);
 
   reminders = [{ ...water, done: true }, { ...reminder("전화", TODAY), done: true }, next];
   await act(async () => void window.dispatchEvent(new Event("focus")));
 
-  expect(outline()).toEqual(["물", "전화", "나중에 할 일 1개", "물"]);
+  expect(outline()).toEqual(["물", "전화", "다음 일정·할 일 1개", "3월 11일 수요일", "물"]);
 });
 
 test("a reminder that changed elsewhere stays unchecked, says why and is read again", async () => {
@@ -623,7 +629,8 @@ test.each<[AccessStatus, string | undefined, boolean]>([
   await open();
 
   expect(outline()).toEqual(["보고서"]);
-  const shown = document.querySelector(".todos .connect");
+  // The first line is about the calendar.
+  const shown = document.querySelectorAll(".todos .connect")[1] ?? null;
   if (line) expect(shown!.textContent).toContain(line);
   else expect(shown).toBeNull();
   expect(button("미리 알림 연결") !== undefined).toBe(canAsk);

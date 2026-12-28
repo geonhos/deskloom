@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type Ref } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type Ref } from "react";
 import {
   deleteEvent,
   errorCode,
@@ -6,46 +6,37 @@ import {
   type EventDetails as Details,
   type EventSpan,
 } from "./calendar.ts";
-import { Connect } from "./Connect.tsx";
-import { formatDay, formatEventTime, localDay, parseDay } from "./dates.ts";
-import { ErrorNotice, errorMessage } from "./ErrorNotice.tsx";
+import { formatEventTime } from "./dates.ts";
+import { errorMessage } from "./ErrorNotice.tsx";
 import { EventDetails } from "./EventDetails.tsx";
 import { EventForm, type Write } from "./EventForm.tsx";
-import { ignoreHeldKey, isComposing, mayMoveFocus } from "./keys.ts";
-import { daysOf, isSameMonth, stepMonth } from "./month.ts";
-import { MonthGrid } from "./MonthGrid.tsx";
-import { isToday, type EventsState } from "./useEvents.ts";
-import { useIsNarrow, useMonth } from "./useMonth.ts";
-import { addDays } from "./wallClock.ts";
-import "./month.css";
+import { ignoreHeldKey, isComposing } from "./keys.ts";
 
 /** What to show: an event, a day, or today. */
-type Asked = { event?: CalendarEvent; day?: string };
+export type Asked = { event?: CalendarEvent; day?: string };
 
 /** One press on 수정, with the event as it was on screen then. */
 type Edit = { id: number; seen: Details };
 
-type EventsProps = {
+type EventWritesProps = {
   version: number;
-  state: EventsState;
-  /** Each new one is shown. */
-  asked: Asked | undefined;
-  /** The access can be different now. */
-  onChange: () => void;
+  /** Without access nothing is offered, and what was begun is kept. */
+  isConnected: boolean;
+  /** The day of the list on screen. */
+  day: string;
+  today: string;
+  /** Goes there. */
+  onShow: (next: Asked) => void;
+  onReload: () => void;
 };
 
-export function Events({ version, state, asked, onChange }: EventsProps) {
-  const { access, status, reload } = state;
-  const isConnected = status === "fullAccess";
+/** What adds, changes and deletes events, and what happened to them. */
+export function useEventWrites(props: EventWritesProps) {
+  const { version, isConnected, day, today, onShow, onReload } = props;
   const [isAdding, setIsAdding] = useState(false);
   // Mounted on the first press, and then kept with its text.
   const [hasOpenedForm, setHasOpenedForm] = useState(false);
   const addButton = useRef<HTMLButtonElement>(null);
-  const today = localDay(new Date());
-  /** None is today, also after midnight. */
-  const [chosen, setChosen] = useState<string>();
-  const day = chosen ?? today;
-  const month = useMonth(version, isConnected, day);
   /** It stays while other days are looked at. */
   const [edit, setEdit] = useState<Edit>();
   const editCount = useRef(0);
@@ -63,8 +54,6 @@ export function Events({ version, state, asked, onChange }: EventsProps) {
   const [done, setDone] = useState<string>();
   /** A delete that did not happen. */
   const [undeleted, setUndeleted] = useState<{ event: CalendarEvent; error: unknown }>();
-  /** Where the calendar goes after that. A new object each time. */
-  const [next, setNext] = useState<Asked>();
 
   // Only says so. What was sent cannot be taken back, so nothing else may begin.
   useEffect(() => {
@@ -95,7 +84,7 @@ export function Events({ version, state, asked, onChange }: EventsProps) {
 
   /** Shows what a write has led to, unless the user has gone elsewhere since. */
   function showNext(next: Asked) {
-    if (steps.current === stepsAtWrite.current) setNext(next);
+    if (steps.current === stepsAtWrite.current) onShow(next);
   }
 
   /** Resolves to whether the event is gone. */
@@ -115,7 +104,7 @@ export function Events({ version, state, asked, onChange }: EventsProps) {
       setUndeleted({ event: seen.event, error });
       return false;
     } finally {
-      reloadAll();
+      onReload();
     }
   }
 
@@ -125,43 +114,34 @@ export function Events({ version, state, asked, onChange }: EventsProps) {
     addButton.current?.focus();
   }
 
-  function reloadAll() {
-    void reload();
-    void month.reload();
-  }
-
   function cancelEdit() {
     if (isWriting) return;
-    setNext({ event: edit?.seen.event });
+    if (edit) onShow({ event: edit.seen.event });
     setEdit(undefined);
   }
 
-  return (
-    <section aria-labelledby="events-title">
-      <header>
-        <h2 id="events-title">일정</h2>
-        {isConnected && !edit && (
-          <button
-            ref={addButton}
-            type="button"
-            className="quiet"
-            aria-expanded={isAdding}
-            aria-disabled={isWriting}
-            onKeyDown={ignoreHeldKey}
-            onClick={() => {
-              if (isWriting) return;
-              if (isAdding) return close();
-              setHasOpenedForm(true);
-              setIsAdding(true);
-              touch();
-            }}
-          >
-            {isAdding ? "닫기" : "일정 추가"}
-          </button>
-        )}
-      </header>
-      {access.error !== undefined && <ErrorNotice error={access.error} onRetry={access.reload} />}
-      {status && !isConnected && <Connect kind="events" status={status} onAnswer={onChange} />}
+  const addToggle = isConnected && !edit && (
+    <button
+      ref={addButton}
+      type="button"
+      className="quiet"
+      aria-expanded={isAdding}
+      aria-disabled={isWriting}
+      onKeyDown={ignoreHeldKey}
+      onClick={() => {
+        if (isWriting) return;
+        if (isAdding) return close();
+        setHasOpenedForm(true);
+        setIsAdding(true);
+        touch();
+      }}
+    >
+      {isAdding ? "닫기" : "일정 추가"}
+    </button>
+  );
+
+  const parts = (
+    <>
       {hasOpenedForm && (
         <div
           // Also kept while the access is lost.
@@ -176,7 +156,7 @@ export function Events({ version, state, asked, onChange }: EventsProps) {
             day={day === today ? undefined : day}
             isWriting={isWriting}
             write={write}
-            onSaved={reloadAll}
+            onSaved={onReload}
           />
         </div>
       )}
@@ -203,7 +183,7 @@ export function Events({ version, state, asked, onChange }: EventsProps) {
               setEdit(undefined);
               showNext({ day });
               setDone("일정을 저장했습니다.");
-              reloadAll();
+              onReload();
             }}
           />
         </div>
@@ -225,29 +205,23 @@ export function Events({ version, state, asked, onChange }: EventsProps) {
             : `‘${nameOf(undeleted.event)}’ 일정을 삭제하지 못했습니다. ${errorMessage(undeleted.error)}`}
         </p>
       )}
-      {isConnected && (
-        <Calendar
-          version={version}
-          nextDays={state}
-          month={month}
-          today={today}
-          day={day}
-          asked={asked}
-          next={next}
-          onChoose={(day) => setChosen(day === today ? undefined : day)}
-          onTouch={touch}
-          isWriting={isWriting}
-          unsaved={edit && isDirty ? nameOf(edit.seen.event) : undefined}
-          onResume={() => editPart.current?.querySelector("input")?.focus()}
-          onEdit={(seen) => {
-            touch();
-            setEdit({ id: ++editCount.current, seen });
-          }}
-          onDelete={remove}
-        />
-      )}
-    </section>
+    </>
   );
+
+  /** For the rows of the events. */
+  const forDetails = {
+    version,
+    isWriting,
+    unsaved: edit && isDirty ? nameOf(edit.seen.event) : undefined,
+    onResume: () => editPart.current?.querySelector("input")?.focus(),
+    onEdit: (seen: Details) => {
+      touch();
+      setEdit({ id: ++editCount.current, seen });
+    },
+    onDelete: remove,
+  };
+
+  return { addToggle, parts, forDetails, touch };
 }
 
 /** The row that was pressed can be far below it. */
@@ -260,220 +234,7 @@ type ForDetails = Pick<
   "version" | "isWriting" | "unsaved" | "onResume" | "onEdit" | "onDelete"
 >;
 
-type CalendarProps = ForDetails & Pick<EventsProps, "asked"> & {
-  /** The events of the next seven days. */
-  nextDays: EventsState;
-  /** Like `asked`, from this screen itself. */
-  next: Asked | undefined;
-  month: ReturnType<typeof useMonth>;
-  today: string;
-  /** The chosen day. */
-  day: string;
-  onChoose: (day: string) => void;
-  /** The user went on to a day or an event. */
-  onTouch: () => void;
-};
-
-function Calendar(props: CalendarProps) {
-  const { version, nextDays, month, today, day, asked, next, onChoose, onTouch, onEdit } = props;
-  const { isWriting, unsaved, onResume, onDelete } = props;
-  const isNarrow = useIsNarrow();
-  const [isMonthOpen, setIsMonthOpen] = useState(false);
-  const isWeek = isNarrow && !isMonthOpen;
-  /** The event whose details are open. */
-  const [opened, setOpened] = useState<string>();
-  const part = useRef<HTMLDivElement>(null);
-  const chosenDay = useRef<HTMLButtonElement>(null);
-  /** The chosen day takes the focus in the next render. */
-  const wantsFocus = useRef(false);
-  const [, renderAgain] = useState({});
-  /** The event that was asked for, until its row is there. */
-  const awaited = useRef<string>(undefined);
-
-  function choose(day: string, takesFocus = false) {
-    onTouch();
-    goTo(day, takesFocus);
-  }
-
-  function goTo(day: string, takesFocus: boolean) {
-    wantsFocus.current = takesFocus;
-    // Also when the day and the event are the ones on screen.
-    if (takesFocus) renderAgain({});
-    awaited.current = undefined;
-    setOpened(undefined);
-    onChoose(day);
-  }
-
-  function show(asked: Asked | undefined) {
-    if (!asked) return;
-    const { event, day } = asked;
-    goTo(event ? daysOf(event).first : (day ?? today), event !== undefined || day !== undefined);
-    if (!event) return;
-    setOpened(keyOf(event));
-    awaited.current = keyOf(event);
-  }
-
-  useEffect(() => {
-    if (asked) onTouch();
-    show(asked);
-  }, [asked]);
-  useEffect(() => show(next), [next]);
-
-  useLayoutEffect(() => {
-    if (!wantsFocus.current) return;
-    wantsFocus.current = false;
-    if (mayMoveFocus(part.current)) chosenDay.current?.focus();
-  });
-
-  function step(count: number) {
-    if (isWeek) return choose(addDays(day, 7 * count));
-    const first = `${stepMonth(day, count).slice(0, 7)}-01`;
-    choose(isSameMonth(first, today) ? today : first);
-  }
-
-  const events = month.eventsOn(day);
-  const error = month.error ?? nextDays.error;
-
-  const rows = (events: CalendarEvent[]) => (
-    <ul>
-      {events.map((event) => {
-        const key = keyOf(event);
-        return (
-          <EventRow
-            key={key}
-            {...{ version, isWriting, unsaved, onResume, onDelete }}
-            event={event}
-            isOpen={opened === key}
-            onToggle={() => {
-              onTouch();
-              setOpened(opened === key ? undefined : key);
-            }}
-            onEdit={(details) => {
-              // The form has all of it now.
-              setOpened(undefined);
-              onEdit(details);
-            }}
-            textRef={(node) => {
-              if (!node || awaited.current !== key) return;
-              awaited.current = undefined;
-              wantsFocus.current = false;
-              // The user can have gone elsewhere if it was listed late.
-              if (mayMoveFocus(part.current)) node.focus();
-            }}
-          />
-        );
-      })}
-    </ul>
-  );
-
-  return (
-    <div ref={part} className="calendar">
-      <div className="month-head">
-        <h3 id="month-name" aria-live="polite">
-          {monthFormat.format(parseDay(day))}
-        </h3>
-        {day !== today && (
-          <button type="button" className="quiet" onKeyDown={ignoreHeldKey} onClick={() => choose(today, true)}>
-            오늘
-          </button>
-        )}
-        <button type="button" className="quiet" aria-label={isWeek ? "이전 주" : "이전 달"} onClick={() => step(-1)}>
-          ‹
-        </button>
-        <button type="button" className="quiet" aria-label={isWeek ? "다음 주" : "다음 달"} onClick={() => step(1)}>
-          ›
-        </button>
-      </div>
-      <MonthGrid
-        labelledBy="month-name"
-        weeks={isWeek ? month.weeks.filter((week) => week.includes(day)) : month.weeks}
-        day={day}
-        today={today}
-        eventsOn={month.eventsOn}
-        chosenRef={chosenDay}
-        onChoose={choose}
-      />
-      {isNarrow && (
-        <p className="more">
-          <button
-            type="button"
-            className="quiet"
-            aria-expanded={isMonthOpen}
-            onKeyDown={ignoreHeldKey}
-            onClick={() => setIsMonthOpen(!isMonthOpen)}
-          >
-            한 달 보기
-          </button>
-        </p>
-      )}
-      <div className="day">
-        <h3>{day === today ? "오늘" : dayName(day)}</h3>
-        {error !== undefined ? (
-          <ErrorNotice
-            error={error}
-            onRetry={() => {
-              void month.reload();
-              void nextDays.reload();
-            }}
-          />
-        ) : !events ? (
-          <p role="status">일정을 불러오는 중입니다.</p>
-        ) : events.length === 0 ? (
-          <p>{day === today ? "오늘 일정이 없습니다." : "일정이 없습니다."}</p>
-        ) : (
-          rows(events)
-        )}
-      </div>
-      {day === today && error === undefined && <NextDays {...nextDays} rows={rows} />}
-    </div>
-  );
-}
-
-const monthFormat = new Intl.DateTimeFormat("ko-KR", { year: "numeric", month: "long" });
-
-/** With the year only when it is not this year. */
-function dayName(day: string) {
-  const name = formatDay(parseDay(day));
-  const year = Number(day.slice(0, 4));
-  return year === new Date().getFullYear() ? name : `${year}년 ${name}`;
-}
-
-/** Tells occurrences apart. */
-const keyOf = ({ id, occurrenceDate }: CalendarEvent) => `${id} ${occurrenceDate}`;
-
 const nameOf = ({ title }: CalendarEvent) => title || "제목 없음";
-
-/** What comes after today in one press, so that nobody has to look at each day. */
-function NextDays({ days, day, rows }: EventsState & { rows: (events: CalendarEvent[]) => ReactNode }) {
-  const [isOpen, setIsOpen] = useState(false);
-  // After midnight the days are those from yesterday on until the new ones come.
-  if (!days || day !== localDay(new Date())) return null;
-  const others = days.filter((day) => !isToday(day));
-  const count = others.reduce((sum, { events }) => sum + events.length, 0);
-  if (count === 0) return null;
-  return (
-    <>
-      <p className="more">
-        <button
-          type="button"
-          className="quiet"
-          aria-expanded={isOpen}
-          onKeyDown={ignoreHeldKey}
-          onClick={() => setIsOpen(!isOpen)}
-        >
-          앞으로 7일 {count}개
-        </button>
-      </p>
-      {isOpen &&
-        others.map(({ date, events }) => (
-          <div key={date.getTime()} className="day">
-            <h3>{formatDay(date)}</h3>
-            {rows(events)}
-          </div>
-        ))}
-    </>
-  );
-}
 
 type EventRowProps = ForDetails & {
   event: CalendarEvent;
@@ -482,7 +243,7 @@ type EventRowProps = ForDetails & {
   textRef: Ref<HTMLButtonElement>;
 };
 
-function EventRow({ event, isOpen, onToggle, textRef, ...forDetails }: EventRowProps) {
+export function EventRow({ event, isOpen, onToggle, textRef, ...forDetails }: EventRowProps) {
   const row = useRef<HTMLLIElement>(null);
   return (
     <li

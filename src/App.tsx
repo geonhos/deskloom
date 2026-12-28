@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { onCalendarChange, type CalendarEvent } from "./calendar.ts";
-import { formatDay } from "./dates.ts";
-import { Events } from "./Events.tsx";
+import { DayView } from "./DayView.tsx";
 import { Goals, useGoalForms, useGoalList, type AskedGoal } from "./Goals.tsx";
 import { KeptNotices } from "./KeptNotices.tsx";
 import { singleClicks } from "./keys.ts";
@@ -13,7 +12,6 @@ import type { MemoHit } from "./search.ts";
 import type { GoalSuggestion } from "./suggestions.ts";
 import { Summary } from "./Summary.tsx";
 import type { MemoChange } from "./TidyPanel.tsx";
-import { Todos } from "./Todos.tsx";
 import { useAgenda } from "./useAgenda.ts";
 import type { BoxHold } from "./useBoxAway.ts";
 import { useEvents } from "./useEvents.ts";
@@ -34,7 +32,7 @@ const BACK = {
   agenda: "일정으로 돌아가기",
 };
 
-/** What the user asked to see: the todo or reminder with a key, an event, or the events of today. */
+/** What the user asked to see: the todo or reminder with a key, an event, or today. */
 type Wanted = { key: string } | { event?: CalendarEvent };
 
 export function App() {
@@ -220,7 +218,7 @@ export function App() {
                 if (view === "goals") setAskedGoals({});
                 else setWanted({});
                 setAskedGoal(undefined);
-                show(view, { opener, target: view === "goals" ? "goals-title" : "events-title" });
+                show(view, { opener, target: view === "goals" ? "goals-title" : "day-title" });
               }}
             />
           }
@@ -237,24 +235,17 @@ export function App() {
         />
       </div>
       <div id={idOf("agenda")} hidden={isSearching || view !== "agenda"}>
-        <div className="screen agenda">
-          <h1>{formatDay(new Date())}</h1>
-          <Events
-            version={version}
-            state={events}
-            asked={wanted && !("key" in wanted) ? wanted : undefined}
-            onChange={refresh}
-          />
-          <Todos
-            version={fileVersion}
-            agenda={agenda}
-            asked={wanted && "key" in wanted ? wanted : undefined}
-            onChange={refresh}
-            taken={taken}
-            goals={goals}
-            onOpenGoal={(id, opener) => openGoal({ id }, "agenda", opener)}
-          />
-        </div>
+        <DayView
+          version={version}
+          fileVersion={fileVersion}
+          nextDays={events}
+          agenda={agenda}
+          goals={goals}
+          asked={wanted}
+          onChange={refresh}
+          taken={taken}
+          onOpenGoal={(id, opener) => openGoal({ id }, "agenda", opener)}
+        />
       </div>
       <div id={idOf("goals")} hidden={isSearching || view !== "goals"}>
         <Goals

@@ -67,11 +67,6 @@
   font-size: 12px;
 }
 
-.source.overdue,
-.source .overdue {
-  color: var(--status-danger);
-}
-
 .opened {
   display: flex;
   flex: 1 0 100%;
@@ -106,4 +101,99 @@
 /* The button that deletes, away from the one that saves. */
 .todo .actions > button:first-child {
   margin-right: auto;
+}
+
+.connect + .connect {
+  margin-top: 8px;
+}
+
+/* The list of a day: the time, the box of what can be done, the title and where it comes from. */
+.agenda .todos {
+  --time: 112px;
+  --tick: 28px;
+}
+
+.agenda .untimed {
+  --time: 0px;
+}
+
+.agenda .event {
+  grid-template-columns: var(--time) minmax(0, 1fr) auto;
+  column-gap: 0;
+  padding: 8px 0;
+}
+
+.agenda .event .title {
+  padding-left: var(--tick);
+}
+
+.agenda .todo > .time {
+  flex: none;
+  width: var(--time);
+  padding: 8px 0;
+  overflow: hidden;
+  line-height: 1.7;
+}
+
+.agenda .item {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+}
+
+.agenda :is(.item .source, .event .detail) {
+  padding-left: 12px;
+}
+
+.time.overdue {
+  color: var(--status-danger);
+}
+
+.agenda :is(.facts, .event-actions, .read-only) {
+  padding-left: calc(var(--time) + var(--tick));
+}
+
+.agenda .opened {
+  padding-left: calc(var(--time) + var(--tick));
+}
+
+.agenda .part h2 {
+  font-size: 13px;
+}
+
+.agenda .part.late h2 {
+  color: var(--status-danger);
+}
+
+.agenda .part:first-child {
+  margin-top: 8px;
+}
+
+.agenda .gap {
+  height: 24px;
+}
+
+@media (max-width: 599px) {
+  .agenda .todos {
+    --time: 64px;
+  }
+
+  .agenda .event {
+    grid-template-columns: var(--time) minmax(0, 1fr);
+  }
+
+  .agenda .item {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .agenda .item .source {
+    padding-left: 0;
+  }
+
+  .agenda .event .detail {
+    padding-left: var(--tick);
+  }
+
+  .agenda :is(.facts, .event-actions, .read-only, .opened) {
+    padding-left: 0;
+  }
 }

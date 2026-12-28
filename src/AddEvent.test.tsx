@@ -4,8 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { EventCalendar } from "./calendar.ts";
-import { Events } from "./Events.tsx";
-import { useEvents } from "./useEvents.ts";
+import { DayScreen, NOTHING_TO_DO } from "./DayScreen.test-helper.tsx";
 
 let root: Root;
 let calendars: EventCalendar[];
@@ -44,6 +43,7 @@ beforeEach(() => {
       return saving ?? null;
     }
     if (command === "calendar_access") return { events: access, reminders: "denied" };
+    if (command in NOTHING_TO_DO) return NOTHING_TO_DO[command];
     if (command === "list_events") listed++;
     return [];
   });
@@ -59,11 +59,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-function Screen({ version }: { version: number }) {
-  return <Events version={version} state={useEvents(version)} asked={undefined} onChange={() => {}} />;
-}
-
-const render = (version: number) => act(async () => root.render(<Screen version={version} />));
+const render = (version: number) => act(async () => root.render(<DayScreen version={version} />));
 const toggle = () => document.querySelector<HTMLButtonElement>("header button")!;
 
 async function open(version = 0) {

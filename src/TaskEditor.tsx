@@ -13,13 +13,15 @@ type TaskEditorProps = {
   onSave: (task: NewTask) => void;
   onDelete: () => void;
   onClose: () => void;
+  /** The user has changed something in it. */
+  onTyped?: () => void;
   /** More buttons. */
   children?: ReactNode;
 };
 
 /** The open row of a task of a goal. Its text stays until the row closes. */
 export function TaskEditor(props: TaskEditorProps) {
-  const { task, end, isBusy, onSave, onDelete, onClose, children } = props;
+  const { task, end, isBusy, onSave, onDelete, onClose, onTyped, children } = props;
   const [start] = useState(task);
   const [title, setTitle] = useState(task.title);
   const [week, setWeek] = useState(task.week);
@@ -34,6 +36,7 @@ export function TaskEditor(props: TaskEditorProps) {
         event.preventDefault();
         if (title.trim()) onSave({ week, title });
       }}
+      onChange={onTyped}
       onKeyDown={(event) => {
         if (event.key === "Escape" && !isComposing(event) && !isBusy) onClose();
       }}

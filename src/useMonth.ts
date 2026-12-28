@@ -34,5 +34,5 @@ function onWidthChange(handler: () => void) {
   return () => query.removeEventListener("change", handler);
 }
 
-/** Whether there is only room for one week above the todos. */
+/** Whether there is only room for one week above the list. */
 export const useIsNarrow = () => useSyncExternalStore(onWidthChange, () => narrow().matches);

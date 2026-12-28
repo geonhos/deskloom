@@ -5,8 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { CalendarEvent, EventDetails, EventTime, Recurrence } from "./calendar.ts";
-import { Events } from "./Events.tsx";
-import { useEvents } from "./useEvents.ts";
+import { DayScreen, NOTHING_TO_DO } from "./DayScreen.test-helper.tsx";
 
 let root: Root;
 let events: CalendarEvent[];
@@ -49,6 +48,7 @@ beforeEach(() => {
     if (command in held) return held[command];
     if (failures[command]) return Promise.reject({ code: failures[command], message: "" });
     if (command === "calendar_access") return { events: "fullAccess", reminders: "denied" };
+    if (command in NOTHING_TO_DO) return NOTHING_TO_DO[command];
     if (command === "first_weekday") return firstWeekday;
     if (command === "list_events") return events;
     if (command === "list_event_calendars") {
@@ -73,11 +73,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-function Screen({ version }: { version: number }) {
-  return <Events version={version} state={useEvents(version)} asked={undefined} onChange={() => {}} />;
-}
-
-const render = (version = 0) => act(async () => root.render(<Screen version={version} />));
+const render = (version = 0) => act(async () => root.render(<DayScreen version={version} />));
 const button = (name: string) =>
   [...document.querySelectorAll("button")].find((button) =>
     (button.getAttribute("aria-label") ?? button.textContent!).startsWith(name),
@@ -110,7 +106,8 @@ test("today is chosen at the start, and each day shows its events", async () => 
   expect(titles()).toEqual(["여행"]);
   await click(button("3월 14일"));
   expect(titles()).toEqual([]);
-  expect(document.querySelector(".day")!.textContent).toBe("3월 14일 토요일일정이 없습니다.");
+  expect(document.querySelector("h1")!.textContent).toBe("3월 14일 토요일");
+  expect(document.querySelector(".todos")!.textContent).toBe("일정과 할 일이 없습니다.");
 
   await click(button("오늘"));
   expect(chosen()).toBe("3월 10일 화요일, 일정 1개");
