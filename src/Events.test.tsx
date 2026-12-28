@@ -641,6 +641,33 @@ test("an end at midnight is back when an all-day edit is taken back", async () =
   expect(sent("edit_event")).toEqual([]);
 });
 
+test("an end that was set while there was no start day stays in an edit", async () => {
+  await edit();
+  await fill("시작 날짜", "");
+  await fill("끝 날짜", "2026-03-22");
+  await fill("시작 날짜", "2026-03-20");
+  await click(button("저장"));
+
+  expect(sent("edit_event")).toMatchObject([
+    { changes: { time: { start: "2026-03-20T05:00:00.000Z", end: "2026-03-22T06:00:00.000Z" } } },
+  ]);
+});
+
+test("a begun entry goes along when a saved edit leads to another day", async () => {
+  await edit();
+  const title = document.querySelector<HTMLInputElement>(".add-entry input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(title, "우유");
+    title.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click(button("시간 정하기"));
+  await fill("시작 날짜", "2026-03-20");
+  await click(button("저장"));
+
+  expect(chosen()).toContain("3월 20일");
+  expect(document.querySelector<HTMLInputElement>(".add-entry .event-form [type=date]")!.value).toBe("2026-03-20");
+});
+
 test("a journey to another time zone while the form is open is no change of the event", async () => {
   // Still the day before in New York.
   events = [{ ...meeting, time: timed("2026-03-10T02:00:00Z", "2026-03-10T03:00:00Z") }];

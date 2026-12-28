@@ -235,6 +235,30 @@ test("a reminder without a day that is added on another day says where it went",
   expect(button("다음 일정·할 일").getAttribute("aria-expanded")).toBe("true");
 });
 
+test("a reminder goes to the day that is pressed, also when midnight has made it today or its day was cleared", async () => {
+  answers.list_reminder_lists = [{ id: "l", name: "집", account: "iCloud", isDefault: true }];
+  answers.list_event_calendars = [];
+  await render();
+  await type(newTitle(), "약국");
+  await click(button("시간 정하기"));
+  const place = document.querySelector<HTMLSelectElement>("[aria-label='넣을 곳']")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(place, "reminder");
+    place.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const date = () => addForm().querySelector<HTMLInputElement>("[type=date]")!;
+  vi.setSystemTime(new Date("2026-03-11T00:01:00+09:00"));
+  await render(1);
+  expect(date().value).toBe("2026-03-10");
+  await click(cell("3월 11일"));
+  expect(date().value).toBe("2026-03-11");
+
+  await type(date(), "");
+  await click(cell("3월 11일"));
+  await submit(addForm());
+  expect(writes).toMatchObject([["add_reminder", { due: { kind: "date", date: "2026-03-11" } }]]);
+});
+
 test("the time of an event can break after the dash and nowhere else", async () => {
   await render();
   const time = [...document.querySelectorAll(".event .time")].find(({ textContent }) => textContent === "15:00–16:00")!;

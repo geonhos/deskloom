@@ -60,7 +60,7 @@ const render = (version = 0, canRemind = true, day?: string) =>
       <AddEntry
         version={version}
         day={day ?? today}
-        chosenDay={day}
+        chosen={undefined}
         today={today}
         eventAccess="fullAccess"
         canRemind={canRemind}
@@ -340,6 +340,15 @@ test("a reminder is due on the day on screen, also when a time is chosen after t
   expect(added).toMatchObject([{ due: { at: "2026-03-20T00:00:00.000Z" } }]);
 });
 
+test("a reminder whose day was cleared stays without one when the form is closed and opened again", async () => {
+  await open("2026-03-20");
+  await fill("날짜", "");
+  await press("할 일로 넣기");
+  await press("시간 정하기");
+
+  expect(field("날짜").value).toBe("");
+});
+
 test("a second Enter that comes before the first one is drawn adds nothing", async () => {
   await render();
   await fill("새 할 일이나 일정", "우유");
@@ -352,7 +361,7 @@ test("a second Enter that comes before the first one is drawn adds nothing", asy
   expect(todos).toHaveLength(1);
 });
 
-test("nothing of a reminder that was left goes into the next one", async () => {
+test("a reminder keeps its time while its title is changed, and nothing of it goes into the next one", async () => {
   await open();
   await fill("새 할 일이나 일정", "약");
   await fill("시간", "18");
@@ -362,6 +371,12 @@ test("nothing of a reminder that was left goes into the next one", async () => {
   expect([field("시간").value, field("반복").value]).toEqual(["18", "daily"]);
 
   await press("할 일로 넣기");
+  await fill("새 할 일이나 일정", "약국");
+  await press("시간 정하기");
+  expect([field("시간").value, field("반복").value]).toEqual(["18", "daily"]);
+
+  await press("할 일로 넣기");
+  await fill("새 할 일이나 일정", "");
   await fill("새 할 일이나 일정", "세금");
   await press("시간 정하기");
   expect(field("넣을 곳").value).toBe("event");

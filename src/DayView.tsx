@@ -45,6 +45,8 @@ export function DayView(props: DayViewProps) {
   /** None is today, also after midnight. */
   const [chosen, setChosen] = useState<string>();
   const day = chosen ?? today;
+  /** The same for a new entry, which the clock does not move. A new object each time. */
+  const [entryDay, setEntryDay] = useState<{ day: string }>();
   const isToday = day === today;
   const month = useMonth(version, isConnected, day);
   const [isNextOpen, setIsNextOpen] = useState(false);
@@ -89,8 +91,12 @@ export function DayView(props: DayViewProps) {
     if (takesFocus) renderAgain({});
     awaited.current = undefined;
     setOpened(undefined);
-    if (next !== day) rows.leave();
-    setChosen(next === today ? undefined : next);
+    if (next !== day) {
+      rows.leave();
+      setEntryDay({ day: next });
+    }
+    // Midnight can have passed since `today` was drawn.
+    setChosen(next === localDay(new Date()) ? undefined : next);
   }
 
   function show({ event, day }: Asked) {
@@ -231,13 +237,16 @@ export function DayView(props: DayViewProps) {
         today={today}
         countOn={(day) => ({ events: month.eventsOn(day)?.length ?? 0, todos: openOn(day, agenda) })}
         chosenRef={chosenDay}
-        onChoose={choose}
+        onChoose={(day, takesFocus) => {
+          choose(day, takesFocus);
+          setEntryDay({ day });
+        }}
       />
       <section className="todos" aria-labelledby="day-title">
         <AddEntry
           version={fileVersion}
           day={day}
-          chosenDay={chosen}
+          chosen={entryDay}
           today={today}
           eventAccess={status}
           onAccess={onChange}
@@ -304,7 +313,12 @@ function Month({ month, day, today, countOn, chosenRef, onChoose }: MonthProps) 
           {monthFormat.format(parseDay(day))}
         </h2>
         {day !== today && (
-          <button type="button" className="quiet" onKeyDown={ignoreHeldKey} onClick={() => onChoose(today, true)}>
+          <button
+            type="button"
+            className="quiet"
+            onKeyDown={ignoreHeldKey}
+            onClick={() => onChoose(localDay(new Date()), true)}
+          >
             오늘
           </button>
         )}

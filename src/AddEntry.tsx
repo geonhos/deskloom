@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type RefObject } from "rea
 import { addReminder, errorCode, listReminderLists, type AccessStatus, type Repeat } from "./calendar.ts";
 import { Connect } from "./Connect.tsx";
 import { dueFromInput, formatDueDay } from "./dates.ts";
+import { chooseDay, offer, open, setStart } from "./entryTimes.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { EventForm, type Write } from "./EventForm.tsx";
 import { HOURS, ListSelect, MINUTES } from "./FormControls.tsx";
@@ -16,8 +17,8 @@ type AddEntryProps = {
   version: number;
   /** The day of the list on screen, `YYYY-MM-DD`. */
   day: string;
-  /** The same if the user chose it, and nothing if it is today for that reason only. */
-  chosenDay: string | undefined;
+  /** The day that was chosen last. A new object each time, also when it is the same day. */
+  chosen: { day: string } | undefined;
   today: string;
   /** The access to the calendar. */
   eventAccess: AccessStatus | undefined;
@@ -41,11 +42,11 @@ type AddEntryProps = {
  * or a reminder. The rest shows while the field is in use or something is filled in.
  */
 export function AddEntry(props: AddEntryProps) {
-  const { version, day, chosenDay, today, eventAccess, canRemind, isWriting, write, titleInput } = props;
+  const { version, day, chosen, today, eventAccess, canRemind, isWriting, write, titleInput } = props;
   const { onSubmit, onAdded, onReminderAdded, onEventAdded, onAccess } = props;
   const [title, setTitle] = useState("");
-  /** What the user set. */
-  const [chosenDate, setDate] = useState<string>();
+  /** Whether the title was emptied while the time was open. The next one that is typed is of a new entry then. */
+  const [isEmptied, setIsEmptied] = useState(false);
   const [kind, setKind] = useState<Kind>("todo");
   /** What the time of this entry is for. */
   const [timedKind, setTimedKind] = useState<"event" | "reminder">("event");
@@ -54,15 +55,16 @@ export function AddEntry(props: AddEntryProps) {
   const [isEventReady, setIsEventReady] = useState(false);
   const isReminder = kind === "reminder";
   const isEvent = kind === "event";
-  /** The day on screen when the time was asked for, or that the user chose since. The clock never moves it. */
-  const [timedDay, setTimedDay] = useState(day);
-  const [seenDay, setSeenDay] = useState(chosenDay);
-  if (chosenDay !== seenDay) {
-    setSeenDay(chosenDay);
-    setTimedDay(day);
+  /** The day of the entry is the one on which an event would start. */
+  const [times, setTimes] = useState(() => offer(day));
+  const [seenChosen, setSeenChosen] = useState(chosen);
+  if (chosen !== seenChosen) {
+    setSeenChosen(chosen);
+    if (chosen) setTimes(moveTo(chosen.day));
   }
-  // Until the user sets one it is the day on screen, and a todo of today needs none.
-  const date = chosenDate ?? (kind !== "todo" ? timedDay : day === today ? "" : day);
+  const isDayEntered = times.isDaySet || !times.start.day;
+  // Until the user sets one, a todo is for the day on screen, and one of today needs none.
+  const date = isDayEntered || kind !== "todo" ? times.start.day : day === today ? "" : day;
   const canAddEvents = eventAccess === "fullAccess";
   const {
     data: lists,
@@ -86,7 +88,7 @@ export function AddEntry(props: AddEntryProps) {
   const [failure, setFailure] = useState<{ isReminder: boolean; error: unknown }>();
   const part = useRef<HTMLDivElement>(null);
   const [isEntered, setIsEntered] = useState(false);
-  const isInUse = isEntered || kind !== "todo" || title !== "" || chosenDate !== undefined;
+  const isInUse = isEntered || kind !== "todo" || title !== "" || isDayEntered;
   const isBusy = isSaving || (isEvent && isWriting);
   const isReady =
     kind === "todo" || (isReminder ? canRemind && lists !== undefined : canAddEvents && isEventReady);
@@ -106,9 +108,20 @@ export function AddEntry(props: AddEntryProps) {
     };
   }, [isEntered]);
 
-  function changeKind(next: Kind) {
-    if (kind === "todo") setTimedDay(day);
+  /** The user chose a day in the month. */
+  function moveTo(day: string) {
+    const next = chooseDay(times, day);
+    return next !== times && isEvent ? { ...next, isOffered: false } : next;
+  }
+
+  function show(next: Kind) {
+    // Only a todo and a reminder can be without a day.
+    if (isEvent || next === "event" || times.start.day) setTimes(open(times, date || day));
     setKind(next);
+  }
+
+  function changeKind(next: Kind) {
+    show(next);
     // WebKit does not focus a button on a click.
     setIsEntered(true);
     if (next !== "todo") setTimedKind(next);
@@ -123,7 +136,7 @@ export function AddEntry(props: AddEntryProps) {
 
   /** A time and a repeat need a day. */
   function needDay() {
-    if (!date) setDate(timedDay);
+    if (!date) setTimes(chooseDay(times, day));
   }
 
   /** Drops all that belongs to a time. */
@@ -131,6 +144,7 @@ export function AddEntry(props: AddEntryProps) {
     setTimedKind("event");
     setTime("");
     setRepeats("");
+    setTimes((times) => ({ ...times, isOffered: true }));
     // With all that was in it.
     setHasEventForm(false);
     setIsEventReady(false);
@@ -139,9 +153,9 @@ export function AddEntry(props: AddEntryProps) {
   /** The next entry begins as a todo again. */
   function clear() {
     setTitle("");
-    setDate(undefined);
     setKind("todo");
     forgetTime();
+    setTimes(offer(day));
     if (mayMoveFocus(part.current)) titleInput.current?.focus();
   }
 
@@ -182,7 +196,7 @@ export function AddEntry(props: AddEntryProps) {
         setIsEntered(false);
         if (kind === "todo") return;
         // What was set stays for the next time.
-        setKind("todo");
+        show("todo");
         titleInput.current?.focus();
       }}
     >
@@ -193,10 +207,12 @@ export function AddEntry(props: AddEntryProps) {
         placeholder="할 일이나 일정 추가"
         value={title}
         readOnly={isBusy}
-        onChange={(event) => {
-          setTitle(event.target.value);
-          // What is out of sight was for the title that it was left with.
-          if (kind === "todo") forgetTime();
+        onChange={({ target: { value } }) => {
+          setTitle(value);
+          // Without its title the entry is given up, but not while its time is in sight.
+          const isGivenUp = isEmptied || (title.trim() !== "" && !value.trim());
+          if (kind === "todo" && isGivenUp) forgetTime();
+          setIsEmptied(kind !== "todo" && isGivenUp && !value.trim());
           setIsEntered(true);
         }}
         onKeyDown={(event) => {
@@ -216,7 +232,7 @@ export function AddEntry(props: AddEntryProps) {
                 // A time without a day would be saved as no due date at all.
                 required={isReminder && (time !== "" || repeats !== "")}
                 readOnly={isSaving}
-                onChange={(event) => setDate(event.target.value)}
+                onChange={({ target: { value } }) => setTimes((times) => setStart(times, "day", value))}
                 onKeyDown={submitOnEnter}
               />
             </label>
@@ -287,8 +303,8 @@ export function AddEntry(props: AddEntryProps) {
               formId: "add-event",
               isShown: isEvent,
               title,
-              day: date || timedDay,
-              onDay: setDate,
+              times,
+              onTimes: setTimes,
               onReady: setIsEventReady,
             }}
             isWriting={isWriting}
