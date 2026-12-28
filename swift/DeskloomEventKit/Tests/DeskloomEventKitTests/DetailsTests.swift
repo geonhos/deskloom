@@ -286,3 +286,87 @@ func aBadChangeIsRejected(changes: EventChanges) {
         } throws: { ($0 as? CalendarError)?.code == .seriesDays }
     }
 }
+
+private let newYork = TimeZone(identifier: "America/New_York")!
+
+/// Starts on Monday, 9 March, at 21:00 in New York, which is Tuesday at 10:00 in Seoul.
+private func newYorkSeries(
+    _ frequency: EKRecurrenceFrequency, weekdays: [EKRecurrenceDayOfWeek]? = nil, days: [NSNumber]? = nil
+) -> EKEvent {
+    let event = EKEvent(eventStore: EKEventStore())
+    event.title = "회의"
+    event.startDate = at("2026-03-10T01:00:00Z")
+    event.endDate = at("2026-03-10T02:00:00Z")
+    event.timeZone = newYork
+    event.addRecurrenceRule(
+        EKRecurrenceRule(
+            recurrenceWith: frequency, interval: 1, daysOfTheWeek: weekdays, daysOfTheMonth: days,
+            monthsOfTheYear: nil, weeksOfTheYear: nil, daysOfTheYear: nil, setPositions: nil, end: nil))
+    return event
+}
+
+@Test func aSeriesOfAnotherTimeZoneFollowsTheDayThatItGetsHere() throws {
+    // EventKit places whole days with the time zone of the process, so only the rule is looked at here.
+    let day = CalendarDay("2026-03-10")!
+    func allDay(_ event: EKEvent) throws -> Recurrence? {
+        try EventChanges(time: .allDay(firstDay: day, lastDay: day)).apply(to: event, span: .future, local: seoul)
+        return details(of: event).recurrence
+    }
+    #expect(try allDay(newYorkSeries(.weekly, weekdays: [.init(.monday)]))?.weekdays == [])
+    #expect(try allDay(newYorkSeries(.monthly, days: [9]))?.monthDays == [])
+    // The days that a rule names besides the first one would be wrong here.
+    #expect {
+        _ = try allDay(newYorkSeries(.weekly, weekdays: [.init(.monday), .init(.wednesday)]))
+    } throws: { ($0 as? CalendarError)?.code == .seriesDays }
+
+    // The same day there, and another one here.
+    let later = EventTime.timed(
+        start: at("2026-03-09T14:00:00Z"), end: at("2026-03-09T15:00:00Z"), timeZone: "America/New_York")
+    let event = newYorkSeries(.weekly, weekdays: [.init(.monday), .init(.wednesday)])
+    try EventChanges(time: later).apply(to: event, span: .future, local: seoul)
+    #expect(details(of: event).recurrence?.weekdays.count == 2)
+}
+
+@Test func anAllDaySeriesThatGetsATimeFollowsTheDayInTheZoneOfThatTime() throws {
+    func timed(_ start: String, _ zone: String) throws -> Recurrence? {
+        let event = newYorkSeries(.weekly, weekdays: [.init(.tuesday)])
+        let day = CalendarDay("2026-03-10")!
+        // Tuesday, wherever this runs.
+        event.isAllDay = true
+        event.startDate = day.midnight(after: 0, in: .current)
+        event.endDate = event.startDate.addingTimeInterval(3600)
+        let start = at(start)
+        try EventChanges(time: .timed(start: start, end: start.addingTimeInterval(3600), timeZone: zone))
+            .apply(to: event, span: .future, local: .current)
+        return details(of: event).recurrence
+    }
+    #expect(try timed("2026-03-10T03:00:00Z", "Asia/Seoul")?.weekdays == [.init(weekday: 2, week: 0)])
+    // Still Monday in New York.
+    #expect(try timed("2026-03-10T03:00:00Z", "America/New_York")?.weekdays == [])
+}
+
+@Test func aSeriesWithANewTimeKeepsItsLastOccurrence() throws {
+    /// The day on which the series ends after its time changed, and that moment.
+    func end(_ old: String, _ times: EventTime) throws -> (CalendarDay?, Date?) {
+        let event = meeting(in: EKEventStore())
+        event.addRecurrenceRule(
+            EKRecurrenceRule(recurrenceWith: .weekly, interval: 1, end: EKRecurrenceEnd(end: at(old))))
+        try EventChanges(time: times).apply(to: event, span: .future, local: seoul)
+        return (details(of: event).recurrence?.until, event.recurrenceRules?.first?.recurrenceEnd?.endDate)
+    }
+    let later = EventTime.timed(
+        start: at("2026-03-10T08:00:00Z"), end: at("2026-03-10T09:00:00Z"), timeZone: "Asia/Seoul")
+    // The last occurrence was at 14:00 on 30 June and is at 17:00 now. Other apps end a series with its start.
+    var (day, moment) = try end("2026-06-30T05:00:00Z", later)
+    #expect(day == CalendarDay("2026-06-30")!)
+    #expect(moment! >= at("2026-06-30T08:00:00Z"))
+    // There was none on that day, and there still is none.
+    (day, moment) = try end("2026-06-30T00:00:00Z", later)
+    #expect(day == CalendarDay("2026-06-29")!)
+    // It cannot end before it begins.
+    #expect {
+        let late = EventTime.timed(
+            start: at("2026-07-01T05:00:00Z"), end: at("2026-07-01T06:00:00Z"), timeZone: "Asia/Seoul")
+        _ = try end("2026-06-30T05:00:00Z", late)
+    } throws: { ($0 as? CalendarError)?.code == .invalidInput }
+}

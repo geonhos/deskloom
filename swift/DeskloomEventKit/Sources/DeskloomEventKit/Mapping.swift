@@ -60,8 +60,11 @@ extension CalendarDay {
     func midnight(after days: Int, in local: TimeZone) -> Date {
         let calendar = Calendar.gregorian(in: local)
         // Noon exists on every day, midnight does not.
-        let noon = calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
-        return calendar.startOfDay(for: calendar.date(byAdding: .day, value: days, to: noon)!)
+        return calendar.startOfDay(for: calendar.date(byAdding: .day, value: days, to: noon(in: local))!)
+    }
+
+    func noon(in local: TimeZone) -> Date {
+        Calendar.gregorian(in: local).date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
     }
 }
 
@@ -230,10 +233,8 @@ extension EventChanges {
             let known = event.isAllDay ? nil : event.timeZone
             let valid = try time.validated(local: local, known: known)
             if span == .future {
-                let calendar = Calendar.gregorian(in: known ?? local)
-                if !calendar.isDate(event.startDate, inSameDayAs: valid.start) {
-                    try freeDays(of: event, in: calendar)
-                }
+                try fitRule(
+                    of: event, toStart: valid.start, isAllDay: valid.isAllDay, timeZone: valid.timeZone, local: local)
             }
             event.isAllDay = valid.isAllDay
             event.startDate = valid.start
@@ -244,22 +245,56 @@ extension EventChanges {
         if let notes { event.notes = notes.isEmpty ? nil : notes }
     }
 
-    /// Takes the days out of the rule of a series that moves to another day, if they say no more than
-    /// its start, as a weekly rule on Tuesday for an event on a Tuesday. Any other days would not move
-    /// along.
-    private func freeDays(of event: EKEvent, in calendar: Calendar) throws {
-        guard let recurrence = Recurrence(event.recurrenceRules ?? [], local: calendar.timeZone),
-            recurrence.namesDays
-        else { return }
-        // A new rule would begin to count again.
-        guard recurrence.namesOnlyStart(event.startDate, in: calendar), recurrence.count == nil,
-            let rule = event.recurrenceRules?.first
-        else {
-            throw CalendarError(.seriesDays, "the rule names days other than that of its start")
+    /// Lets the rule follow a series to its new time, which the event does not have yet.
+    private func fitRule(
+        of event: EKEvent, toStart start: Date, isAllDay: Bool, timeZone: TimeZone?, local: TimeZone
+    ) throws {
+        let rules = event.recurrenceRules ?? []
+        guard let recurrence = Recurrence(rules, local: local), var rule = rules.first else { return }
+        // A rule names its days in the time zone of the event, and an all-day event is where the user is.
+        let oldZone = event.isAllDay ? local : event.timeZone ?? local
+        let newZone = isAllDay ? local : timeZone ?? local
+        let isSameDay = CalendarDay(containing: event.startDate, in: oldZone) == CalendarDay(containing: start, in: newZone)
+        if !isSameDay && recurrence.namesDays {
+            // If the days say no more than the start, as Tuesday for an event on a Tuesday, the rule means
+            // the same without them. Any others would not move along. A new rule would begin to count again.
+            guard recurrence.namesOnlyStart(event.startDate, in: .gregorian(in: oldZone)), recurrence.count == nil
+            else {
+                throw CalendarError(.seriesDays, "the rule names days other than that of its start")
+            }
+            rule = EKRecurrenceRule(recurrenceWith: rule.frequency, interval: rule.interval, end: rule.recurrenceEnd)
+            event.recurrenceRules = [rule]
         }
-        event.recurrenceRules = [
-            EKRecurrenceRule(recurrenceWith: rule.frequency, interval: rule.interval, end: rule.recurrenceEnd)
-        ]
+        if rules.count == 1, let end = rule.recurrenceEnd?.endDate {
+            // Another app can end a series with the start of its last occurrence, which can be later now.
+            let newEnd = event.lastDay(before: end, local: local).lastStart(isAllDay: isAllDay, in: local)
+            guard newEnd >= start else {
+                throw CalendarError(.invalidInput, "the series would end before it starts")
+            }
+            rule.recurrenceEnd = EKRecurrenceEnd(end: newEnd)
+            event.recurrenceRules = [rule]
+        }
+    }
+}
+
+extension EKEvent {
+    /// The last day here on which an occurrence at the time of this one starts by `end`.
+    fileprivate func lastDay(before end: Date, local: TimeZone) -> CalendarDay {
+        let calendar = Calendar.gregorian(in: local)
+        let clock = { calendar.dateComponents([.hour, .minute, .second], from: $0) }
+        let (start, last) = (clock(startDate), clock(end))
+        let isEarly = (last.hour!, last.minute!, last.second!) < (start.hour!, start.minute!, start.second!)
+        let day = CalendarDay(containing: end, in: local)
+        return isEarly ? CalendarDay(containing: day.midnight(after: -1, in: local), in: local) : day
+    }
+}
+
+extension CalendarDay {
+    /// A moment that lets a series still take place on this day, but not on the next one.
+    func lastStart(isAllDay: Bool, in local: TimeZone) -> Date {
+        // An all-day series can be saved with its last day in UTC, and noon is on the same day there in
+        // nearly every time zone.
+        isAllDay ? noon(in: local) : midnight(after: 1, in: local).addingTimeInterval(-1)
     }
 }
 
