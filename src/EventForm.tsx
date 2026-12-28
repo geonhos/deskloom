@@ -290,7 +290,6 @@ export function EventForm(props: EventFormProps) {
       }
       if (code?.startsWith("seriesDays")) {
         // The same repeats can be the answer, but only if the user chooses them as new ones.
-        setIsMoreOpen(true);
         setOldRepeat(KEPT);
         setRepeat(KEPT);
       }
@@ -303,7 +302,6 @@ export function EventForm(props: EventFormProps) {
   const isTooEarly = (until: string | null | undefined) => typeof until === "string" && until < start.day;
 
   function refuseUntil() {
-    setIsMoreOpen(true);
     setError({ code: "repeatsEndTooEarly" });
   }
 
@@ -417,6 +415,47 @@ export function EventForm(props: EventFormProps) {
       {!isAllDay && (
         <TimeSelect label="끝" value={end.time} onChange={(time) => setTimes({ start, end: { ...end, time } })} />
       )}
+      {/* An occurrence that was changed on its own has no repeats, and cannot leave the calendar of its series. */}
+      {!edited?.event.isDetached && (
+        <label className="wide">
+          반복
+          <select value={repeat} onChange={(event) => setRepeat(event.target.value as RepeatChoice)}>
+            <option value="none">없음</option>
+            {oldRepeat === KEPT && <option value={KEPT}>그대로 두기</option>}
+            {REPEATS.map(([every, name]) => (
+              <option key={every} value={every}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {/* A list on a phone has no room for this. */}
+      {edited?.recurrence && oldRepeat === KEPT && (
+        <p className="wide now">지금 반복: {formatRecurrence(edited.recurrence)}</p>
+      )}
+      {repeats && (
+        <>
+          <label>
+            반복 끝
+            <select
+              value={until === undefined ? "" : UNTIL_DAY}
+              onChange={(event) =>
+                setUntil(event.target.value ? addDays(start.day || localDay(new Date()), 365) : undefined)
+              }
+            >
+              <option value="">계속 반복</option>
+              <option value={UNTIL_DAY}>날짜 정하기</option>
+            </select>
+          </label>
+          {until !== undefined && (
+            <label>
+              끝나는 날
+              <input type="date" value={until} onChange={(event) => setUntil(event.target.value)} />
+            </label>
+          )}
+        </>
+      )}
       <p className="more">
         <button
           type="button"
@@ -426,25 +465,10 @@ export function EventForm(props: EventFormProps) {
           onKeyDown={ignoreHeldKey}
           onClick={() => setIsMoreOpen(!isMoreOpen)}
         >
-          반복·알림·장소·메모·캘린더
+          알림·장소·메모·캘린더
         </button>
       </p>
       <div className="wide extras" hidden={!isMoreOpen}>
-        {/* An occurrence that was changed on its own has no repeats, and cannot leave the calendar of its series. */}
-        {!edited?.event.isDetached && (
-          <label>
-            반복
-            <select value={repeat} onChange={(event) => setRepeat(event.target.value as RepeatChoice)}>
-              <option value="none">없음</option>
-              {oldRepeat === KEPT && <option value={KEPT}>그대로 두기</option>}
-              {REPEATS.map(([every, name]) => (
-                <option key={every} value={every}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
         <label>
           알림
           <select
@@ -464,35 +488,10 @@ export function EventForm(props: EventFormProps) {
           </select>
         </label>
         {/* A list on a phone has no room for these. */}
-        {edited?.recurrence && oldRepeat === KEPT && (
-          <p className="wide now">지금 반복: {formatRecurrence(edited.recurrence)}</p>
-        )}
         {edited && oldAlert === KEPT && (
           <p className="wide now">
             지금 알림: {edited.alerts.map((alert) => formatAlert(alert, isAllDay)).join(", ")}
           </p>
-        )}
-        {repeats && (
-          <>
-            <label>
-              반복 끝
-              <select
-                value={until === undefined ? "" : UNTIL_DAY}
-                onChange={(event) =>
-                  setUntil(event.target.value ? addDays(start.day || localDay(new Date()), 365) : undefined)
-                }
-              >
-                <option value="">계속 반복</option>
-                <option value={UNTIL_DAY}>날짜 정하기</option>
-              </select>
-            </label>
-            {until !== undefined && (
-              <label>
-                끝나는 날
-                <input type="date" value={until} onChange={(event) => setUntil(event.target.value)} />
-              </label>
-            )}
-          </>
         )}
         <label className="wide">
           장소

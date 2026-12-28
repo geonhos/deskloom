@@ -455,6 +455,18 @@ test("an event is added with repeats that end and an alert, and the next one sta
   expect(field("반복 끝")).toBeUndefined();
 });
 
+test("a daily event is added without opening what is folded", async () => {
+  await open();
+  await fill("새 할 일이나 일정", "약");
+  const isInSight = (name: string) => field(name)?.closest("[hidden]") === null;
+  expect(["반복", "반복 끝", "알림"].map(isInSight)).toEqual([true, false, false]);
+  await fill("반복", "daily");
+  expect(["반복", "반복 끝", "알림"].map(isInSight)).toEqual([true, true, false]);
+  await submit();
+
+  expect(added).toMatchObject([{ title: "약", repeats: { every: "daily", until: null } }]);
+});
+
 test("an all-day event has alerts in the morning, and keeps the choice that was made for a time", async () => {
   await open();
   await fill("알림", "-600");
