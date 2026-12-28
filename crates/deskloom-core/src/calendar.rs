@@ -16,6 +16,11 @@ pub trait CalendarProvider: Send + Sync {
     fn request_access(&self, kind: AccessKind) -> Result<AccessStatus, CalendarError>;
     /// Events that overlap the range, with recurrences expanded, ordered by start.
     fn events(&self, range: &EventRange) -> Result<Vec<Event>, CalendarError>;
+    /// Fails with [`ErrorCode::Conflict`] if there is no occurrence with the id, the original place
+    /// and the time of `seen` any more.
+    fn event_details(&self, seen: &Event) -> Result<EventDetails, CalendarError>;
+    /// The day that weeks begin with in the settings of the system. 0 is Sunday.
+    fn first_weekday(&self) -> Result<u8, CalendarError>;
     /// The calendars that take new events. One of them is the default, unless there are none.
     fn event_calendars(&self) -> Result<Vec<EventCalendar>, CalendarError>;
     /// Fails with [`ErrorCode::NoCalendar`] if the chosen calendar is gone, or if there is none.
@@ -101,6 +106,9 @@ impl EventRange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
+    /// `eventIdentifier`. Tells the copies of an event in two calendars apart, but the occurrences of
+    /// a recurring event share it. Only for this device.
+    pub id: String,
     /// `calendarItemExternalIdentifier`. Shared by all occurrences of a recurring event.
     pub external_id: Option<String>,
     pub title: String,
@@ -123,6 +131,66 @@ impl Event {
             occurrence_date: self.occurrence_date,
         })
     }
+}
+
+/// What the user sees of one occurrence when it is opened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventDetails {
+    pub event: Event,
+    pub calendar_id: String,
+    pub location: Option<String>,
+    pub notes: Option<String>,
+    /// Any address, not only that of a web page.
+    pub link: Option<String>,
+    /// `None` also for a changed occurrence, which has no rule of its own.
+    pub recurrence: Option<Recurrence>,
+    pub alerts: Vec<Alert>,
+}
+
+/// How a series repeats. Lists that are empty limit nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recurrence {
+    pub every: Repeat,
+    /// 2 is every other time.
+    pub interval: u32,
+    pub weekdays: Vec<RecurrenceWeekday>,
+    /// Negative ones count from the end of the month.
+    pub month_days: Vec<i32>,
+    pub months: Vec<u32>,
+    /// Whether the rule has parts that are not here.
+    pub has_more: bool,
+    /// The last day on which it can take place.
+    pub until: Option<NaiveDate>,
+    /// How often it takes place in all.
+    pub count: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecurrenceWeekday {
+    /// 0 is Sunday.
+    pub weekday: u8,
+    /// 1 is the first one in the month or the year, -1 the last one, and 0 every one.
+    pub week: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Alert {
+    /// Seconds after the start, so before it if negative. An all-day event starts at midnight.
+    Offset {
+        seconds: i64,
+    },
+    At {
+        at: DateTime<Utc>,
+    },
+    /// On arriving at or leaving a place.
+    Place,
 }
 
 /// Tells the occurrences of a recurring event apart.
@@ -386,6 +454,10 @@ impl NewEvent {
 
     pub fn calendar_id(&self) -> Option<&str> {
         self.calendar_id.as_deref()
+    }
+
+    pub fn notes(&self) -> Option<&str> {
+        self.notes.as_deref()
     }
 
     pub fn url(&self) -> Option<&str> {
@@ -708,6 +780,7 @@ mod tests {
     #[test]
     fn occurrences_of_one_series_differ_and_a_moved_one_keeps_its_identity() {
         let occurrence = |start: &str, original: &str| Event {
+            id: "id".into(),
             external_id: Some("series".into()),
             title: "회의".into(),
             calendar_name: "업무".into(),

@@ -61,6 +61,10 @@ beforeEach(async () => {
       if (command === "list_today_goal_tasks") return { tasks, unreadable: 0 };
       if (command === "list_goals") return { goals, unreadable: 0 };
       if (command === "list_events") return events;
+      if (command === "event_details") {
+        const { event } = args as { event: object };
+        return { event, calendarId: "c", location: "본관 3층", notes: null, link: null, recurrence: null, alerts: [] };
+      }
       if (command === "list_today_reminders") return { access: "fullAccess", reminders };
       if (command === "list_todos") return Promise.resolve(late).then(() => ({ todos, unreadable: 0 }));
       if (command === "calendar_access") return { events: "fullAccess", reminders: "fullAccess" };
@@ -371,12 +375,16 @@ test("a found todo gets the focus from a goal that was opened from a task", asyn
   expect(document.activeElement!.textContent).toBe("우유");
 });
 
-test("a found event shows the events of the next days", async () => {
-  const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+test("a found event shows its day with the event open", async () => {
+  const time = { kind: "timed", start: "2025-02-14T01:00:00Z", end: "2025-02-14T02:00:00Z", timeZone: null };
   const event = {
+    id: "e",
     title: "우유 회의",
     calendarName: "업무",
-    time: { kind: "timed", start: tomorrow, end: tomorrow, timeZone: null },
+    time,
+    occurrenceDate: time.start,
+    isDetached: false,
+    isRecurring: false,
   };
   events = [event];
   await act(async () => void window.dispatchEvent(new Event("focus")));
@@ -389,7 +397,13 @@ test("a found event shows the events of the next days", async () => {
   expect(searchBox()).toBeNull();
   expect(document.querySelector(".event")!.textContent).toContain("우유 회의");
   expect(document.querySelector(".event")!.closest("[hidden]")).toBeNull();
-  expect(document.activeElement!.textContent).toBe("앞으로 7일 1개");
+  expect(document.querySelector("[aria-selected=true] button")!.getAttribute("aria-label")).toBe(
+    "2월 14일 금요일, 일정 1개",
+  );
+  const row = document.querySelector(".event")!;
+  expect(document.activeElement).toBe(row);
+  expect(row.getAttribute("aria-expanded")).toBe("true");
+  expect(document.querySelector(".facts")!.textContent).toContain("본관 3층");
 });
 
 test("the arrow keys move between the search box and the results", async () => {

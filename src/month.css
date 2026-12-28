@@ -1,0 +1,183 @@
+.month-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.month-head h3 {
+  margin: 0 auto 0 0;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.month-head button[aria-label] {
+  width: 36px;
+  padding: 0;
+  font-size: 20px;
+}
+
+.month {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.month th {
+  height: 28px;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.month td {
+  padding: 0;
+}
+
+.month button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  height: 44px;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  font-variant-numeric: tabular-nums;
+}
+
+.month .outside {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.month button[aria-current] {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.month [aria-selected="true"] button,
+.month [aria-selected="true"] button:hover {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* The dots keep their place, so that the numbers stand on one line. */
+.dots {
+  display: flex;
+  gap: 3px;
+  height: 4px;
+}
+
+.dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.outside .dots i {
+  opacity: 0.6;
+}
+
+[aria-selected="true"] .dots i {
+  background: currentColor;
+}
+
+.event-row {
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.event-row.open .title {
+  font-weight: 600;
+}
+
+.facts {
+  display: grid;
+  gap: 4px;
+  padding: 8px 0 12px;
+}
+
+.facts > div {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.facts dt {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.facts dd {
+  white-space: pre-line;
+}
+
+.facts .link {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.facts .there {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+@media (max-width: 600px) {
+  /* Seven targets of 44px, also where the margins of the page have to give way for them. */
+  .month {
+    width: max(100%, 308px);
+    margin-inline: min(0px, (100% - 308px) / 2);
+  }
+
+  .month-head button {
+    min-width: 44px;
+    height: 44px;
+  }
+
+  .calendar .more button,
+  .event {
+    min-height: 44px;
+  }
+
+  .calendar .link {
+    margin: -11px 0;
+    padding: 11px 0;
+  }
+}
+
+@media (pointer: coarse) {
+  .month-head button {
+    min-width: 44px;
+    height: 44px;
+  }
+
+  .event {
+    min-height: 44px;
+  }
+
+  .calendar .link {
+    margin: -11px 0;
+    padding: 11px 0;
+  }
+}
+
+/* The calendar and the todos stand side by side. */
+@media (min-width: 900px) {
+  .screen.agenda {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    column-gap: 48px;
+    max-width: none;
+  }
+
+  .screen.agenda > h1 {
+    grid-column: 1 / -1;
+    margin-bottom: 0;
+  }
+}

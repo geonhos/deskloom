@@ -321,8 +321,8 @@ mod tests {
 
     use super::*;
     use crate::calendar::{
-        Access, AccessKind, CalendarError, ErrorCode, EventCalendar, Moment, NewEvent, NewReminder,
-        ReminderList,
+        Access, AccessKind, CalendarError, ErrorCode, EventCalendar, EventDetails, Moment,
+        NewEvent, NewReminder, ReminderList,
     };
     use crate::fake::FakeCalendar;
 
@@ -471,6 +471,7 @@ mod tests {
 
     fn event(title: &str, start: &str, series: Option<&str>) -> Event {
         Event {
+            id: series.unwrap_or(title).to_owned(),
             external_id: series.map(str::to_owned),
             title: title.into(),
             calendar_name: "업무".into(),
@@ -551,6 +552,12 @@ mod tests {
         }
         fn events(&self, _: &EventRange) -> Result<Vec<Event>, CalendarError> {
             Err(CalendarError::new(ErrorCode::EventKit, ""))
+        }
+        fn event_details(&self, _: &Event) -> Result<EventDetails, CalendarError> {
+            unreachable!()
+        }
+        fn first_weekday(&self) -> Result<u8, CalendarError> {
+            unreachable!()
         }
         fn incomplete_reminders(&self) -> Result<Vec<Reminder>, CalendarError> {
             Err(CalendarError::new(ErrorCode::EventKit, ""))

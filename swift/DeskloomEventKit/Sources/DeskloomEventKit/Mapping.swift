@@ -32,6 +32,46 @@ extension EventTime {
     }
 }
 
+extension EventTime {
+    /// For an all-day event, the midnight that starts its first day.
+    func start(local: TimeZone) -> Date {
+        switch self {
+        case .timed(let start, _, _): start
+        case .allDay(let firstDay, _): firstDay.midnight(after: 0, in: local)
+        }
+    }
+}
+
+extension Alert: Comparable {
+    /// Those before the start first, then the fixed times, then the places.
+    public static func < (one: Alert, other: Alert) -> Bool { one.order < other.order }
+
+    private var order: (Int, Double) {
+        switch self {
+        case .offset(let seconds): (0, Double(seconds))
+        case .at(let date): (1, date.timeIntervalSince1970)
+        case .place: (2, 0)
+        }
+    }
+}
+
+extension CalendarDay {
+    /// The start of the day that is `days` later.
+    func midnight(after days: Int, in local: TimeZone) -> Date {
+        let calendar = Calendar.gregorian(in: local)
+        // Noon exists on every day, midnight does not.
+        let noon = calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
+        return calendar.startOfDay(for: calendar.date(byAdding: .day, value: days, to: noon)!)
+    }
+}
+
+extension CalendarEvent {
+    /// Whether this is the one that the user saw, at the place where it was.
+    func isSameOccurrence(as seen: CalendarEvent) -> Bool {
+        !id.isEmpty && id == seen.id && occurrenceDate == seen.occurrenceDate && time == seen.time
+    }
+}
+
 /// What the start of an event is tied to.
 enum Timing {
     case allDay, floating, zoned
@@ -114,15 +154,8 @@ extension NewEvent {
             }
             return (title, start, end, false, try identifier.map(namedTimeZone), link)
         case .allDay(let firstDay, let lastDay):
-            let calendar = Calendar.gregorian(in: local)
-            func midnight(_ day: CalendarDay, after days: Int) -> Date {
-                // Noon exists on every day, midnight does not.
-                let noon = calendar.date(
-                    from: DateComponents(year: day.year, month: day.month, day: day.day, hour: 12))!
-                return calendar.startOfDay(for: calendar.date(byAdding: .day, value: days, to: noon)!)
-            }
-            let start = midnight(firstDay, after: 0)
-            let end = midnight(lastDay, after: 1).addingTimeInterval(-1)
+            let start = firstDay.midnight(after: 0, in: local)
+            let end = lastDay.midnight(after: 1, in: local).addingTimeInterval(-1)
             guard end > start else {
                 throw CalendarError(.invalidInput, "the last day must not be before the first")
             }

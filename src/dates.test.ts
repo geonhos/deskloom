@@ -4,6 +4,7 @@ import type { CalendarEvent, EventTime } from "./calendar.ts";
 import { dueFromInput, formatEventTime, groupByDay, weeksUntil } from "./dates.ts";
 
 const event = (title: string, time: EventTime): CalendarEvent => ({
+  id: title,
   externalId: title,
   title,
   calendarName: "개인",

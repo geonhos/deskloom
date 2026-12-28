@@ -8,7 +8,8 @@ use std::time::SystemTime;
 use chrono::{DateTime, Utc};
 use deskloom_core::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, Due, ErrorCode, Event,
-    EventCalendar, EventRange, EventTime, NewEvent, NewReminder, Reminder, ReminderList, Repeat,
+    EventCalendar, EventDetails, EventRange, EventTime, NewEvent, NewReminder, Reminder,
+    ReminderList, Repeat,
 };
 use deskloom_core::goal::{GoalStore, TrashedGoal};
 use deskloom_core::memo::{Memo, MemoStore, TrashedMemo};
@@ -42,6 +43,8 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             calendar_access,
             request_calendar_access,
             list_events,
+            event_details,
+            first_weekday,
             list_event_calendars,
             add_event,
             list_reminder_lists,
@@ -125,6 +128,21 @@ async fn list_events(
 ) -> Result<Vec<Event>, CalendarError> {
     let range = EventRange::new(start.0?, end.0?)?;
     blocking(&provider, move |provider| provider.events(&range)).await
+}
+
+/// `event` is the version on screen.
+#[tauri::command]
+async fn event_details(
+    provider: State<'_, Provider>,
+    event: Arg<Event>,
+) -> Result<EventDetails, CalendarError> {
+    let event = event.0?;
+    blocking(&provider, move |provider| provider.event_details(&event)).await
+}
+
+#[tauri::command]
+async fn first_weekday(provider: State<'_, Provider>) -> Result<u8, CalendarError> {
+    blocking(&provider, |provider| provider.first_weekday()).await
 }
 
 #[tauri::command]
@@ -688,7 +706,7 @@ mod tests {
         assert_eq!(
             added,
             json!({
-                "externalId": "fake-event-1", "title": "휴가", "calendarName": "개인", "time": time,
+                "id": "fake-event-1", "externalId": "fake-event-1", "title": "휴가", "calendarName": "개인", "time": time,
                 "occurrenceDate": "2026-03-10", "isDetached": false, "isRecurring": false
             })
         );
@@ -750,9 +768,9 @@ mod tests {
     }
 
     #[test]
-    fn events_are_listed_for_the_requested_range_and_bad_ranges_are_rejected() {
+    fn events_are_listed_for_the_requested_range_and_one_is_opened_as_it_was_listed() {
         let event = json!({
-            "externalId": "a", "title": "휴가", "calendarName": "개인",
+            "id": "1", "externalId": "a", "title": "휴가", "calendarName": "개인",
             "time": { "kind": "allDay", "firstDay": "2026-03-10", "lastDay": "2026-03-12" },
             "occurrenceDate": "2026-03-10", "isDetached": false, "isRecurring": false
         });
@@ -777,6 +795,15 @@ mod tests {
             list("2026-03-20T00:00:00.000Z", "2026-03-13T00:00:00.000Z").unwrap_err()["code"],
             "invalidRange"
         );
+
+        let details = invoke(&window, "event_details", json!({ "event": event })).unwrap();
+        assert_eq!(details["event"], event);
+        assert_eq!(details["calendarId"], "calendar-1");
+        let mut moved = event.clone();
+        moved["time"]["lastDay"] = json!("2026-03-13");
+        let error = invoke(&window, "event_details", json!({ "event": moved })).unwrap_err();
+        assert_eq!(error["code"], "conflict");
+        assert_eq!(invoke(&window, "first_weekday", json!({})), Ok(json!(0)));
     }
 
     fn memo_window(root: &Path) -> WebviewWindow<MockRuntime> {

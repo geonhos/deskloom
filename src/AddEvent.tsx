@@ -34,9 +34,15 @@ function movedEnd(base: Base, start: Point): Point {
   return start.day && days >= 0 ? { ...base.end, day: addDays(start.day, days) } : base.end;
 }
 
-type AddEventProps = { version: number; isShown: boolean; onAdded: () => void };
+type AddEventProps = {
+  version: number;
+  isShown: boolean;
+  /** The day that is offered, `YYYY-MM-DD`, if it is not today. */
+  day: string | undefined;
+  onAdded: () => void;
+};
 
-export function AddEvent({ version, isShown, onAdded }: AddEventProps) {
+export function AddEvent({ version, isShown, day, onAdded }: AddEventProps) {
   const { data: calendars, error: calendarsError, reload: reloadCalendars } = useLoad(listEventCalendars, version);
   /** Stays as it is when the calendars change, so that an event never goes to one the user did not see. */
   const [calendarId, setCalendarId] = useState<string>();
@@ -49,7 +55,7 @@ export function AddEvent({ version, isShown, onAdded }: AddEventProps) {
   /** The times that were shown when the title was begun. They stay while there is one. */
   const [held, setHeld] = useState<Times>();
   // Until then the times follow the clock.
-  const fromNow = held ?? defaultTimes(new Date());
+  const fromNow = held ?? defaultTimes(day ? new Date(`${day}T08:00`) : new Date());
   const { start, end } = chosen ?? (isAllDay ? toDays(fromNow) : fromNow);
   const setTimes = (times: Times) => setChosen(times);
   const [isSaving, setIsSaving] = useState(false);

@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use deskloom_core::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, ErrorCode, Event,
-    EventCalendar, EventRange, NewEvent, NewReminder, Reminder, ReminderList,
+    EventCalendar, EventDetails, EventRange, NewEvent, NewReminder, Reminder, ReminderList,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use swift_rs::{autoreleasepool, swift, SRString};
@@ -18,6 +18,8 @@ use swift_rs::{autoreleasepool, swift, SRString};
 swift!(fn deskloom_access() -> SRString);
 swift!(fn deskloom_request_access(kind: &SRString) -> SRString);
 swift!(fn deskloom_events(range: &SRString) -> SRString);
+swift!(fn deskloom_event_details(seen: &SRString) -> SRString);
+swift!(fn deskloom_first_weekday() -> SRString);
 swift!(fn deskloom_event_calendars() -> SRString);
 swift!(fn deskloom_add_event(event: &SRString) -> SRString);
 swift!(fn deskloom_incomplete_reminders() -> SRString);
@@ -43,6 +45,14 @@ impl CalendarProvider for EventKitCalendar {
 
     fn events(&self, range: &EventRange) -> Result<Vec<Event>, CalendarError> {
         call_with(range, |json| unsafe { deskloom_events(json) })
+    }
+
+    fn event_details(&self, seen: &Event) -> Result<EventDetails, CalendarError> {
+        call_with(seen, |json| unsafe { deskloom_event_details(json) })
+    }
+
+    fn first_weekday(&self) -> Result<u8, CalendarError> {
+        call(|| unsafe { deskloom_first_weekday() })
     }
 
     fn event_calendars(&self) -> Result<Vec<EventCalendar>, CalendarError> {
@@ -135,7 +145,9 @@ fn decode<T: DeserializeOwned>(json: &str) -> Result<T, CalendarError> {
 
 #[cfg(test)]
 mod tests {
-    use deskloom_core::calendar::{Due, EventTime, Moment, Repeat};
+    use deskloom_core::calendar::{
+        Alert, Due, EventTime, Moment, Recurrence, RecurrenceWeekday, Repeat,
+    };
 
     use super::*;
 
@@ -143,16 +155,16 @@ mod tests {
     fn decodes_timed_all_day_floating_and_fixed_offset_events() {
         let events: Vec<Event> = decode(
             r#"{"ok":[
-                {"externalId":"a","title":"회의","calendarName":"업무","isDetached":true,"isRecurring":true,
+                {"id":"1","externalId":"a","title":"회의","calendarName":"업무","isDetached":true,"isRecurring":true,
                  "time":{"kind":"timed","start":"2026-03-10T05:00:00Z","end":"2026-03-10T06:00:00Z","timeZone":"Asia/Seoul"},
                  "occurrenceDate":"2026-03-09T01:00:00Z","url":"https://exam.example/a"},
-                {"externalId":null,"title":"휴가","calendarName":"개인","isDetached":false,"isRecurring":false,
+                {"id":"2","externalId":null,"title":"휴가","calendarName":"개인","isDetached":false,"isRecurring":false,
                  "time":{"kind":"allDay","firstDay":"2026-03-10","lastDay":"2026-03-12"},
                  "occurrenceDate":"2026-03-10"},
-                {"externalId":"c","title":"약","calendarName":"개인","isDetached":false,"isRecurring":false,
+                {"id":"3","externalId":"c","title":"약","calendarName":"개인","isDetached":false,"isRecurring":false,
                  "time":{"kind":"timed","start":"2026-03-11T00:00:00Z","end":"2026-03-11T00:30:00Z","timeZone":null},
                  "occurrenceDate":"2026-03-11T09:00:00"},
-                {"externalId":"d","title":"통화","calendarName":"업무","isDetached":false,"isRecurring":false,
+                {"id":"4","externalId":"d","title":"통화","calendarName":"업무","isDetached":false,"isRecurring":false,
                  "time":{"kind":"timed","start":"2026-03-12T00:00:00Z","end":"2026-03-12T00:30:00Z","timeZone":"GMT+0900"},
                  "occurrenceDate":"2026-03-12T00:00:00Z"}
             ]}"#,
@@ -162,6 +174,7 @@ mod tests {
         assert_eq!(
             events[0],
             Event {
+                id: "1".into(),
                 external_id: Some("a".into()),
                 title: "회의".into(),
                 calendar_name: "업무".into(),
@@ -207,6 +220,51 @@ mod tests {
                 end: "2026-03-12T00:30:00Z".parse().unwrap(),
                 time_zone: Some("GMT+0900".into()),
             }
+        );
+    }
+
+    #[test]
+    fn decodes_the_details_of_an_event() {
+        let details: EventDetails = decode(
+            r#"{"ok":{
+                "event":{"id":"1","externalId":"a","title":"회의","calendarName":"업무","isDetached":false,"isRecurring":true,
+                    "time":{"kind":"allDay","firstDay":"2026-03-10","lastDay":"2026-03-10"},"occurrenceDate":"2026-03-10"},
+                "calendarId":"c","location":"본관",
+                "recurrence":{"every":"monthly","interval":2,"weekdays":[{"weekday":2,"week":-1}],"monthDays":[],"months":[],
+                    "hasMore":false,"until":"2026-12-31"},
+                "alerts":[{"kind":"offset","seconds":-600},{"kind":"at","at":"2026-03-09T00:00:00Z"},{"kind":"place"}]
+            }}"#,
+        )
+        .unwrap();
+
+        assert_eq!(details.event.id, "1");
+        assert_eq!(details.location.as_deref(), Some("본관"));
+        assert_eq!((details.notes, details.link), (None, None));
+        assert_eq!(
+            details.recurrence,
+            Some(Recurrence {
+                every: Repeat::Monthly,
+                interval: 2,
+                weekdays: vec![RecurrenceWeekday {
+                    weekday: 2,
+                    week: -1
+                }],
+                month_days: vec![],
+                months: vec![],
+                has_more: false,
+                until: Some("2026-12-31".parse().unwrap()),
+                count: None,
+            })
+        );
+        assert_eq!(
+            details.alerts,
+            [
+                Alert::Offset { seconds: -600 },
+                Alert::At {
+                    at: "2026-03-09T00:00:00Z".parse().unwrap()
+                },
+                Alert::Place,
+            ]
         );
     }
 
@@ -347,6 +405,11 @@ mod tests {
     fn swift_answers_an_unreadable_request_with_a_typed_error() {
         let error = call_with::<Vec<Event>>(&"읽을 수 없음", |json| unsafe {
             deskloom_events(json)
+        })
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        let error = call_with::<EventDetails>(&"읽을 수 없음", |json| unsafe {
+            deskloom_event_details(json)
         })
         .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidInput);

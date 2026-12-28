@@ -7,6 +7,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
+import type { CalendarEvent } from "./calendar.ts";
 import { formatDue, formatUpdated } from "./dates.ts";
 import { reminderKey } from "./DeleteReminder.tsx";
 import {
@@ -183,10 +184,10 @@ type SearchProps = {
   onOpenMemo: (memo: MemoHit) => void;
   /** Gets the key that the list knows the todo or the reminder by. */
   onOpenItem: (key: string) => void;
-  onOpenEvents: () => void;
+  onOpenEvent: (event: CalendarEvent) => void;
 };
 
-export function Search({ version, onClose, onOpenMemo, onOpenItem, onOpenEvents }: SearchProps) {
+export function Search({ version, onClose, onOpenMemo, onOpenItem, onOpenEvent }: SearchProps) {
   const [query, setQuery] = useState("");
   const files = useAnswer(searchFiles, query, version);
   const calendarQuery = useSettled(query, CALENDAR_DELAY_MS);
@@ -288,7 +289,7 @@ export function Search({ version, onClose, onOpenMemo, onOpenItem, onOpenEvents 
           </>
         )}
       </Results>
-      <Results kind="events" group={calendar.results?.events} onOpen={onOpenEvents}>
+      <Results kind="events" group={calendar.results?.events} onOpen={onOpenEvent}>
         {({ title, time, calendarName, isRecurring }) => (
           <>
             <span className="title">{title || "제목 없음"}</span>

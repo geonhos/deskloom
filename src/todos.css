@@ -46,11 +46,13 @@
 
 /* A fill would start right at the text. */
 .item:hover:enabled,
+.event:hover:enabled,
 .goal-list button:hover:enabled {
   background: transparent;
 }
 
 .item:hover .title,
+.event:hover .title,
 .goal-list button:hover .title {
   color: var(--accent);
 }

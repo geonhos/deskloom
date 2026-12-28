@@ -21,7 +21,7 @@ export function startOfDay(date: Date, days = 0): Date {
 }
 
 /** Reads `YYYY-MM-DD` as a local date. `new Date(text)` would read it as UTC. */
-function parseDay(text: string): Date {
+export function parseDay(text: string): Date {
   const [year, month, day] = text.split("-").map(Number);
   return new Date(year, month - 1, day);
 }

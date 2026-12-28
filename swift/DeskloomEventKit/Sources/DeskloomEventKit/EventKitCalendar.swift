@@ -46,6 +46,32 @@ public final class EventKitCalendar: @unchecked Sendable {
         }
     }
 
+    /// The occurrence that the user saw in a list, with its latest values.
+    public func details(of seen: CalendarEvent) throws -> EventDetails {
+        try withStore(for: .events) { try occurrence(seen, in: $0).details }
+    }
+
+    /// Never another occurrence or a similar event: if not exactly one is as `seen` says, it throws
+    /// `conflict`.
+    private func occurrence(
+        _ seen: CalendarEvent, in store: EKEventStore
+    ) throws -> (event: EKEvent, details: EventDetails) {
+        let start = seen.time.start(local: .current)
+        let predicate = store.predicateForEvents(
+            withStart: start.addingTimeInterval(-86_400), end: start.addingTimeInterval(86_400), calendars: nil)
+        let found = try store.events(matching: predicate)
+            .filter { $0.eventIdentifier == seen.id }
+            .map { event in
+                let details = EventDetails(event, series: seriesTiming(of: event, in: store), local: .current)
+                return (event: event, details: try JSON.written(details))
+            }
+            .filter { $0.details.event.isSameOccurrence(as: seen) }
+        guard found.count == 1 else {
+            throw CalendarError(.conflict, "the event changed or disappeared since it was read")
+        }
+        return found[0]
+    }
+
     /// The calendars that take new events. There can be none.
     public func eventCalendars() throws -> [EventCalendar] {
         try withStore(for: .events) { eventCalendars(in: $0) }
@@ -267,6 +293,8 @@ extension Timing {
 
 extension CalendarEvent {
     init(_ event: EKEvent, series: Timing?, local: TimeZone) {
+        // Nil only for an event that was never saved.
+        id = event.eventIdentifier ?? ""
         externalId = event.calendarItemExternalIdentifier
         title = event.title ?? ""
         calendarName = event.calendar?.title ?? ""
@@ -280,6 +308,59 @@ extension CalendarEvent {
         // A detached occurrence has no rules of its own but still belongs to a series.
         isRecurring = event.hasRecurrenceRules || event.isDetached
         url = event.url?.absoluteString
+    }
+}
+
+extension EventDetails {
+    init(_ event: EKEvent, series: Timing?, local: TimeZone) {
+        self.event = CalendarEvent(event, series: series, local: local)
+        calendarId = event.calendar?.calendarIdentifier ?? ""
+        location = event.location
+        notes = event.notes
+        link = event.url?.absoluteString
+        recurrence = Recurrence(event.recurrenceRules ?? [], local: local)
+        // EventKit gives them in any order.
+        alerts = (event.alarms ?? []).map(Alert.init).sorted()
+    }
+}
+
+extension Recurrence {
+    /// Nil without a rule.
+    init?(_ rules: [EKRecurrenceRule], local: TimeZone) {
+        guard let rule = rules.first else { return nil }
+        var hasMore =
+            rules.count > 1 || rule.daysOfTheYear?.isEmpty == false || rule.weeksOfTheYear?.isEmpty == false
+            || rule.setPositions?.isEmpty == false
+        switch rule.frequency {
+        case .daily: every = .daily
+        case .weekly: every = .weekly
+        case .monthly: every = .monthly
+        case .yearly: every = .yearly
+        @unknown default:
+            every = .daily
+            hasMore = true
+        }
+        self.hasMore = hasMore
+        interval = rule.interval
+        weekdays = (rule.daysOfTheWeek ?? []).map {
+            Weekday(weekday: $0.dayOfTheWeek.rawValue - 1, week: $0.weekNumber)
+        }.sorted { ($0.week, $0.weekday) < ($1.week, $1.weekday) }
+        monthDays = (rule.daysOfTheMonth ?? []).map(\.intValue).sorted()
+        months = (rule.monthsOfTheYear ?? []).map(\.intValue).sorted()
+        until = rule.recurrenceEnd?.endDate.map { CalendarDay(containing: $0, in: local) }
+        count = rule.recurrenceEnd.flatMap { $0.occurrenceCount > 0 ? $0.occurrenceCount : nil }
+    }
+}
+
+extension Alert {
+    init(_ alarm: EKAlarm) {
+        if let date = alarm.absoluteDate {
+            self = .at(date)
+        } else if alarm.structuredLocation != nil, alarm.proximity != .none {
+            self = .place
+        } else {
+            self = .offset(seconds: Int(alarm.relativeOffset))
+        }
     }
 }
 

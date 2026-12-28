@@ -14,6 +14,8 @@ export type EventTime =
   | { kind: "allDay"; firstDay: string; lastDay: string };
 
 export type CalendarEvent = {
+  /** The occurrences of a recurring event share it. */
+  id: string;
   externalId: string | null;
   title: string;
   calendarName: string;
@@ -22,6 +24,42 @@ export type CalendarEvent = {
   occurrenceDate: string;
   isDetached: boolean;
   isRecurring: boolean;
+};
+
+export type Recurrence = {
+  every: Repeat;
+  /** 2 is every other time. */
+  interval: number;
+  /** `weekday` 0 is Sunday. `week` 1 is the first one in the month, -1 the last one, and 0 every one. */
+  weekdays: { weekday: number; week: number }[];
+  /** Negative ones count from the end of the month. */
+  monthDays: number[];
+  months: number[];
+  /** Whether the rule has parts that are not here. */
+  hasMore: boolean;
+  /** The last day on which it can take place. */
+  until: string | null;
+  /** How often it takes place in all. */
+  count: number | null;
+};
+
+export type Alert =
+  /** Seconds after the start, so before it if negative. An all-day event starts at midnight. */
+  | { kind: "offset"; seconds: number }
+  | { kind: "at"; at: string }
+  | { kind: "place" };
+
+/** What is shown of an event when it is opened. */
+export type EventDetails = {
+  event: CalendarEvent;
+  calendarId: string;
+  location: string | null;
+  notes: string | null;
+  /** Any address, not only that of a web page. */
+  link: string | null;
+  /** `null` also for a changed occurrence, which has no rule of its own. */
+  recurrence: Recurrence | null;
+  alerts: Alert[];
 };
 
 export type Due =
@@ -58,6 +96,13 @@ export const requestAccess = (kind: AccessKind) =>
 
 export const listEvents = (start: Date, end: Date) =>
   invoke<CalendarEvent[]>("list_events", { start: start.toISOString(), end: end.toISOString() });
+
+/** Fails with `conflict` if the event is gone or takes place at another time now. */
+export const getEventDetails = (event: CalendarEvent) =>
+  invoke<EventDetails>("event_details", { event });
+
+/** The day that weeks begin with in the settings of the system. 0 is Sunday. */
+export const getFirstWeekday = () => invoke<number>("first_weekday");
 
 /** A calendar that takes new events. */
 export type EventCalendar = ReminderList;
