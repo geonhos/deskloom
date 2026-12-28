@@ -51,18 +51,37 @@ type Base = Times & { field: "day" | "time" };
 /** The end moves along, so that the length stays. An end that is not after the start stays. */
 function movedEnd(base: Base, start: Point): Point {
   if (base.field === "time") {
-    // Without a day there is no length, which compares as false.
     const length = minutesBetween(base.start, base.end);
     return length > 0 ? addMinutes(start, length) : base.end;
   }
   const days = daysBetween(base.start.day, base.end.day);
-  return start.day && days >= 0 ? { ...base.end, day: addDays(start.day, days) } : base.end;
+  return days >= 0 ? { ...base.end, day: addDays(start.day, days) } : base.end;
 }
 
-/** The same times and length, from another day on. */
-function movedTo({ start, end }: Times, day: string): Times {
-  const next = { ...start, day };
-  return { start: next, end: movedEnd({ field: "day", start, end }, next) };
+/** What the form keeps of the times. Both are always whole, so that there is always a length. */
+type Entered = Times & {
+  /** The fields of the days that the user emptied. Nothing is saved until they have a day again. */
+  cleared?: { start?: boolean; end?: boolean };
+  /** What an all-day event gets back if it stops being one. */
+  timed?: Times;
+  base?: Base;
+  /** Neither the user nor another day has changed it. Then it is offered anew when the form opens again. */
+  isOffered?: boolean;
+};
+
+const offeredOn = (day: string): Entered => ({
+  ...defaultTimes(day === localDay(new Date()) ? new Date() : new Date(`${day}T08:00`)),
+  isOffered: true,
+});
+
+/** All of it as many days on. The hours and the length stay. */
+function movedTo({ start, end, timed }: Entered, day: string): Entered {
+  const days = daysBetween(start.day, day);
+  const move = (times: Times) => ({
+    start: { ...times.start, day: addDays(times.start.day, days) },
+    end: { ...times.end, day: addDays(times.end.day, days) },
+  });
+  return { ...move({ start, end }), timed: timed && move(timed) };
 }
 
 /** The clock times of an event. One of whole days has those that it gets if it stops being one. */
@@ -101,8 +120,8 @@ type Adding = {
   formId: string;
   isShown: boolean;
   title: string;
-  /** The day that is offered, `YYYY-MM-DD`, if it is not today. The event moves along with it. */
-  day: string | undefined;
+  /** The day of the entry, `YYYY-MM-DD`. The event moves along with it, and for no other reason. */
+  day: string;
   /** Gets the day that the user gives the start. */
   onDay: (day: string) => void;
   /** Whether it is known where the event can go. */
@@ -144,25 +163,10 @@ export function EventForm(props: EventFormProps) {
   const [editedTitle, setTitle] = useState(edited?.event.title ?? "");
   const title = adding ? adding.title : editedTitle;
   const [isAllDay, setIsAllDay] = useState(wasAllDay);
-  /** What the user set. `timed` is what an all-day event gets back if it stops being one. */
-  const [chosen, setChosen] = useState<(Times & { base?: Base; timed?: Times }) | undefined>(old);
-  /** The times that were shown when the title was begun. They stay while there is one. */
-  const [held, setHeld] = useState<Times>();
-  // Until then the times follow the clock.
-  const fromNow = held ?? defaultTimes(adding?.day ? new Date(`${adding.day}T08:00`) : new Date());
-  const { start, end } = chosen ?? (isAllDay ? toDays(fromNow) : fromNow);
-  const setTimes = (times: Times) => setChosen(times);
-  const isHeld = adding !== undefined && adding.isShown && title.trim() !== "";
-  if (isHeld !== (held !== undefined)) setHeld(isHeld ? fromNow : undefined);
-  const [offeredDay, setOfferedDay] = useState(adding?.day);
-  if (adding && adding.day !== offeredDay) {
-    setOfferedDay(adding.day);
-    setHeld(undefined);
-    const day = adding.day ?? localDay(new Date());
-    if (chosen && chosen.start.day !== day) {
-      setChosen({ ...movedTo(chosen, day), timed: chosen.timed && movedTo(chosen.timed, day) });
-    }
-  }
+  const [times, setTimes] = useState<Entered>(() => old ?? offeredOn(adding?.day ?? localDay(new Date())));
+  /** As the fields show them. */
+  const start = times.cleared?.start ? { ...times.start, day: "" } : times.start;
+  const end = times.cleared?.end ? { ...times.end, day: "" } : times.end;
   const [location, setLocation] = useState(edited?.location ?? "");
   const [notes, setNotes] = useState(edited?.notes ?? "");
   const [oldRepeat, setOldRepeat] = useState(edited ? repeatChoiceOf(edited) : "none");
@@ -192,44 +196,54 @@ export function EventForm(props: EventFormProps) {
   const titleInput = useRef<HTMLInputElement>(null);
   /** The button that saves gets the focus back from the question. */
   const wantsFocus = useRef(false);
-  const [, setHour] = useState(0);
-  const followsClock = !chosen && !held;
+  const [seen, setSeen] = useState(adding);
+  if (adding && (adding.day !== seen?.day || adding.isShown !== seen.isShown)) {
+    setSeen(adding);
+    const isOpened = adding.isShown && !seen?.isShown;
+    if (isOpened && times.isOffered) setTimes(offeredOn(adding.day));
+    else if (start.day !== adding.day) setTimes(movedTo(times, adding.day));
+    // Nothing goes along with the event that is out of sight.
+    if (isOpened && (alert !== "none" || location || notes || calendarId !== defaultCalendar?.id)) setIsMoreOpen(true);
+  }
 
   useEffect(() => titleInput.current?.focus(), []);
 
   const isReady = calendars !== undefined;
   useEffect(() => adding?.onReady(isReady), [isReady]);
 
-  // So that a form that is left empty never offers a time that has passed.
-  useEffect(() => {
-    if (!followsClock) return;
-    const next = new Date();
-    next.setHours(next.getHours() + 1, 0, 0, 0);
-    const timer = window.setTimeout(() => setHour((count) => count + 1), Math.max(next.getTime() - Date.now(), 1000));
-    return () => window.clearTimeout(timer);
-  });
+  function changeStart(field: Base["field"], value: string) {
+    const { base: oldBase, cleared, ...whole } = times;
+    if (field === "day") {
+      if (!value) return setTimes({ ...times, cleared: { ...cleared, start: true } });
+      adding?.onDay(value);
+    }
+    const base = oldBase?.field === field ? oldBase : { field, start: whole.start, end: whole.end };
+    const start = { ...whole.start, [field]: value };
+    setTimes({ start, end: movedEnd(base, start), base, cleared: field === "day" ? { end: cleared?.end } : cleared });
+  }
 
-  function changeStart(field: Base["field"], next: Point) {
-    const base = chosen?.base?.field === field ? chosen.base : { field, start, end };
-    setChosen({ start: next, end: movedEnd(base, next), base });
-    if (field === "day" && next.day) adding?.onDay(next.day);
+  function changeEnd(field: Base["field"], value: string) {
+    const { start, end, cleared } = times;
+    if (field === "day" && !value) return setTimes({ ...times, cleared: { ...cleared, end: true } });
+    setTimes({
+      start,
+      end: { ...end, [field]: value },
+      cleared: field === "day" ? { start: cleared?.start } : cleared,
+    });
   }
 
   /** The next change of the start counts from what is there now. */
-  function forgetBase() {
-    // A date that was cleared has no length to count from.
-    if (start.day) setChosen((current) => current && { ...current, base: undefined });
-  }
+  const forgetBase = () => setTimes((current) => ({ ...current, base: undefined }));
 
   function changeAllDay(checked: boolean) {
     setIsAllDay(checked);
-    if (!chosen || !start.day || !end.day) return;
+    const { start, end, timed, cleared } = times;
     if (checked) {
-      setChosen({ ...toDays({ start, end }), timed: { start, end } });
-    } else if (chosen.timed) {
-      setTimes(chosen.timed);
+      setTimes({ ...toDays({ start, end }), timed: { start, end }, cleared });
+    } else if (timed) {
+      setTimes({ ...timed, cleared });
     } else if (minutesBetween(start, end) <= 0) {
-      setTimes({ start, end: addMinutes(start, 60) });
+      setTimes({ start, end: addMinutes(start, 60), cleared });
     }
   }
 
@@ -392,7 +406,7 @@ export function EventForm(props: EventFormProps) {
           required
           value={start.day}
           onFocus={forgetBase}
-          onChange={(event) => changeStart("day", { ...start, day: event.target.value })}
+          onChange={(event) => changeStart("day", event.target.value)}
         />
       </label>
       {!isAllDay && (
@@ -400,7 +414,7 @@ export function EventForm(props: EventFormProps) {
           label="시작"
           value={start.time}
           onEnter={forgetBase}
-          onChange={(time) => changeStart("time", { ...start, time })}
+          onChange={(time) => changeStart("time", time)}
         />
       )}
       <label>
@@ -409,11 +423,11 @@ export function EventForm(props: EventFormProps) {
           type="date"
           required
           value={end.day}
-          onChange={(event) => setTimes({ start, end: { ...end, day: event.target.value } })}
+          onChange={(event) => changeEnd("day", event.target.value)}
         />
       </label>
       {!isAllDay && (
-        <TimeSelect label="끝" value={end.time} onChange={(time) => setTimes({ start, end: { ...end, time } })} />
+        <TimeSelect label="끝" value={end.time} onChange={(time) => changeEnd("time", time)} />
       )}
       {/* An occurrence that was changed on its own has no repeats, and cannot leave the calendar of its series. */}
       {!edited?.event.isDetached && (

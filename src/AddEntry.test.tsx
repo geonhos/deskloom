@@ -54,12 +54,13 @@ const titleInput = createRef<HTMLInputElement>();
 const nothing = () => {};
 const today = "2026-03-10";
 
-const render = (version = 0, canRemind = true, day = today) =>
+const render = (version = 0, canRemind = true, day?: string) =>
   act(async () =>
     root.render(
       <AddEntry
         version={version}
-        day={day}
+        day={day ?? today}
+        chosenDay={day}
         today={today}
         eventAccess="fullAccess"
         canRemind={canRemind}
@@ -82,8 +83,12 @@ const press = (name: string) =>
 async function open(day?: string) {
   await render(0, true, day);
   await act(async () => titleInput.current!.focus());
+  await openReminder();
+}
+
+async function openReminder() {
   await press("시간 정하기");
-  if (field("넣을 곳").value !== "reminder") await fill("넣을 곳", "reminder");
+  await fill("넣을 곳", "reminder");
 }
 
 type Field = HTMLInputElement | HTMLSelectElement;
@@ -150,7 +155,7 @@ test("a repeat starts today unless a day is chosen, and is off again for the nex
   await fill("반복", "daily");
   await submit();
   expect(added).toMatchObject([{ due: { kind: "date", date: "2026-03-10" }, repeats: "daily" }]);
-  await press("시간 정하기");
+  await openReminder();
   expect(field("반복").value).toBe("");
 
   await fill("새 할 일이나 일정", "관리비");
@@ -180,7 +185,10 @@ test("the default list is chosen first, and the reminder goes to the list that i
   const due = { kind: "date", date: today };
   expect(added).toEqual([{ title: "우유", due, listId: "a", repeats: null }]);
   expect(field("새 할 일이나 일정").value).toBe("");
+  // Which is an event again, until the user says otherwise.
   await press("시간 정하기");
+  expect(field("넣을 곳").value).toBe("event");
+  await fill("넣을 곳", "reminder");
   expect(field("목록").value).toBe("a");
 });
 
@@ -330,4 +338,33 @@ test("a reminder is due on the day on screen, also when a time is chosen after t
   await submit();
 
   expect(added).toMatchObject([{ due: { at: "2026-03-20T00:00:00.000Z" } }]);
+});
+
+test("a second Enter that comes before the first one is drawn adds nothing", async () => {
+  await render();
+  await fill("새 할 일이나 일정", "우유");
+  const form = titleInput.current!.form!;
+  await act(async () => {
+    form.requestSubmit();
+    form.requestSubmit();
+  });
+
+  expect(todos).toHaveLength(1);
+});
+
+test("nothing of a reminder that was left goes into the next one", async () => {
+  await open();
+  await fill("새 할 일이나 일정", "약");
+  await fill("시간", "18");
+  await fill("반복", "daily");
+  await press("할 일로 넣기");
+  await openReminder();
+  expect([field("시간").value, field("반복").value]).toEqual(["18", "daily"]);
+
+  await press("할 일로 넣기");
+  await fill("새 할 일이나 일정", "세금");
+  await press("시간 정하기");
+  expect(field("넣을 곳").value).toBe("event");
+  await fill("넣을 곳", "reminder");
+  expect([field("시간").value, field("반복").value]).toEqual(["", ""]);
 });

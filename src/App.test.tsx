@@ -74,7 +74,7 @@ const button = (text: string) =>
   [...document.querySelectorAll("button")].find((button) => button.textContent === text)!;
 const click = (text: string) => act(async () => button(text).click());
 
-test("the untouched times of a new event are current when the form is shown again", async () => {
+test("the untouched times of a new event are current when the form is opened again", async () => {
   vi.useFakeTimers({ now: new Date("2026-03-10T12:20:00+09:00"), toFake: ["Date"] });
   await render(<App />);
   await act(async () => document.querySelector<HTMLElement>(".add-entry input")!.focus());
@@ -85,7 +85,11 @@ test("the untouched times of a new event are current when the form is shown agai
 
   vi.setSystemTime(new Date("2026-03-11T08:10:00+09:00"));
   await click("일정");
+  // An open form does not change on its own.
+  expect(day()).toBe("2026-03-10");
 
+  await click("할 일로 넣기");
+  await click("시간 정하기");
   expect(day()).toBe("2026-03-11");
   vi.useRealTimers();
 });

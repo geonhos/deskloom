@@ -16,6 +16,8 @@ type AddEntryProps = {
   version: number;
   /** The day of the list on screen, `YYYY-MM-DD`. */
   day: string;
+  /** The same if the user chose it, and nothing if it is today for that reason only. */
+  chosenDay: string | undefined;
   today: string;
   /** The access to the calendar. */
   eventAccess: AccessStatus | undefined;
@@ -39,22 +41,28 @@ type AddEntryProps = {
  * or a reminder. The rest shows while the field is in use or something is filled in.
  */
 export function AddEntry(props: AddEntryProps) {
-  const { version, day, today, eventAccess, canRemind, isWriting, write, titleInput } = props;
+  const { version, day, chosenDay, today, eventAccess, canRemind, isWriting, write, titleInput } = props;
   const { onSubmit, onAdded, onReminderAdded, onEventAdded, onAccess } = props;
   const [title, setTitle] = useState("");
   /** What the user set. */
   const [chosenDate, setDate] = useState<string>();
   const [kind, setKind] = useState<Kind>("todo");
-  /** What a time is for. It stays while the entry is a todo. */
+  /** What the time of this entry is for. */
   const [timedKind, setTimedKind] = useState<"event" | "reminder">("event");
   // Mounted when it is first needed, and then kept with what is in it.
   const [hasEventForm, setHasEventForm] = useState(false);
   const [isEventReady, setIsEventReady] = useState(false);
   const isReminder = kind === "reminder";
   const isEvent = kind === "event";
+  /** The day on screen when the time was asked for, or that the user chose since. The clock never moves it. */
+  const [timedDay, setTimedDay] = useState(day);
+  const [seenDay, setSeenDay] = useState(chosenDay);
+  if (chosenDay !== seenDay) {
+    setSeenDay(chosenDay);
+    setTimedDay(day);
+  }
   // Until the user sets one it is the day on screen, and a todo of today needs none.
-  const date = chosenDate ?? (kind === "todo" && day === today ? "" : day);
-  const eventDay = date || day;
+  const date = chosenDate ?? (kind !== "todo" ? timedDay : day === today ? "" : day);
   const canAddEvents = eventAccess === "fullAccess";
   const {
     data: lists,
@@ -98,10 +106,13 @@ export function AddEntry(props: AddEntryProps) {
     };
   }, [isEntered]);
 
-  function changeKind(kind: Kind) {
-    setKind(kind);
-    if (kind !== "todo") setTimedKind(kind);
-    if (kind === "event") setHasEventForm(true);
+  function changeKind(next: Kind) {
+    if (kind === "todo") setTimedDay(day);
+    setKind(next);
+    // WebKit does not focus a button on a click.
+    setIsEntered(true);
+    if (next !== "todo") setTimedKind(next);
+    if (next === "event") setHasEventForm(true);
     setFailure(undefined);
   }
 
@@ -112,19 +123,25 @@ export function AddEntry(props: AddEntryProps) {
 
   /** A time and a repeat need a day. */
   function needDay() {
-    if (!date) setDate(day);
+    if (!date) setDate(timedDay);
+  }
+
+  /** Drops all that belongs to a time. */
+  function forgetTime() {
+    setTimedKind("event");
+    setTime("");
+    setRepeats("");
+    // With all that was in it.
+    setHasEventForm(false);
+    setIsEventReady(false);
   }
 
   /** The next entry begins as a todo again. */
   function clear() {
     setTitle("");
     setDate(undefined);
-    setTime("");
-    setRepeats("");
     setKind("todo");
-    // With all that was in it.
-    setHasEventForm(false);
-    setIsEventReady(false);
+    forgetTime();
     if (mayMoveFocus(part.current)) titleInput.current?.focus();
   }
 
@@ -178,6 +195,8 @@ export function AddEntry(props: AddEntryProps) {
         readOnly={isBusy}
         onChange={(event) => {
           setTitle(event.target.value);
+          // What is out of sight was for the title that it was left with.
+          if (kind === "todo") forgetTime();
           setIsEntered(true);
         }}
         onKeyDown={(event) => {
@@ -268,7 +287,7 @@ export function AddEntry(props: AddEntryProps) {
               formId: "add-event",
               isShown: isEvent,
               title,
-              day: eventDay === today ? undefined : eventDay,
+              day: date || timedDay,
               onDay: setDate,
               onReady: setIsEventReady,
             }}

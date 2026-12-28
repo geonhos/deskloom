@@ -32,6 +32,9 @@ test.each([
   // The clocks go from 02:00 to 03:00.
   ["2027-03-14T00:20:00-05:00", at("2027-03-14", "01:00"), at("2027-03-14", "03:00")],
   ["2027-03-14T01:20:00-05:00", at("2027-03-14", "03:00"), at("2027-03-14", "04:00")],
+  // It stays on its day.
+  ["2026-12-31T22:59:00-05:00", at("2026-12-31", "23:00"), at("2027-01-01", "00:00")],
+  ["2026-12-31T23:00:00-05:00", at("2026-12-31", "23:00"), at("2027-01-01", "00:00")],
 ])("the default times at %s exist and are in order", (now, start, end) => {
   vi.stubEnv("TZ", "America/New_York");
   expect(defaultTimes(new Date(now))).toEqual({ start, end });

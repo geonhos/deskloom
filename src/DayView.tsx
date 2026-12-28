@@ -237,6 +237,7 @@ export function DayView(props: DayViewProps) {
         <AddEntry
           version={fileVersion}
           day={day}
+          chosenDay={chosen}
           today={today}
           eventAccess={status}
           onAccess={onChange}

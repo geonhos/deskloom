@@ -51,12 +51,17 @@ export function exists(point: Point): boolean {
   return found.day === point.day && found.time === point.time;
 }
 
-/** From the next full hour, for one hour. A time that the clocks skip moves an hour on. */
+/**
+ * From the next full hour of the same day, or else from the last one, for one hour. A time that the
+ * clocks skip moves an hour on.
+ */
 export function defaultTimes(now: Date): { start: Point; end: Point } {
   const hourLater = (point: Point) => {
     const next = addMinutes(point, 60);
     return exists(next) ? next : addMinutes(next, 60);
   };
-  const start = hourLater({ ...local(now), time: `${pad(now.getHours())}:00` });
+  const hour = { ...local(now), time: `${pad(now.getHours())}:00` };
+  const next = hourLater(hour);
+  const start = next.day === hour.day ? next : hour;
   return { start, end: hourLater(start) };
 }
