@@ -32,7 +32,7 @@ export function App() {
   const { kept, setKept } = keptState;
   /** Set by the memo view, which knows the unsaved text. */
   const tidiedRef = useRef<(change?: MemoChange) => void>(undefined);
-  const tidies = useTidies((change) => tidiedRef.current?.(change));
+  const tidies = useTidies(memos.data?.memos, (change) => tidiedRef.current?.(change));
   const [view, setView] = useState<keyof typeof VIEWS>("home");
   const search = useSearch();
   const { isSearching, close: closeSearch } = search;
@@ -162,6 +162,7 @@ export function App() {
           onChange={() => setTidyCount((current) => current + 1)}
           taken={taken}
           onTaken={setTaken}
+          onUntidied={tidies.offer}
           tidiedRef={tidiedRef}
         />
       </div>

@@ -73,10 +73,13 @@ async function untidied(id: string): Promise<Memo | undefined> {
 
 /**
  * Tidies the memos of the box for which the user asked for it, one after the other. Nothing else
- * starts one, so after a restart what is left waits for the user. `onTidied` is like `onChanged` of
- * the tidy panel, and can be called from an old render.
+ * starts one, so after a restart what is left waits for the user. `memos` are the listed ones.
+ * `onTidied` is like `onChanged` of the tidy panel, and can be called from an old render.
  */
-export function useTidies(onTidied: (change?: MemoChange) => void) {
+export function useTidies(
+  memos: Memo[] | undefined,
+  onTidied: (change?: MemoChange) => void,
+) {
   const [unfinished, renderUnfinished] = useState<Unfinished>(() => ({
     waiting: [],
     stopped: loadUnfinished(),
@@ -132,6 +135,20 @@ export function useTidies(onTidied: (change?: MemoChange) => void) {
       }),
     [],
   );
+
+  // Nothing can be done for a memo that was deleted meanwhile.
+  useEffect(() => {
+    if (!memos) return;
+    const isGone = (id: string) => !onlyOne(memos, id);
+    unfinished.stopped.filter(isGone).forEach(drop);
+    results.forEach(({ id }) => isGone(id) && close(id));
+  }, [memos, unfinished, results]);
+
+  /** Offers the memo as one whose tidy did not end. */
+  function offer(id: string) {
+    const { waiting, stopped, error } = latest.current;
+    if (!stopped.includes(id)) change({ waiting, stopped: [...stopped, id], error });
+  }
 
   /** Gives the memos their turn after those that wait already. */
   async function start(ids: string[]) {
@@ -254,6 +271,7 @@ export function useTidies(onTidied: (change?: MemoChange) => void) {
     results,
     lastSaved,
     saved,
+    offer,
     retry,
     retryStopped: () => void start(latest.current.stopped),
     closeStopped: () => change({ ...latest.current, stopped: [] }),

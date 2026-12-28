@@ -212,7 +212,7 @@ async function restart() {
   if (held) {
     const { answers } = held;
     held = undefined;
-    failures = { tidy_memo: "cliFailed" };
+    failures = { tidy_memo: "cliFailed", create_memo: "io" };
     await act(async () => answers.forEach((answer) => answer()));
     failures = {};
   }
@@ -515,6 +515,90 @@ test("after a restart nothing is sent by itself, and one line offers what was no
   expect(sent()).toEqual(["치과", "치과", "장보기"]);
   expect(lines()).toEqual([`‘제목 치과’ 메모: ${ADDED}`, `‘제목 장보기’ 메모: ${ADDED}`]);
   await restart();
+  expect(lines()).toEqual([]);
+});
+
+test.each([
+  ["AI 정리", [interrupted(1)]],
+  ["저장", []],
+])("a crash after the file of a memo is written, but before the answer, keeps what %s asked for", async (name, expected) => {
+  await open();
+  await write("치과");
+  held = { commands: ["create_memo"], answers: [] };
+  await click(name);
+  const updatedAt = new Date().toISOString();
+  memos = [{ id: "written", revision: "1", title: null, body: "치과", updatedAt, duplicateId: false }];
+  await restart();
+  expect([box().value, lines()]).toEqual(["", expected]);
+  await restart();
+  expect(lines()).toEqual(expected);
+  expect(called("tidy_memo")).toEqual([]);
+  if (expected.length === 0) return;
+  await click("다시 시도");
+  expect(called("tidy_memo")).toEqual([{ id: "written", revision: "1" }]);
+});
+
+test("the wish for a tidy is stored before the memo is created", async () => {
+  await open();
+  await write("치과");
+  let stored: { wantsTidy?: boolean } | undefined;
+  await act(async () => {
+    held = { commands: ["create_memo"], answers: [] };
+    press({ shiftKey: true });
+    while (called("create_memo").length === 0) await Promise.resolve();
+    stored = JSON.parse(localStorage.getItem("deskloom.drafts")!).quick;
+  });
+  expect(stored).toMatchObject({ text: "치과", wantsTidy: true });
+  await release();
+});
+
+test("a crash before the file is written leaves the text, and asks for nothing", async () => {
+  await open();
+  await write("치과");
+  held = { commands: ["create_memo"], answers: [] };
+  await click("AI 정리");
+  await restart();
+  expect([box().value, lines()]).toEqual(["치과", []]);
+  expect(called("tidy_memo")).toEqual([]);
+});
+
+test("a deleted memo is dropped from the line about what was stopped, and does not come back with an undo", async () => {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await ask("장보기");
+  await ask("운동");
+  // One is deleted while it waits, and one when all are stopped.
+  const remove = async (text: string) => {
+    await click("메모");
+    await act(async () => row(text).click());
+    await click("삭제");
+    await click("오늘");
+  };
+  const before = memos;
+  await remove("장보기");
+  failures = { tidy_memo: "usageLimit" };
+  await release();
+  expect(lines()).toEqual([expect.stringContaining("메모는 모두 저장했지만 2개를 정리하지 못했습니다.")]);
+  await remove("치과");
+  expect(lines()).toEqual([expect.stringMatching(/^메모는 저장했지만 정리하지 못했습니다./)]);
+  await remove("운동");
+  expect(lines()).toEqual([]);
+
+  memos = before;
+  await focusWindow();
+  await restart();
+  expect(lines()).toEqual([]);
+  expect(called("tidy_memo")).toHaveLength(1);
+});
+
+test("a failure of one memo goes away when the memo is deleted", async () => {
+  await open();
+  failures = { tidy_memo: "timeout" };
+  await ask("치과");
+  expect(lines()).toHaveLength(1);
+  memos = [];
+  await focusWindow();
   expect(lines()).toEqual([]);
 });
 

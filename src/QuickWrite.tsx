@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { Consent } from "./Consent.tsx";
 import type { Quick } from "./drafts.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
@@ -60,7 +61,9 @@ export function QuickWrite({ quick, onChange, isKept, onCreated, box }: QuickWri
         onChange({ text });
         return setAsked(text);
       }
-      onChange({ text, isBusy: true, sentAt: new Date().toISOString() });
+      const sentAt = new Date().toISOString();
+      // Stored before the file is there, so that a crash in between loses neither.
+      flushSync(() => onChange({ text, isBusy: true, sentAt, wantsTidy }));
       const created = await createMemo(text);
       onChange({ text: "" });
       onCreated(created, wantsTidy);
