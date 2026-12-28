@@ -314,6 +314,7 @@ test("the way back leads to the list once the user went to another tab", async (
   const suggestion = { id: "s", memoId: "m", kind: "goal", title: "면허", endDate: null, exam: null };
   answers.list_suggestions = { suggestions: [suggestion], unreadable: 0 };
   await open();
+  await click(button("확인할 제안 1개"));
   await click(button("계획 받기"));
   expect(button("메인으로 돌아가기")).toBeDefined();
   await click(button("메모"));

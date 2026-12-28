@@ -31,7 +31,7 @@ export function useSuggestions(version: number, onChange: () => void) {
   // A second click can arrive before the state above is rendered.
   const inFlight = useRef(new Set<string>());
   /** What became of the last one that is gone. */
-  const [note, setNote] = useState<string>();
+  const [note, setNote] = useState<{ memoId: string; text: string }>();
 
   /** `action` resolves to why the suggestion stays, or to nothing if it has its answer. Returns whether
    * it is gone. */
@@ -64,7 +64,7 @@ export function useSuggestions(version: number, onChange: () => void) {
   const dismiss = (id: string) => run(id, async () => void (await dismissSuggestion(id)));
 
   /** Asks for the access first if the user has not given it. */
-  const accept = ({ id, title }: EventSuggestion, anyway: boolean) =>
+  const accept = ({ id, memoId, title }: EventSuggestion, anyway: boolean) =>
     run(id, async () => {
       if ((await getAccess()).events !== "fullAccess") {
         const access = await requestAccess("events");
@@ -73,11 +73,11 @@ export function useSuggestions(version: number, onChange: () => void) {
       }
       const answer = await acceptEventSuggestion(id, anyway);
       if (answer.outcome === "possiblyThere") return { similar: answer.title };
-      setNote(
+      const text =
         answer.outcome === "added"
           ? `‘${title}’ 일정을 캘린더에 넣었습니다.`
-          : `‘${title}’ 일정은 이미 캘린더에 있습니다.`,
-      );
+          : `‘${title}’ 일정은 이미 캘린더에 있습니다.`;
+      setNote({ memoId, text });
       onChange();
       return undefined;
     });

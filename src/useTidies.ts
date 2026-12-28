@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { errorCode } from "./calendar.ts";
 import { listMemos, titleOf, type Memo } from "./memos.ts";
 import { listSuggestions } from "./suggestions.ts";
-import { memoOfFailure, tidyMemo, tidyState, undoTidy } from "./tidy.ts";
+import { memoOfFailure, tidyMemo, tidyState, undoTidy, type AddedTodo } from "./tidy.ts";
 import type { MemoChange } from "./TidyPanel.tsx";
 import { onRunStart, runOf, startRun, tidied, undone } from "./tidyRuns.ts";
 
@@ -44,10 +44,14 @@ type Unfinished = {
 export type TidyResult = {
   id: string;
   title?: string;
-  /** How many todos it added. */
-  todos?: number;
-  /** What to say in place of that: what the undo did, or that the consent is gone. */
-  note?: string;
+  /** What it added, unless it failed or was undone. */
+  todos?: AddedTodo[];
+  /** Whether it also led to suggestions, if that could be read. */
+  hasSuggestions?: boolean;
+  /** What its undo did. */
+  undone?: string;
+  /** How many memos were not sent, because the consent is gone. */
+  unsentCount?: number;
   error?: unknown;
   /** There is something to undo, also after a tidy that stopped halfway. */
   canUndo?: boolean;
@@ -89,9 +93,9 @@ export function useTidies(
   }));
   // What `unfinished` is after the changes so far.
   const latest = useRef(unfinished);
-  const [running, setRunning] = useState<Memo>();
   const [results, setResults] = useState<TidyResult[]>([]);
-  const [lastSaved, setLastSaved] = useState<string>();
+  /** The memo that the user saved or tried again last. */
+  const [lastAsked, setLastAsked] = useState<string>();
   const isWorking = useRef(false);
   const isMounted = useRef(false);
 
@@ -111,8 +115,13 @@ export function useTidies(
 
   const close = (id: string) => setResults((all) => all.filter((result) => result.id !== id));
 
+  /** A new one for the same memo takes its place. */
   const put = (result: TidyResult) =>
-    setResults((all) => [...all.filter((other) => other.id !== result.id), result]);
+    setResults((all) =>
+      all.some(({ id }) => id === result.id)
+        ? all.map((other) => (other.id === result.id ? result : other))
+        : [...all, result],
+    );
 
   useEffect(() => {
     isMounted.current = true;
@@ -196,25 +205,21 @@ export function useTidies(
     const call = tidyMemo(id, revision);
     const outcome = call.then(tidied, (error: unknown) => ({ error }));
     startRun(id, { isTidy: true, from: "home", outcome });
-    setRunning(memo);
     try {
       const { memo: changed, todos } = await call;
       onTidied({ from: revision, memo: changed });
       const title = titleOf(changed.title, changed.body);
-      // The suggestions speak for themselves.
-      const isSuggesting =
-        todos.length === 0 &&
-        (await listSuggestions().then(
-          ({ suggestions }) => suggestions.some(({ memoId }) => memoId === id),
-          () => false,
-        ));
-      if (!isSuggesting) put({ id, title, todos: todos.length, canUndo: todos.length > 0 });
+      // Asked here, because the list on screen can be older than the tidy.
+      const hasSuggestions = await listSuggestions().then(
+        ({ suggestions, unreadable }) =>
+          suggestions.some(({ memoId }) => memoId === id) || (unreadable > 0 ? undefined : false),
+        () => undefined,
+      );
+      put({ id, title, todos, hasSuggestions, canUndo: todos.length > 0 });
     } catch (error) {
       const changed = memoOfFailure(error);
       onTidied(changed && { from: revision, memo: changed });
       await fail(id, memo, error);
-    } finally {
-      setRunning(undefined);
     }
   }
 
@@ -224,9 +229,7 @@ export function useTidies(
     if (code === "noConsent") {
       // A later consent is not about those that wait.
       change({ ...latest.current, waiting: [] });
-      const count = waiting.length > 1 ? `메모 ${waiting.length}개를` : "이 메모를";
-      const note = `AI 전송에 동의하지 않은 상태라 ${count} 정리하지 않았습니다. 메모는 저장되어 있습니다.`;
-      return put({ id, note });
+      return put({ id: waiting.at(-1) ?? id, unsentCount: waiting.length });
     }
     if (TAKEN_OUT.includes(code)) return;
     if (NOT_LISTED.includes(code)) return setAside(id);
@@ -244,13 +247,17 @@ export function useTidies(
 
   /** A memo of the box was saved. */
   function saved(memo: Memo, wantsTidy: boolean) {
-    setLastSaved(memo.id);
-    setResults([]);
+    setLastAsked(memo.id);
+    // What was not done stays until the user closes it or tries again.
+    setResults((all) =>
+      all.filter(({ error, unsentCount }) => error !== undefined || unsentCount !== undefined),
+    );
     if (wantsTidy) void start([memo.id]);
   }
 
   function retry({ id }: TidyResult) {
     close(id);
+    setLastAsked(id);
     if (!latest.current.waiting.includes(id)) void start([id]);
   }
 
@@ -270,7 +277,7 @@ export function useTidies(
     try {
       const { memo } = await call;
       onTidied({ from, memo });
-      put({ id, title: result.title, note: undone(await call).done });
+      put({ id, title: result.title, undone: undone(await call).done });
     } catch (error) {
       const changed = memoOfFailure(error);
       onTidied(changed && { from, memo: changed });
@@ -278,16 +285,25 @@ export function useTidies(
     }
   }
 
+  const stopped = unfinished.stopped.filter(isShown);
   return {
     ...unfinished,
-    stopped: unfinished.stopped.filter(isShown),
-    running,
+    stopped,
+    /** Of those that are listed. */
+    stoppedTitles: stopped.flatMap((id) => {
+      const memo = onlyOne(memos ?? [], id);
+      return memo ? [titleOf(memo.title, memo.body)] : [];
+    }),
     results: results.filter(({ id }) => isShown(id)),
-    lastSaved,
+    lastAsked,
     saved,
     offer,
     retry,
-    retryStopped: () => void start(latest.current.stopped.filter(isShown)),
+    retryStopped: () => {
+      const ids = latest.current.stopped.filter(isShown);
+      setLastAsked(ids[0]);
+      void start(ids);
+    },
     closeStopped: () => {
       const { stopped } = latest.current;
       change({ ...latest.current, stopped: stopped.filter((id) => !isShown(id)) });

@@ -1,5 +1,5 @@
 import { useEffect, useRef, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
-import { ignoreHeldKey } from "./keys.ts";
+import { ignoreHeldKey, opensKeyboard } from "./keys.ts";
 
 /**
  * For a part whose buttons go away when they are pressed. `next` gives what gets the focus then.
@@ -14,7 +14,9 @@ export function usePassFocus(part: RefObject<HTMLElement | null>, next: () => HT
     // The question before an action gives the focus back to its button, which can still go away.
     const button = document.activeElement?.closest("button");
     pressed.current = button && part.current?.contains(button) ? button : undefined;
-    if (document.activeElement === document.body) next()?.focus({ preventScroll: true });
+    if (document.activeElement !== document.body) return;
+    const target = next();
+    if (target && !opensKeyboard(target)) target.focus({ preventScroll: true });
   });
 
   return {

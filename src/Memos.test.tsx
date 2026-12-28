@@ -1699,7 +1699,8 @@ test("a tidy saves the unsaved text first, and the new title shows until the und
   expect(heading()).toBe("정리한 제목");
   expect(listTitles()).toEqual(["정리한 제목", "회의"]);
 
-  await click("정리 되돌리기");
+  await click("더 보기");
+  await click("정리 취소");
   expect(writes.slice(2)).toEqual([undoOf("a-3")]);
   expect(heading()).toBe("장보기");
   expect(listTitles()).toEqual(["장보기", "회의"]);
@@ -1726,6 +1727,7 @@ test("a memo is excluded with its newest text, is not sent, and can still be edi
   await open();
   await click("장보기");
   await type("메모 본문", "비밀");
+  await click("더 보기");
   await act(async () => panel()!.querySelector("input")!.click());
   await click("AI 정리");
   expect(writes).toEqual([
@@ -1774,7 +1776,8 @@ test("an undo with a cleared text changes nothing, and the editor says why", asy
   await open();
   await click("장보기");
   await type("메모 본문", " ");
-  await click("정리 되돌리기");
+  await click("더 보기");
+  await click("정리 취소");
   expect(writes).toEqual([]);
   expect(editorText()).toContain("빈 메모는 저장할 수 없습니다.");
   expect(editorText()).toContain(NOT_SENT);
@@ -1912,7 +1915,8 @@ test("an undo saves the open text first, and text typed during it is saved to th
   await click("정리한 제목");
   await type("메모 본문", "하나");
   held.tidy = [];
-  await click("정리 되돌리기");
+  await click("더 보기");
+  await click("정리 취소");
   expect(writes).toEqual([saveOf("a-1", "하나"), undoOf("a-2")]);
   await type("메모 본문", "하나 둘");
   await release(held.tidy);

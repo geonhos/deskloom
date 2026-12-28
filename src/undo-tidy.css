@@ -1,0 +1,16 @@
+.undo {
+  display: flex;
+  /* The text goes below the button where it would be too narrow next to it. */
+  flex: 1 1 260px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.undo button {
+  flex: none;
+}
+
+.undo .detail {
+  flex: 1 1 200px;
+}

@@ -46,5 +46,5 @@ export const tidied = ({ todos }: Tidied): Outcome => ({
 
 export function undone({ keptTodos }: Undone): Outcome {
   const kept = keptTodos > 0 ? ` 직접 바꾼 할 일 ${keptTodos}개는 그대로 두었습니다.` : "";
-  return { done: `정리를 되돌렸습니다.${kept}` };
+  return { done: `정리를 취소했습니다.${kept}` };
 }

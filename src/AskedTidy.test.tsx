@@ -230,7 +230,23 @@ const click = (name: string) => act(async () => button(name).click());
 const box = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='새 메모']")!;
 /** What stands right below the box. */
 const below = () => document.querySelector(".after-memo")!.textContent!;
-const lines = () => find(".after-memo .line p, .after-memo p.line").map((line) => line.textContent);
+/** What it says first: that a tidy runs, and what the page in it is about. */
+const lines = () => find(".after-memo .working p, .after-memo h2").map((line) => line.textContent);
+const added = () => find(".added-todo").map((todo) => todo.textContent);
+/** Goes to the next page. */
+const turn = () =>
+  act(async () => find<HTMLButtonElement>(".after-memo button").find(isTurn)!.click());
+const isTurn = (button: HTMLElement) => /^(다른 )?결과 \d+개$/.test(button.textContent!);
+/** The titles of all pages, from the one that is open to the one before it. */
+async function pages() {
+  const titles = lines();
+  while (find(".after-memo button").some(isTurn)) {
+    await turn();
+    if (titles.includes(lines()[0])) break;
+    titles.push(...lines());
+  }
+  return titles;
+}
 const cards = () => find(".card .title").map((title) => title.textContent);
 const row = (text: string) =>
   find(".memo-list button").find((row) => row.textContent!.includes(text))!;
@@ -280,8 +296,11 @@ const saved = () => called("create_memo").map(({ body }) => body);
 const QUESTION = "메모를 Claude에 보내시겠습니까?";
 const isAsked = () => find("h1, h2, h3").some((heading) => heading.textContent === QUESTION);
 const WORKING = "메모를 정리하는 중입니다.";
-const ADDED = "할 일 2개를 추가했습니다.";
-const interrupted = (count: number) => `지난번에 요청한 메모 ${count}개의 정리를 마치지 못했습니다.`;
+const done = (text: string) => `‘제목 ${text}’ 메모를 정리했습니다.`;
+const failed = (text: string) => `‘${text}’ 메모는 저장했지만 정리하지 못했습니다.`;
+const allFailed = (count: number) => `메모 ${count}개를 정리하지 못했습니다.`;
+const interrupted = (count: number) => `메모 ${count}개의 정리를 마치지 못했습니다.`;
+const openSuggestions = () => click(`확인할 제안 ${suggestions.length}개`);
 
 test("the text is only kept, until a press on 저장, which sends nothing", async () => {
   await open();
@@ -332,7 +351,8 @@ test.each<[string, () => Promise<void>]>([
   await release();
 
   expect([saved(), sent(), box().value]).toEqual([["치과"], ["치과"], ""]);
-  expect(lines()).toEqual([ADDED]);
+  expect(lines()).toEqual([done("치과")]);
+  expect(added()).toEqual(["할 일 0", "할 일 1"]);
   expect(document.activeElement).toBe(box());
 });
 
@@ -468,7 +488,8 @@ test("a withdrawal stops the tidy that runs, says so once, and sends none of tho
   await click("메인");
 
   expect(sent()).toEqual(["치과"]);
-  expect(lines()).toEqual(["AI 전송에 동의하지 않은 상태라 메모 2개를 정리하지 않았습니다. 메모는 저장되어 있습니다."]);
+  expect(lines()).toEqual(["정리하지 않았습니다."]);
+  expect(below()).toContain("AI 전송에 동의하지 않은 상태라 메모 2개를 정리하지 않았습니다. 메모는 저장되어 있습니다.");
   expect(find("[role=alert]")).toEqual([]);
   expect(button("다시 시도")).toBeUndefined();
   await restart();
@@ -499,7 +520,7 @@ test("memos that waited for an automatic tidy of an older version are never sent
   expect(sent()).toEqual(["장보기"]);
 });
 
-test("after a restart nothing is sent by itself, and one line offers what was not finished", async () => {
+test("after a restart nothing is sent by itself, and one page offers what was not finished", async () => {
   await open();
   held = { commands: ["tidy_memo"], answers: [] };
   await ask("치과");
@@ -509,11 +530,12 @@ test("after a restart nothing is sent by itself, and one line offers what was no
   await focusWindow();
   expect(sent()).toEqual(["치과"]);
   expect(lines()).toEqual([interrupted(2)]);
+  expect(below()).toContain("‘장보기’");
   expect(find("[role=alert]")).toEqual([]);
 
   await click("다시 시도");
   expect(sent()).toEqual(["치과", "치과", "장보기"]);
-  expect(lines()).toEqual([`‘제목 치과’ 메모: ${ADDED}`, `‘제목 장보기’ 메모: ${ADDED}`]);
+  expect(await pages()).toEqual([done("치과"), done("장보기")]);
   await restart();
   expect(lines()).toEqual([]);
 });
@@ -579,9 +601,9 @@ test("a deleted memo is dropped from the line about what was stopped, and does n
   await remove("장보기");
   failures = { tidy_memo: "usageLimit" };
   await release();
-  expect(lines()).toEqual([expect.stringContaining("메모는 모두 저장했지만 2개를 정리하지 못했습니다.")]);
+  expect(lines()).toEqual([allFailed(2)]);
   await remove("치과");
-  expect(lines()).toEqual([expect.stringMatching(/^메모는 저장했지만 정리하지 못했습니다./)]);
+  expect(lines()).toEqual([allFailed(1)]);
   await remove("운동");
   expect(lines()).toEqual([]);
 
@@ -652,18 +674,22 @@ test.each([
   await release();
   held = undefined;
   failures = {};
-  const before = lines();
-  expect(before).toEqual([`‘제목 치과’ 메모: ${ADDED}`, expect.stringContaining("사용 한도")]);
+  // The memo that was asked for last comes first.
+  const before = [allFailed(1), done("치과")];
+  expect(await pages()).toEqual(before);
 
   const files = memos;
   await list(files, hide("장보기"));
-  expect(lines()).toEqual(before.slice(0, 1));
+  expect(await pages()).toEqual(before.slice(1));
   await list(files, hide("치과"));
-  expect(lines()).toEqual(before.slice(1));
+  expect(await pages()).toEqual(before.slice(0, 1));
+  expect(below()).toContain("사용 한도");
   await list(files);
-  expect(lines()).toEqual(before);
-  await click("되돌리기");
+  expect(await pages()).toEqual(before);
+  await turn();
+  await click("정리 취소");
   expect(called("undo_tidy")).toHaveLength(1);
+  await turn();
   await click("다시 시도");
   expect(sent()).toEqual(["치과", "장보기", "장보기"]);
 });
@@ -682,11 +708,15 @@ test.each([
   held = undefined;
   await act(async () => answers.forEach((answer) => answer()));
   expect(called("tidy_memo")).toHaveLength(before.length);
-  expect(lines()).toEqual([expect.stringContaining(ADDED)]);
+  const other = done(text === "치과" ? "장보기" : "치과");
+  expect(await pages()).toEqual([other]);
 
   await list([...memos, file]);
-  expect(lines()).toEqual([expect.stringContaining(ADDED), interrupted(1)]);
+  // The memo that was asked for last comes first.
+  const isLast = text === "장보기";
+  expect(await pages()).toEqual(isLast ? [interrupted(1), other] : [other, interrupted(1)]);
   expect(sent()).toEqual(before);
+  if (!isLast) await turn();
   await click("다시 시도");
   expect(sent()).toEqual(after);
 });
@@ -705,13 +735,15 @@ test.each([
   failures = {};
   const files = memos;
   await list(files, without("장보기"));
-  expect(lines()).toEqual([expect.stringMatching(/^메모는 저장했지만 정리하지 못했습니다./)]);
+  expect(lines()).toEqual([allFailed(1)]);
   await click(name);
   expect(sent()).toEqual(["치과", ...again]);
   expect(below()).not.toContain("사용 한도");
 
   await list([...memos, files.find(({ body }) => body === "장보기")!]);
-  expect(lines().at(-1)).toMatch(/^메모는 저장했지만 정리하지 못했습니다. .*사용 한도/);
+  if (again.length > 0) await turn();
+  expect(lines()).toEqual([allFailed(1)]);
+  expect(below()).toContain("사용 한도");
   await restart();
   expect(lines()).toEqual([interrupted(1)]);
   await click("다시 시도");
@@ -744,16 +776,17 @@ test("a failure of one memo goes away when the memo is deleted", async () => {
   expect(lines()).toEqual([]);
 });
 
-test("the line about what was not finished can be closed for good, and another press leaves it alone", async () => {
+test("the page about what was not finished can be closed for good, and another press leaves it alone", async () => {
   await open();
   held = { commands: ["tidy_memo"], answers: [] };
   await ask("치과");
   await restart();
   await ask("장보기");
   expect(sent()).toEqual(["치과", "장보기"]);
-  expect(lines()).toEqual([ADDED, interrupted(1)]);
-  await act(async () => find<HTMLButtonElement>(".after-memo .quiet").at(-1)!.click());
-  expect(lines()).toEqual([ADDED]);
+  expect(await pages()).toEqual([done("장보기"), interrupted(1)]);
+  await turn();
+  await click("닫기");
+  expect(await pages()).toEqual([done("장보기")]);
   await restart();
   expect(lines()).toEqual([]);
   expect(sent()).toEqual(["치과", "장보기"]);
@@ -796,12 +829,14 @@ test("memos are tidied one at a time and in order, while the box takes the next 
 
   await release();
   expect(sent()).toEqual(["치과", "장보기"]);
-  // Not about the memo that was written last.
-  expect(lines()).toEqual([`‘제목 치과’ 메모: ${ADDED}`, "메모 2개를 정리하는 중입니다."]);
+  expect(lines()).toEqual(["메모 2개를 정리하는 중입니다."]);
+  await click("결과 1개");
+  expect(lines()).toEqual(["메모 2개를 정리하는 중입니다.", done("치과")]);
   await release();
   await release();
   expect(sent()).toEqual(["치과", "장보기", "운동"]);
-  expect(lines()).toEqual([`‘제목 치과’ 메모: ${ADDED}`, `‘제목 장보기’ 메모: ${ADDED}`, ADDED]);
+  // What the user reads stays.
+  expect(await pages()).toEqual([done("치과"), done("장보기"), done("운동")]);
   expect(document.activeElement).toBe(box());
 
   await ask("세탁");
@@ -825,12 +860,13 @@ test("the panel shows a tidy from the box, and neither tidies the memo a second 
   expect(sent()).toEqual(["치과", "장보기"]);
   await release();
   await release();
-  await click("정리 되돌리기");
+  await click("더 보기");
+  await click("정리 취소");
   await focusWindow();
   await restart();
 
   expect(sent()).toEqual(["치과", "장보기"]);
-  expect(find(".after-memo .line")).toEqual([]);
+  expect(lines()).toEqual([]);
 });
 
 test("a saved memo can be tidied later from the memo view", async () => {
@@ -852,6 +888,7 @@ test("a consent from the box also counts in the panel that is open behind it", a
   await ask("장보기");
   await click("동의하고 정리");
   await click("메모");
+  await click("더 보기");
   expect(button("AI 전송 동의 철회")).toBeDefined();
   await click("AI 정리");
   expect(isAsked()).toBe(false);
@@ -870,7 +907,8 @@ test("a memo that the user tidies and undoes in the panel right before its turn 
   await answerPanel();
   await click("AI 정리");
   await answerPanel();
-  await click("정리 되돌리기");
+  await click("더 보기");
+  await click("정리 취소");
   await answerPanel();
   expect(called("undo_tidy")).toHaveLength(1);
   await release();
@@ -881,10 +919,11 @@ test("a memo that the user tidies and undoes in the panel right before its turn 
 test("the result goes away when the user undoes the tidy in the panel", async () => {
   await open();
   await ask("치과");
-  expect(lines()).toEqual([ADDED]);
+  expect(lines()).toEqual([done("치과")]);
   await click("메모");
   await act(async () => find(".memo-list button")[0].click());
-  await click("정리 되돌리기");
+  await click("더 보기");
+  await click("정리 취소");
   await click("메인");
   expect(lines()).toEqual([]);
 });
@@ -925,16 +964,17 @@ test("an edit is not tidied, and text typed during a tidy is saved to the tidied
 test("the result can be undone once, in the version of now", async () => {
   await open();
   await ask("치과");
-  expect(lines()).toEqual([ADDED]);
+  expect(lines()).toEqual([done("치과")]);
   held = { commands: ["undo_tidy"], answers: [] };
-  button("되돌리기").focus();
-  await click("되돌리기");
-  await click("되돌리기");
+  button("정리 취소").focus();
+  await click("정리 취소");
+  await click("정리 취소");
   await release();
 
   expect(called("undo_tidy")).toEqual([{ id: memos[0].id, revision: `${memos[0].id}-1+` }]);
-  expect(lines()).toEqual(["정리를 되돌렸습니다."]);
-  expect(document.activeElement).toBe(box());
+  expect(below()).toContain("정리를 취소했습니다.");
+  expect(added()).toEqual([]);
+  expect(document.activeElement).toBe(find(".after-memo h2")[0]);
   await focusWindow();
   await restart();
   expect(called("tidy_memo")).toHaveLength(1);
@@ -944,25 +984,28 @@ test("an undo that fails says why, and can be tried again", async () => {
   await open();
   await ask("치과");
   failures = { undo_tidy: "io" };
-  await click("되돌리기");
+  await click("정리 취소");
   expect(below()).toContain("파일을 읽거나 쓰지 못했습니다.");
   expect(below()).not.toContain("정리하지 못했습니다");
   failures = {};
-  await click("되돌리기");
-  expect(lines()).toEqual(["정리를 되돌렸습니다."]);
+  await click("정리 취소");
+  expect(below()).toContain("정리를 취소했습니다.");
+  expect(below()).not.toContain("못했습니다");
 });
 
 test("a tidy that finds nothing says so, but not next to its suggestions", async () => {
   found = { todos: 0, suggestions: [] };
   await open();
   await ask("오늘은 맑음");
-  expect(lines()).toEqual(["추가할 것을 찾지 못했습니다."]);
+  expect(lines()).toEqual([done("오늘은 맑음")]);
+  expect(below()).toContain("추가할 것을 찾지 못했습니다.");
   await click("닫기");
   expect(lines()).toEqual([]);
 
   found = { todos: 0, suggestions: [event("e", "치과")] };
   await ask("치과");
-  expect(lines()).toEqual([]);
+  expect(lines()).toEqual([done("치과")]);
+  expect(below()).not.toContain("찾지 못했습니다");
   expect(cards()).toEqual(["치과"]);
   expect(document.activeElement).toBe(box());
 });
@@ -979,8 +1022,8 @@ test.each(["usageLimit", "notLoggedIn", "cliNotInstalled", "cliFailed"])(
     await release();
 
     expect(called("tidy_memo")).toHaveLength(1);
-    expect(lines()).toHaveLength(1);
-    expect(lines()[0]).toContain("메모는 모두 저장했지만 3개를 정리하지 못했습니다.");
+    expect(await pages()).toEqual([allFailed(3)]);
+    expect(below()).toContain("메모는 저장되어 있습니다.");
     held = undefined;
     failures = {};
     await focusWindow();
@@ -990,16 +1033,17 @@ test.each(["usageLimit", "notLoggedIn", "cliNotInstalled", "cliFailed"])(
   },
 );
 
-test("at a usage limit a press sends only its own memo, and there is still one line", async () => {
+test("at a usage limit a press sends only its own memo, and there is still one page", async () => {
   await open();
   failures = { tidy_memo: "usageLimit" };
   await ask("치과");
-  expect(lines()).toEqual([expect.stringMatching(/^메모는 저장했지만 정리하지 못했습니다. .*사용 한도/)]);
+  expect(lines()).toEqual([allFailed(1)]);
+  expect(below()).toContain("사용 한도");
   await save("세탁");
-  expect(lines()).toHaveLength(1);
+  expect(await pages()).toEqual([allFailed(1)]);
   await ask("장보기");
   expect(sent()).toEqual(["치과", "장보기"]);
-  expect(lines()).toEqual([expect.stringContaining("메모는 모두 저장했지만 2개를 정리하지 못했습니다.")]);
+  expect(await pages()).toEqual([allFailed(2)]);
 
   failures = {};
   await ask("운동");
@@ -1020,13 +1064,14 @@ test("a failure of one memo leaves the others alone, and is tried again only on 
   failures = {};
   await release();
   expect(sent()).toEqual(["치과", "장보기"]);
-  expect(lines()[0]).toContain("‘치과’ 메모: 메모는 저장했지만 정리하지 못했습니다. Claude의 답을 쓸 수 없어");
-  expect(lines()[1]).toBe(ADDED);
+  expect(await pages()).toEqual([done("장보기"), failed("치과")]);
+  await turn();
+  expect(below()).toContain("Claude의 답을 쓸 수 없어");
 
   held = undefined;
   await click("다시 시도");
   expect(sent()).toEqual(["치과", "장보기", "치과"]);
-  expect(lines()).toEqual([ADDED, `‘제목 치과’ 메모: ${ADDED}`]);
+  expect(await pages()).toEqual([done("치과"), done("장보기")]);
 });
 
 test("a tidy that stopped halfway offers the undo, and not another tidy", async () => {
@@ -1035,7 +1080,7 @@ test("a tidy that stopped halfway offers the undo, and not another tidy", async 
   await ask("치과");
   expect(below()).toContain("할 일을 모두 추가하지는 못했습니다.");
   expect(button("다시 시도")).toBeUndefined();
-  expect(button("되돌리기")).toBeDefined();
+  expect(button("정리 취소")).toBeDefined();
 });
 
 test("a memo that is deleted during its tidy leaves nothing to say", async () => {
@@ -1050,6 +1095,7 @@ test("a memo that is deleted during its tidy leaves nothing to say", async () =>
 test("an event goes into the calendar by one press, and the events are read again", async () => {
   suggestions = [event("e", "치과")];
   await open();
+  await openSuggestions();
   expect(find(".card")[0].textContent).toContain("3월 13일 (금) 15:00부터 1시간");
   const reads = eventReads;
   held = { commands: ["accept_event_suggestion"], answers: [] };
@@ -1059,18 +1105,19 @@ test("an event goes into the calendar by one press, and the events are read agai
 
   expect(called("accept_event_suggestion")).toEqual([{ id: "e", calendarId: null, anyway: false }]);
   expect(cards()).toEqual([]);
-  expect(lines()).toEqual(["‘치과’ 일정을 캘린더에 넣었습니다."]);
+  expect(below()).toContain("‘치과’ 일정을 캘린더에 넣었습니다.");
   expect(eventReads).toBeGreaterThan(reads);
   await save("장보기");
-  expect(lines()).toEqual([]);
+  expect(below()).toBe("");
 });
 
 test("an event that is there already is said to be, and one at the same time leaves it to the user", async () => {
   suggestions = [event("e", "치과"), event("f", "회의")];
   accepted = { outcome: "alreadyThere" };
   await open();
+  await openSuggestions();
   await click("캘린더에 넣기");
-  expect(lines()).toEqual(["‘치과’ 일정은 이미 캘린더에 있습니다."]);
+  expect(below()).toContain("‘치과’ 일정은 이미 캘린더에 있습니다.");
 
   accepted = { outcome: "possiblyThere", title: "주간 회의" };
   await click("캘린더에 넣기");
@@ -1085,6 +1132,7 @@ test("without access the button connects first and then adds, or says why it can
   suggestions = [event("e", "치과")];
   access = "notDetermined";
   await open();
+  await openSuggestions();
   await click("캘린더 연결하고 넣기");
   expect(called("request_calendar_access")).toEqual([{ kind: "events" }]);
   expect(called("accept_event_suggestion")).toEqual([]);
@@ -1107,6 +1155,7 @@ test("a suggestion that is passed over goes away, and one that fails stays with 
   suggestions = [event("e", "치과")];
   failures = { dismiss_suggestion: "io" };
   await open();
+  await openSuggestions();
   await click("치과 넘기기");
   expect(find(".card")[0].textContent).toContain("파일을 읽거나 쓰지 못했습니다.");
   failures = {};
@@ -1116,12 +1165,181 @@ test("a suggestion that is passed over goes away, and one that fails stays with 
   expect(document.activeElement).toBe(box());
 });
 
-test("three suggestions are shown, and the others behind a control with their count", async () => {
-  suggestions = ["1", "2", "3", "4", "5"].map((id) => event(id, `일정 ${id}`));
+test("suggestions without an answer are one line, which opens and closes them and answers none", async () => {
+  suggestions = ["1", "2", "3", "4"].map((id) => event(id, `일정 ${id}`)).concat(goal());
   await open();
-  expect(cards()).toEqual(["일정 1", "일정 2", "일정 3"]);
-  await click("다른 제안 2개");
+  expect([cards(), below()]).toEqual([[], "확인할 제안 5개"]);
+  button("확인할 제안 5개").focus();
+  await click("확인할 제안 5개");
   expect(cards()).toHaveLength(5);
+  expect(document.activeElement).toBe(find(".after-memo h2")[0]);
+
+  button("닫기").focus();
+  await click("닫기");
+  expect(below()).toBe("확인할 제안 5개");
+  expect(document.activeElement).toBe(button("확인할 제안 5개"));
+  expect(calls).toEqual([]);
+});
+
+test("a result lists what came of its memo in groups, and closing it leaves the suggestions as a line", async () => {
+  suggestions = [{ ...event("old", "회의"), memoId: "other" }];
+  found = { todos: 1, suggestions: [event("e", "치과"), goal()] };
+  await open();
+  await ask("이번 주");
+  const groups = find(".after-memo .group").map((group) => [
+    group.querySelector("h3")!.textContent,
+    ...[...group.querySelectorAll(".title, .added-todo")].map((item) => item.textContent),
+  ]);
+  expect(groups).toEqual([
+    ["추가한 할 일", "할 일 0"],
+    ["캘린더에 넣을 일정", "치과"],
+    ["계획할 목표", "기사 따기"],
+  ]);
+
+  await click("닫기");
+  expect(below()).toBe("확인할 제안 3개");
+  expect(called("dismiss_suggestion")).toEqual([]);
+  await restart();
+  expect(below()).toBe("확인할 제안 3개");
+});
+
+const ofAnother = () => ({ ...event("old", "회의"), memoId: "other" });
+
+test.each<[string, string, () => Promise<unknown>]>([
+  [
+    "a stopped tidy after a restart",
+    interrupted(1),
+    async () => {
+      held = { commands: ["tidy_memo"], answers: [] };
+      await ask("치과");
+      await restart();
+    },
+  ],
+  ["a usage limit", allFailed(1), () => ((failures = { tidy_memo: "usageLimit" }), ask("치과"))],
+  ["a timeout of one memo", failed("치과"), () => ((failures = { tidy_memo: "timeout" }), ask("치과"))],
+  [
+    "the result of another memo",
+    done("치과"),
+    () => ((found = { todos: 1, suggestions: [event("e", "진료")] }), ask("치과")),
+  ],
+])("%s leaves a way to the suggestions of other memos, and a way back", async (_, title, prepare) => {
+  suggestions = [ofAnother()];
+  await open();
+  await prepare();
+  failures = {};
+  const before = below();
+  expect(lines()).toEqual([title]);
+  expect(cards()).not.toContain("회의");
+
+  const way = find(".after-memo .pending")[0];
+  way.focus();
+  await act(async () => way.click());
+  expect(cards()).toContain("회의");
+  await click("닫기");
+  expect(below()).toBe(before);
+
+  // Also once the last one there has its answer.
+  await act(async () => find(".after-memo .pending")[0].click());
+  while (cards().length > 0) await click(`${cards()[0]} 넘기기`);
+  expect(lines()).toEqual([title]);
+  if (title !== done("치과")) expect(button("다시 시도")).toBeDefined();
+});
+
+test("a running tidy hides neither a finished result nor the suggestions of other memos", async () => {
+  suggestions = [ofAnother()];
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await ask("장보기");
+  await release();
+  expect(lines()).toEqual([WORKING]);
+  expect(button("결과 1개")).toBeDefined();
+  expect(button("확인할 제안 1개")).toBeDefined();
+});
+
+test("a stopped tidy of the memo that was asked for last comes before an older result", async () => {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await ask("장보기");
+  await release();
+  failures = { tidy_memo: "usageLimit" };
+  await release();
+  expect(lines()).toEqual([allFailed(1)]);
+  expect(await pages()).toEqual([allFailed(1), done("치과")]);
+});
+
+test("what 정리 취소 does is told in full, and in the same words in the panel", async () => {
+  await open();
+  await ask("치과");
+  const text = find(".after-memo .undo .detail")[0].textContent;
+  expect(text).toBe(
+    "추가한 할 일과 남은 제안을 지우고, 제목·분류·요약을 정리 전으로 바꿉니다. 메모의 글과 직접 바꾼 것은 그대로 둡니다.",
+  );
+  await click("메모");
+  await act(async () => row("치과").click());
+  await click("더 보기");
+  expect(find(".tidy .undo .detail")[0].textContent).toBe(text);
+});
+
+test("suggestions that cannot be read are not said to be none", async () => {
+  found = { todos: 0, suggestions: [event("e", "치과")] };
+  await open();
+  failures = { list_suggestions: "io" };
+  await ask("치과");
+  expect(lines()).toEqual([done("치과")]);
+  expect(below()).toContain("추가한 할 일은 없습니다.");
+  expect(below()).not.toContain("찾지 못했습니다");
+  failures = {};
+  await focusWindow();
+  expect(cards()).toEqual(["치과"]);
+  expect(below()).not.toContain("추가한 할 일은 없습니다.");
+});
+
+test("that the consent is gone is told until it is closed, also after another memo is saved", async () => {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await ask("장보기");
+  ai = { ...ai, consent: false };
+  await release();
+  await save("운동");
+  expect(below()).toContain("메모 2개를 정리하지 않았습니다.");
+  await click("닫기");
+  expect(below()).toBe("");
+});
+
+test("a result with only suggestions goes once the last has its answer and the user goes on", async () => {
+  found = { todos: 0, suggestions: [event("e", "치과")] };
+  await open();
+  await ask("치과");
+  await click("캘린더에 넣기");
+  expect(lines()).toEqual([done("치과")]);
+  expect(below()).toContain("‘치과’ 일정을 캘린더에 넣었습니다.");
+  await click("닫기");
+  expect(below()).toBe("");
+});
+
+test("each failure stays until it is closed, also when another memo is saved", async () => {
+  await open();
+  failures = { tidy_memo: "timeout" };
+  await ask("치과");
+  await ask("장보기");
+  await save("운동");
+  expect(await pages()).toEqual([failed("치과"), failed("장보기")]);
+  await click("닫기");
+  expect(await pages()).toEqual([failed("장보기")]);
+  await click("닫기");
+  expect(below()).toBe("");
+});
+
+test("with a finger, the last close does not open the keyboard", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)" }));
+  await open();
+  await ask("치과");
+  button("닫기").focus();
+  await click("닫기");
+  expect(document.activeElement).toBe(document.body);
 });
 
 test("the suggestions are read again after a deleted memo, and when the window gets the focus", async () => {
@@ -1137,6 +1355,7 @@ test("the suggestions are read again after a deleted memo, and when the window g
   suggestions = [event("f", "회의")];
   await click("메인");
   await focusWindow();
+  await openSuggestions();
   expect(cards()).toEqual(["회의"]);
 });
 
@@ -1146,6 +1365,7 @@ const fields = () => find<HTMLInputElement>("form[aria-label='새 목표'] input
 test("a goal with an end asks for its plan by itself, and saves it only on approval", async () => {
   suggestions = [goal({ endDate: "2026-04-30", exam: "정보처리기사" })];
   await open();
+  await openSuggestions();
   await click("계획 받기");
   await settle();
 
@@ -1166,6 +1386,7 @@ test("a goal with an end asks for its plan by itself, and saves it only on appro
 test("a goal with an exam looks for its dates, and the date that is taken asks for the plan", async () => {
   suggestions = [goal({ exam: "정보처리기사" })];
   await open();
+  await openSuggestions();
   await click("계획 받기");
   await settle();
   expect(called("find_exam_dates")).toMatchObject([{ name: "정보처리기사" }]);
@@ -1183,6 +1404,7 @@ test("a goal with an exam looks for its dates, and the date that is taken asks f
 test("leaving the form keeps the suggestion and the plan, and coming back sends nothing again", async () => {
   suggestions = [goal({ endDate: "2026-04-30" })];
   await open();
+  await openSuggestions();
   button("계획 받기").focus();
   await click("계획 받기");
   await settle();
@@ -1219,6 +1441,7 @@ test("a suggested goal can be passed over in the list of the goals too, which sh
 test("a goal without a date sends nothing, and starts at the date", async () => {
   suggestions = [goal()];
   await open();
+  await openSuggestions();
   await click("계획 받기");
   await settle();
   expect(fields()[0].value).toBe("기사 따기");
@@ -1229,6 +1452,7 @@ test("a goal without a date sends nothing, and starts at the date", async () => 
 test("a goal whose suggestion is passed over stops its call to Claude", async () => {
   suggestions = [goal({ endDate: "2026-04-30" })];
   await open();
+  await openSuggestions();
   held = { commands: ["propose_goal"], answers: [] };
   await click("계획 받기");
   await settle();
@@ -1257,12 +1481,14 @@ test.each<[string, object, string]>([
 ])("the card of a goal with %s says in one line what goes to Claude and to the web", async (_, more, text) => {
   suggestions = [goal(more)];
   await open();
+  await openSuggestions();
   expect(find(".card-text")[0].textContent).toBe(text);
 });
 
 test("a plan is not asked for by itself after the user typed another title", async () => {
   suggestions = [goal({ exam: "정보처리기사" })];
   await open();
+  await openSuggestions();
   await click("계획 받기");
   await settle();
   expect(button("4월 18일로 정하고 계획 받기")).toBeDefined();
@@ -1275,6 +1501,7 @@ test("a plan is not asked for by itself after the user typed another title", asy
 test("a plan is not asked for by itself again after the user cancelled it", async () => {
   suggestions = [goal({ exam: "정보처리기사" })];
   await open();
+  await openSuggestions();
   await click("계획 받기");
   await settle();
   held = { commands: ["propose_goal"], answers: [] };
@@ -1301,6 +1528,7 @@ async function loseSuggestions() {
 test("a proposal stays reachable without its suggestion, until its goal is saved", async () => {
   suggestions = [goal({ endDate: "2026-04-30" })];
   await open();
+  await openSuggestions();
   await click("계획 받기");
   await settle();
   await click("메인으로 돌아가기");
@@ -1323,6 +1551,7 @@ test("a proposal stays reachable without its suggestion, until its goal is saved
 test("a request that runs goes on without its suggestion, and its answer can be reached", async () => {
   suggestions = [goal({ endDate: "2026-04-30" })];
   await open();
+  await openSuggestions();
   held = { commands: ["propose_goal"], answers: [] };
   await click("계획 받기");
   await settle();
@@ -1338,6 +1567,7 @@ test("a request that runs goes on without its suggestion, and its answer can be 
 test("a form that the user filled in stays without its suggestion, and an untouched one goes", async () => {
   suggestions = [goal(), goal({ id: "h", title: "책 쓰기" }), goal({ id: "i", title: "금연", exam: "금연 시험" })];
   await open();
+  await openSuggestions();
   const start = async (card: number) => {
     await act(async () => find<HTMLButtonElement>(".card button:last-child")[card].click());
     await settle();
@@ -1367,6 +1597,7 @@ test("a form that the user filled in stays without its suggestion, and an untouc
 test("passing over a goal asks first when that discards a proposal", async () => {
   suggestions = [goal({ endDate: "2026-04-30" })];
   await open();
+  await openSuggestions();
   await click("계획 받기");
   await settle();
   await click("메인으로 돌아가기");
