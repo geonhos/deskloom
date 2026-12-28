@@ -1,0 +1,416 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  addEvent,
+  editEvent,
+  errorCode,
+  listEventCalendars,
+  type EventChanges,
+  type EventDetails,
+  type EventSpan,
+  type EventTime,
+} from "./calendar.ts";
+import { formatDueDay, formatTime, localDay } from "./dates.ts";
+import { ErrorNotice } from "./ErrorNotice.tsx";
+import { HOURS, ListSelect, MINUTES } from "./FormControls.tsx";
+import { ignoreHeldKey, mayMoveFocus } from "./keys.ts";
+import { Question } from "./Question.tsx";
+import { useLoad } from "./useLoad.ts";
+import { addDays, addMinutes, daysBetween, defaultTimes, exists, minutesBetween, type Point } from "./wallClock.ts";
+
+const toDate = ({ day, time }: Point) => new Date(`${day}T${time}`);
+
+/** An end at midnight does not take up its day. */
+function toDays({ start, end }: Times): Times {
+  if (end.time !== "00:00" || end.day <= start.day) return { start, end };
+  return { start, end: { ...end, day: addDays(end.day, -1) } };
+}
+
+type Times = { start: Point; end: Point };
+
+/**
+ * The times before the start was edited. A date is typed, and a time chosen, in several steps, so every
+ * step counts from here and never from the step before.
+ */
+type Base = Times & { field: "day" | "time" };
+
+/** The end moves along, so that the length stays. An end that is not after the start stays. */
+function movedEnd(base: Base, start: Point): Point {
+  if (base.field === "time") {
+    // Without a day there is no length, which compares as false.
+    const length = minutesBetween(base.start, base.end);
+    return length > 0 ? addMinutes(start, length) : base.end;
+  }
+  const days = daysBetween(base.start.day, base.end.day);
+  return start.day && days >= 0 ? { ...base.end, day: addDays(start.day, days) } : base.end;
+}
+
+/** The clock times of an event. One of whole days has those that it gets if it stops being one. */
+function timesOf(time: EventTime): Times {
+  if (time.kind === "allDay") {
+    return { start: { day: time.firstDay, time: "09:00" }, end: { day: time.lastDay, time: "10:00" } };
+  }
+  const at = (instant: string) => ({ day: localDay(new Date(instant)), time: formatTime(instant) });
+  return { start: at(time.start), end: at(time.end) };
+}
+
+const isSame = (one: Point, other: Point) => one.day === other.day && one.time === other.time;
+
+type EventFormProps = {
+  version: number;
+  isShown: boolean;
+  /** The day that is offered, `YYYY-MM-DD`, if it is not today. */
+  day?: string;
+  /** The event to change, as the user saw it. Without one, the form adds events. */
+  edited?: EventDetails;
+  /** Gets the day on which the event starts now. */
+  onSaved: (day: string) => void;
+  onCancel?: () => void;
+};
+
+/** Adds an event, or changes one. */
+export function EventForm({ version, isShown, day, edited, onSaved, onCancel }: EventFormProps) {
+  const old = edited && timesOf(edited.event.time);
+  const wasAllDay = edited?.event.time.kind === "allDay";
+  const { data: calendars, error: calendarsError, reload: reloadCalendars } = useLoad(listEventCalendars, version);
+  /** Stays as it is when the calendars change, so that an event never goes to one the user did not see. */
+  const [calendarId, setCalendarId] = useState(edited?.calendarId);
+  const defaultCalendar = calendars?.find(({ isDefault }) => isDefault);
+  if (calendarId === undefined && defaultCalendar) setCalendarId(defaultCalendar.id);
+  const [title, setTitle] = useState(edited?.event.title ?? "");
+  const [isAllDay, setIsAllDay] = useState(wasAllDay);
+  /** What the user set. */
+  const [chosen, setChosen] = useState<(Times & { base?: Base }) | undefined>(old);
+  /** The times that were shown when the title was begun. They stay while there is one. */
+  const [held, setHeld] = useState<Times>();
+  // Until then the times follow the clock.
+  const fromNow = held ?? defaultTimes(day ? new Date(`${day}T08:00`) : new Date());
+  const { start, end } = chosen ?? (isAllDay ? toDays(fromNow) : fromNow);
+  const setTimes = (times: Times) => setChosen(times);
+  const [location, setLocation] = useState(edited?.location ?? "");
+  const [notes, setNotes] = useState(edited?.notes ?? "");
+  // All that an event has is in sight when it is changed.
+  const [isMoreOpen, setIsMoreOpen] = useState(edited !== undefined);
+  /** The changes of a recurring event, while the user is asked how much of it they are for. */
+  const [asked, setAsked] = useState<EventChanges>();
+  const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState<unknown>();
+  const [added, setAdded] = useState<{ title: string; day: string }>();
+  const titleInput = useRef<HTMLInputElement>(null);
+  /** The button that saves gets the focus back from the question. */
+  const wantsFocus = useRef(false);
+  const [, setHour] = useState(0);
+  const followsClock = !chosen && !held;
+
+  useEffect(() => {
+    if (isShown) titleInput.current?.focus();
+  }, [isShown]);
+
+  // So that a form that is left empty never offers a time that has passed.
+  useEffect(() => {
+    if (!followsClock) return;
+    const next = new Date();
+    next.setHours(next.getHours() + 1, 0, 0, 0);
+    const timer = window.setTimeout(() => setHour((count) => count + 1), Math.max(next.getTime() - Date.now(), 1000));
+    return () => window.clearTimeout(timer);
+  });
+
+  function changeTitle(value: string) {
+    setTitle(value);
+    setHeld(value.trim() ? (held ?? fromNow) : undefined);
+  }
+
+  function changeStart(field: Base["field"], next: Point) {
+    const base = chosen?.base?.field === field ? chosen.base : { field, start, end };
+    setChosen({ start: next, end: movedEnd(base, next), base });
+  }
+
+  /** The next change of the start counts from what is there now. */
+  function forgetBase() {
+    // A date that was cleared has no length to count from.
+    if (start.day) setChosen((current) => current && { start: current.start, end: current.end });
+  }
+
+  function changeAllDay(checked: boolean) {
+    setIsAllDay(checked);
+    if (!chosen || !start.day || !end.day) return;
+    if (checked) {
+      setTimes(toDays({ start, end }));
+    } else if (minutesBetween(start, end) <= 0) {
+      setTimes({ start, end: addMinutes(start, 60) });
+    }
+  }
+
+  /** What to send, or the code of what is wrong with the times. */
+  function eventTime(): EventTime | "invalidOrder" | "noSuchTime" {
+    if (isAllDay) {
+      return end.day < start.day ? "invalidOrder" : { kind: "allDay", firstDay: start.day, lastDay: end.day };
+    }
+    if (!exists(start) || !exists(end)) return "noSuchTime";
+    if (minutesBetween(start, end) <= 0) return "invalidOrder";
+    const before = edited?.event.time.kind === "timed" ? edited.event.time : undefined;
+    return {
+      kind: "timed",
+      // One that was not touched keeps its instant, which the clock does not always tell.
+      start: before && old && isSame(old.start, start) ? before.start : toDate(start).toISOString(),
+      end: before && old && isSame(old.end, end) ? before.end : toDate(end).toISOString(),
+      timeZone: before ? before.timeZone : Intl.DateTimeFormat().resolvedOptions().timeZone,
+    };
+  }
+
+  const isMoved =
+    !old || isAllDay !== wasAllDay || (isAllDay ? start.day !== old.start.day : !isSame(old.start, start)) ||
+    (isAllDay ? end.day !== old.end.day : !isSame(old.end, end));
+
+  /** What is different from the event that is changed. */
+  function changesOf(seen: EventDetails, time: EventTime | undefined): EventChanges {
+    return {
+      ...(title.trim() !== seen.event.title.trim() && { title }),
+      ...(time && { time }),
+      ...(calendarId !== seen.calendarId && { calendarId }),
+      ...(location !== (seen.location ?? "") && { location }),
+      ...(notes !== (seen.notes ?? "") && { notes }),
+    };
+  }
+
+  async function save(send: () => Promise<unknown>, onDone: () => void) {
+    setIsSaving(true);
+    setError(undefined);
+    try {
+      await send();
+      onDone();
+    } catch (cause) {
+      setError(cause);
+      if (errorCode(cause) === "noCalendar") {
+        setIsMoreOpen(true);
+        void reloadCalendars();
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  function saveChanges(seen: EventDetails, span: EventSpan, changes: EventChanges) {
+    setAsked(undefined);
+    void save(
+      () => editEvent(seen, span, changes),
+      () => onSaved(start.day),
+    );
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    if (isSaving || !calendars || !title.trim() || !start.day || !end.day) return;
+    setAdded(undefined);
+    const time = isMoved ? eventTime() : undefined;
+    if (typeof time === "string") {
+      setError({ code: time });
+      return;
+    }
+    if (edited) {
+      const changes = changesOf(edited, time);
+      if (Object.keys(changes).length === 0) return onCancel?.();
+      if (edited.recurrence) return setAsked(changes);
+      return saveChanges(edited, "this", changes);
+    }
+    const added = {
+      title,
+      time: time!,
+      calendarId: calendarId ?? null,
+      location: location.trim() || null,
+      notes: notes.trim() || null,
+      url: null,
+    };
+    void save(
+      () => addEvent(added),
+      () => {
+        setAdded({ title: title.trim(), day: start.day });
+        setTitle("");
+        setChosen(undefined);
+        setHeld(undefined);
+        setIsAllDay(false);
+        setLocation("");
+        setNotes("");
+        if (mayMoveFocus(form)) titleInput.current?.focus();
+        onSaved(start.day);
+      },
+    );
+  }
+
+  return (
+    <form
+      className="event-form"
+      onSubmit={submit}
+      // The question is about what was in the form.
+      onChange={() => setAsked(undefined)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") ignoreHeldKey(event);
+      }}
+    >
+      <label className="wide">
+        {edited ? "제목" : "새 일정"}
+        <input ref={titleInput} value={title} onChange={(event) => changeTitle(event.target.value)} />
+      </label>
+      <label className="check wide">
+        <input type="checkbox" checked={isAllDay} onChange={(event) => changeAllDay(event.target.checked)} />
+        종일
+      </label>
+      <label>
+        시작 날짜
+        <input
+          type="date"
+          required
+          value={start.day}
+          onFocus={forgetBase}
+          onChange={(event) => changeStart("day", { ...start, day: event.target.value })}
+        />
+      </label>
+      {!isAllDay && (
+        <TimeSelect
+          label="시작"
+          value={start.time}
+          onEnter={forgetBase}
+          onChange={(time) => changeStart("time", { ...start, time })}
+        />
+      )}
+      <label>
+        끝 날짜
+        <input
+          type="date"
+          required
+          value={end.day}
+          onChange={(event) => setTimes({ start, end: { ...end, day: event.target.value } })}
+        />
+      </label>
+      {!isAllDay && (
+        <TimeSelect label="끝" value={end.time} onChange={(time) => setTimes({ start, end: { ...end, time } })} />
+      )}
+      <p className="more">
+        <button
+          type="button"
+          className="quiet"
+          tabIndex={0}
+          aria-expanded={isMoreOpen}
+          onKeyDown={ignoreHeldKey}
+          onClick={() => setIsMoreOpen(!isMoreOpen)}
+        >
+          장소·메모·캘린더
+        </button>
+      </p>
+      <div className="wide extras" hidden={!isMoreOpen}>
+        <label className="wide">
+          장소
+          <input value={location} onChange={(event) => setLocation(event.target.value)} />
+        </label>
+        <label className="wide">
+          메모
+          <textarea rows={3} value={notes} onChange={(event) => setNotes(event.target.value)} />
+        </label>
+        {/* An occurrence that was changed on its own cannot leave the calendar of its series. */}
+        {!edited?.event.isDetached && (
+          <ListSelect
+            label="캘린더"
+            gone="없어진 캘린더"
+            lists={calendars}
+            value={calendarId}
+            onChange={setCalendarId}
+          />
+        )}
+      </div>
+      {edited && asked ? (
+        <Question
+          name="반복하는 일정 저장"
+          onCancel={() => {
+            wantsFocus.current = true;
+            setAsked(undefined);
+          }}
+          answers={[
+            ...(asked.calendarId === undefined
+              ? [{ label: "이 일정만", run: () => saveChanges(edited, "this", asked) }]
+              : []),
+            { label: "이후 모두", run: () => saveChanges(edited, "future", asked) },
+          ]}
+        >
+          {asked.calendarId === undefined
+            ? "반복하는 일정입니다. 이 일정만 수정할지, 이 일정부터 이후 모두를 수정할지 고르십시오."
+            : "반복하는 일정의 캘린더를 바꾸면 이 일정부터 이후 모두가 옮겨집니다."}
+        </Question>
+      ) : (
+        <div className="actions">
+          {onCancel && (
+            <button type="button" onKeyDown={ignoreHeldKey} onClick={onCancel}>
+              취소
+            </button>
+          )}
+          <button
+            ref={(node) => {
+              if (wantsFocus.current) node?.focus();
+              wantsFocus.current = false;
+            }}
+            type="submit"
+            className="primary"
+            disabled={isSaving || !calendars || !title.trim()}
+          >
+            {edited ? (isSaving ? "저장하는 중" : "저장") : isSaving ? "추가하는 중" : "추가"}
+          </button>
+        </div>
+      )}
+      {added && (
+        <p className="added" role="status">
+          {formatDueDay(added.day)}에 ‘{added.title}’ 일정을 추가했습니다.
+        </p>
+      )}
+      {error !== undefined &&
+        (errorCode(error) === "conflict" ? (
+          <p className="notice wide" role="alert">
+            이 일정이 다른 곳에서 바뀌었거나 없어져 저장하지 않았습니다. ‘취소’를 누르고 지금 내용을 확인한 뒤 다시
+            수정하십시오.
+          </p>
+        ) : (
+          <ErrorNotice error={error} />
+        ))}
+      {calendarsError !== undefined && <ErrorNotice error={calendarsError} onRetry={reloadCalendars} />}
+    </form>
+  );
+}
+
+type TimeSelectProps = {
+  label: string;
+  value: string;
+  /** The focus came to the hour or the minutes from outside both. */
+  onEnter?: () => void;
+  onChange: (time: string) => void;
+};
+
+/** Lists, because WebKit on the Mac has no picker for a time input. */
+function TimeSelect({ label, value, onEnter, onChange }: TimeSelectProps) {
+  const [hour, minute] = value.split(":");
+  return (
+    <div
+      className="due-time"
+      onFocus={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) onEnter?.();
+      }}
+    >
+      <label>
+        {label} 시간
+        <select value={hour} onChange={(event) => onChange(`${event.target.value}:${minute}`)}>
+          {HOURS.map((hour) => (
+            <option key={hour} value={hour}>
+              {hour}시
+            </option>
+          ))}
+        </select>
+      </label>
+      <select aria-label={`${label} 분`} value={minute} onChange={(event) => onChange(`${hour}:${event.target.value}`)}>
+        {/* Another app can have chosen any minute. */}
+        {!MINUTES.includes(minute) && <option value={minute}>{minute}분</option>}
+        {MINUTES.map((minute) => (
+          <option key={minute} value={minute}>
+            {minute}분
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}

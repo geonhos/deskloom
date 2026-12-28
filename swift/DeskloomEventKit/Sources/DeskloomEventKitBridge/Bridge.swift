@@ -41,6 +41,23 @@ public func addEvent(event: SRString) -> SRString {
     reply { try calendar.addEvent(JSON.decode(event.toString())) }
 }
 
+@_cdecl("deskloom_edit_event")
+public func editEvent(edit: SRString) -> SRString {
+    reply { () throws -> Bool? in
+        try calendar.edit(JSON.decode(edit.toString()))
+        return nil
+    }
+}
+
+@_cdecl("deskloom_delete_event")
+public func deleteEvent(deletion: SRString) -> SRString {
+    reply { () throws -> Bool? in
+        let deletion: EventDeletion = try JSON.decode(deletion.toString())
+        try calendar.delete(deletion)
+        return nil
+    }
+}
+
 @_cdecl("deskloom_incomplete_reminders")
 public func incompleteReminders() -> SRString {
     reply { try calendar.incompleteReminders() }
@@ -67,7 +84,8 @@ public func setReminderCompleted(change: SRString) -> SRString {
 @_cdecl("deskloom_delete_reminder")
 public func deleteReminder(deletion: SRString) -> SRString {
     reply { () throws -> Bool? in
-        try calendar.delete(JSON.decode(deletion.toString()))
+        let deletion: ReminderDeletion = try JSON.decode(deletion.toString())
+        try calendar.delete(deletion)
         return nil
     }
 }

@@ -6,8 +6,8 @@ use chrono::{DateTime, Days, NaiveDate, NaiveTime, Utc};
 
 use crate::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, ErrorCode, Event,
-    EventCalendar, EventDetails, EventRange, EventTime, Moment, NewEvent, NewReminder, Reminder,
-    ReminderList,
+    EventCalendar, EventDeletion, EventDetails, EventEdit, EventRange, EventSpan, EventTime,
+    Moment, NewEvent, NewReminder, Reminder, ReminderList,
 };
 
 /// What another app or a failure does at a certain moment.
@@ -119,14 +119,7 @@ impl CalendarProvider for FakeCalendar {
     fn event_details(&self, seen: &Event) -> Result<EventDetails, CalendarError> {
         self.require(AccessKind::Events)?;
         let events = self.events.lock().unwrap();
-        let key = |event: &Event| (event.id.clone(), event.occurrence_date, event.time.clone());
-        let mut found = events
-            .iter()
-            .filter(|details| key(&details.event) == key(seen));
-        let details = found.next().filter(|_| found.next().is_none());
-        details
-            .cloned()
-            .ok_or_else(|| CalendarError::new(ErrorCode::Conflict, "changed or gone"))
+        Ok(events[place(&events, seen)?].clone())
     }
 
     fn first_weekday(&self) -> Result<u8, CalendarError> {
@@ -175,12 +168,62 @@ impl CalendarProvider for FakeCalendar {
         };
         events.push(EventDetails {
             calendar_id: calendar.id,
+            location: new.location().map(str::to_owned),
             notes: new.notes().map(str::to_owned),
             ..plain(event.clone())
         });
         drop(events);
         run(&self.after_add)?;
         Ok(event)
+    }
+
+    /// Moves only the occurrence that was seen, also for [`EventSpan::Future`].
+    fn edit_event(&self, edit: &EventEdit) -> Result<(), CalendarError> {
+        self.require(AccessKind::Events)?;
+        let (seen, changes) = (edit.seen(), edit.changes());
+        let calendar = match &changes.calendar_id {
+            Some(id) => {
+                let calendars = self.event_calendars()?;
+                let found = calendars.into_iter().find(|calendar| calendar.id == *id);
+                Some(found.ok_or_else(|| CalendarError::new(ErrorCode::NoCalendar, "gone"))?)
+            }
+            None => None,
+        };
+        let mut events = self.events.lock().unwrap();
+        let index = unchanged(&events, seen)?;
+        if let Some(time) = &changes.time {
+            events[index].event.time = time.clone();
+        }
+        let is_meant = is_in(seen, edit.span());
+        for (other, details) in events.iter_mut().enumerate() {
+            if other != index && !is_meant(details) {
+                continue;
+            }
+            if let Some(title) = &changes.title {
+                details.event.title = title.clone();
+            }
+            if let Some(calendar) = &calendar {
+                details.calendar_id = calendar.id.clone();
+                details.event.calendar_name = calendar.name.clone();
+            }
+            let text = |text: &String| Some(text.clone()).filter(|text| !text.is_empty());
+            if let Some(location) = &changes.location {
+                details.location = text(location);
+            }
+            if let Some(notes) = &changes.notes {
+                details.notes = text(notes);
+            }
+        }
+        Ok(())
+    }
+
+    fn delete_event(&self, deletion: &EventDeletion) -> Result<(), CalendarError> {
+        self.require(AccessKind::Events)?;
+        let mut events = self.events.lock().unwrap();
+        unchanged(&events, deletion.seen())?;
+        let is_meant = is_in(deletion.seen(), deletion.span());
+        events.retain(|details| !is_meant(details));
+        Ok(())
     }
 
     fn incomplete_reminders(&self) -> Result<Vec<Reminder>, CalendarError> {
@@ -258,6 +301,47 @@ impl CalendarProvider for FakeCalendar {
     }
 }
 
+/// The index of the occurrence with the id, the original place and the time of `seen`.
+fn place(events: &[EventDetails], seen: &Event) -> Result<usize, CalendarError> {
+    let key = |event: &Event| (event.id.clone(), event.occurrence_date, event.time.clone());
+    events
+        .iter()
+        .position(|details| key(&details.event) == key(seen))
+        .ok_or_else(|| CalendarError::new(ErrorCode::Conflict, "changed or gone"))
+}
+
+/// The index of `seen`, if it is still the same in all and can be changed.
+fn unchanged(events: &[EventDetails], seen: &EventDetails) -> Result<usize, CalendarError> {
+    let index = place(events, &seen.event)?;
+    // The UI does not get the address of the event itself.
+    let mut current = events[index].clone();
+    current.event.url = seen.event.url.clone();
+    if current != *seen {
+        return Err(CalendarError::new(ErrorCode::Conflict, "changed"));
+    }
+    if current.read_only.is_some() {
+        return Err(CalendarError::new(ErrorCode::ReadOnly, "read only"));
+    }
+    Ok(index)
+}
+
+/// Whether an event is the occurrence that was seen or, for [`EventSpan::Future`], a later one.
+fn is_in(seen: &EventDetails, span: EventSpan) -> impl Fn(&EventDetails) -> bool {
+    let (id, start) = (seen.event.id.clone(), span_start(&seen.event));
+    move |other| {
+        let other = &other.event;
+        other.id == id
+            && match span {
+                EventSpan::This => span_start(other) == start,
+                EventSpan::Future => span_start(other) >= start,
+            }
+    }
+}
+
+fn span_start(event: &Event) -> DateTime<Utc> {
+    span(&event.time).0
+}
+
 /// An event in the default calendar with nothing but what a list shows.
 fn plain(event: Event) -> EventDetails {
     EventDetails {
@@ -267,6 +351,7 @@ fn plain(event: Event) -> EventDetails {
         link: event.url.clone(),
         recurrence: None,
         alerts: vec![],
+        read_only: None,
         event,
     }
 }

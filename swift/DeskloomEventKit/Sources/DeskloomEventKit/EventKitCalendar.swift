@@ -79,10 +79,7 @@ public final class EventKitCalendar: @unchecked Sendable {
 
     private func eventCalendars(in store: EKEventStore) -> [EventCalendar] {
         let calendars = store.calendars(for: .event)
-            .filter {
-                EventCalendar.takesEvents(
-                    allowsChanges: $0.allowsContentModifications, isSubscribed: $0.isSubscribed, type: $0.type)
-            }
+            .filter(\.takesEvents)
             .map {
                 EventCalendar(
                     id: $0.calendarIdentifier, name: $0.title, account: $0.source?.title ?? "", isDefault: false)
@@ -105,6 +102,7 @@ public final class EventKitCalendar: @unchecked Sendable {
             event.startDate = valid.start
             event.endDate = valid.end
             event.timeZone = valid.timeZone
+            event.location = new.location
             event.notes = new.notes
             event.url = valid.url
             do {
@@ -115,6 +113,51 @@ public final class EventKitCalendar: @unchecked Sendable {
                 throw error
             }
             return CalendarEvent(event, series: nil, local: .current)
+        }
+    }
+
+    public func edit(_ edit: EventEdit) throws {
+        let changes = edit.changes
+        try edit.seen.check(edit.span)
+        // An occurrence cannot leave the calendar of its series.
+        guard changes.calendarId == nil || edit.span == .future || !edit.seen.event.isRecurring else {
+            throw CalendarError(.invalidInput, "one occurrence cannot go into another calendar")
+        }
+        try change(edit.seen) { store, event in
+            if let id = changes.calendarId {
+                let target = EventCalendar.target(among: eventCalendars(in: store), chosen: id)
+                guard let target, let calendar = store.calendar(withIdentifier: target.id) else {
+                    throw CalendarError(.noCalendar, "the calendar is gone")
+                }
+                event.calendar = calendar
+            }
+            try changes.apply(to: event, span: edit.span, local: .current)
+            try store.save(event, span: EKSpan(edit.span), commit: true)
+        }
+    }
+
+    /// Nothing brings the event back.
+    public func delete(_ deletion: EventDeletion) throws {
+        try deletion.seen.check(deletion.span)
+        try change(deletion.seen) { store, event in
+            try store.remove(event, span: EKSpan(deletion.span), commit: true)
+        }
+    }
+
+    /// Runs `body` with the occurrence, if it still is exactly as `seen` says and can be changed.
+    private func change(_ seen: EventDetails, _ body: (EKEventStore, EKEvent) throws -> Void) throws {
+        try withStore(for: .events) { store in
+            // So that nothing is compared with values that the store read before.
+            store.reset()
+            let (event, current) = try occurrence(seen.event, in: store)
+            try current.check(against: seen)
+            do {
+                try body(store, event)
+            } catch {
+                // Otherwise the next save could commit this change too.
+                store.reset()
+                throw error
+            }
         }
     }
 
@@ -285,6 +328,24 @@ extension EKRecurrenceRule {
     }
 }
 
+extension EKSpan {
+    init(_ span: EventSpan) {
+        self =
+            switch span {
+            case .this: .thisEvent
+            case .future: .futureEvents
+            }
+    }
+}
+
+extension EKCalendar {
+    /// Whether events can be added and changed in it.
+    var takesEvents: Bool {
+        EventCalendar.takesEvents(
+            allowsChanges: allowsContentModifications, isSubscribed: isSubscribed, type: type)
+    }
+}
+
 extension Timing {
     init(_ event: EKEvent) {
         self.init(isAllDay: event.isAllDay, timeZone: event.timeZone)
@@ -321,6 +382,8 @@ extension EventDetails {
         recurrence = Recurrence(event.recurrenceRules ?? [], local: local)
         // EventKit gives them in any order.
         alerts = (event.alarms ?? []).map(Alert.init).sorted()
+        readOnly = ReadOnly(
+            calendarTakesEvents: event.calendar?.takesEvents ?? false, hasAttendees: event.hasAttendees)
     }
 }
 

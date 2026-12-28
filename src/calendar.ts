@@ -60,7 +60,28 @@ export type EventDetails = {
   /** `null` also for a changed occurrence, which has no rule of its own. */
   recurrence: Recurrence | null;
   alerts: Alert[];
+  /** `null` if it can be changed here. An event with attendees could send them messages. */
+  readOnly: "calendar" | "attendees" | null;
 };
+
+/** Only this occurrence, or this one and all later ones. */
+export type EventSpan = "this" | "future";
+
+/** What to change. A part that is not there stays as it is, and an empty text takes it away. */
+export type EventChanges = {
+  title?: string;
+  time?: EventTime;
+  calendarId?: string;
+  location?: string;
+  notes?: string;
+};
+
+/** Fails with `conflict` if the event is not as `seen` says any more. */
+export const editEvent = (seen: EventDetails, span: EventSpan, changes: EventChanges) =>
+  invoke<null>("edit_event", { seen, span, changes });
+
+/** Like `editEvent`. Nothing brings the event back. */
+export const deleteEvent = (seen: EventDetails, span: EventSpan) => invoke<null>("delete_event", { seen, span });
 
 export type Due =
   | { kind: "date"; date: string }
@@ -114,6 +135,7 @@ export type NewEvent = {
   time: EventTime;
   /** Without one, the event goes to the default calendar. */
   calendarId: string | null;
+  location?: string | null;
   notes: string | null;
   /** `http` or `https`. */
   url: string | null;

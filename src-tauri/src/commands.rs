@@ -8,8 +8,8 @@ use std::time::SystemTime;
 use chrono::{DateTime, Utc};
 use deskloom_core::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, Due, ErrorCode, Event,
-    EventCalendar, EventDetails, EventRange, EventTime, NewEvent, NewReminder, Reminder,
-    ReminderList, Repeat,
+    EventCalendar, EventChanges, EventDeletion, EventDetails, EventEdit, EventRange, EventSpan,
+    EventTime, NewEvent, NewReminder, Reminder, ReminderList, Repeat,
 };
 use deskloom_core::goal::{GoalStore, TrashedGoal};
 use deskloom_core::memo::{Memo, MemoStore, TrashedMemo};
@@ -47,6 +47,8 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             first_weekday,
             list_event_calendars,
             add_event,
+            edit_event,
+            delete_event,
             list_reminder_lists,
             add_reminder,
             reminder_commands::list_today_reminders,
@@ -159,14 +161,41 @@ async fn add_event(
     title: Arg<String>,
     time: Arg<EventTime>,
     calendar_id: Arg<Option<String>>,
+    location: Arg<Option<String>>,
     notes: Arg<Option<String>>,
     url: Arg<Option<String>>,
 ) -> Result<Event, CalendarError> {
     let event = NewEvent::new(&title.0?, time.0?)?
         .in_calendar(calendar_id.0?)
+        .with_location(location.0?)
         .with_notes(notes.0?)
         .with_url(url.0?)?;
     blocking(&provider, move |provider| provider.add_event(&event)).await
+}
+
+/// Changes an event because the user saved it. The AI must never get this command. `seen` is what
+/// was on screen when the user began.
+#[tauri::command]
+async fn edit_event(
+    provider: State<'_, Provider>,
+    seen: Arg<EventDetails>,
+    span: Arg<EventSpan>,
+    changes: Arg<EventChanges>,
+) -> Result<(), CalendarError> {
+    let edit = EventEdit::new(seen.0?, span.0?, changes.0?)?;
+    blocking(&provider, move |provider| provider.edit_event(&edit)).await
+}
+
+/// Deletes an event because the user confirmed it. The AI must never get this command. `seen` is
+/// what is on screen.
+#[tauri::command]
+async fn delete_event(
+    provider: State<'_, Provider>,
+    seen: Arg<EventDetails>,
+    span: Arg<EventSpan>,
+) -> Result<(), CalendarError> {
+    let deletion = EventDeletion::new(seen.0?, span.0?)?;
+    blocking(&provider, move |provider| provider.delete_event(&deletion)).await
 }
 
 #[tauri::command]
@@ -587,7 +616,11 @@ mod tests {
             events: AccessStatus::FullAccess,
             reminders: AccessStatus::NotDetermined,
         };
-        let app = register(mock_builder(), Arc::new(FakeCalendar::new(access, events)))
+        window_on(Arc::new(FakeCalendar::new(access, events)))
+    }
+
+    fn window_on(calendar: Arc<FakeCalendar>) -> WebviewWindow<MockRuntime> {
+        let app = register(mock_builder(), calendar)
             .build(mock_context(noop_assets()))
             .unwrap();
         app.manage::<Clock>(|| "2026-03-10T09:00:00+09:00".parse().unwrap());
@@ -712,6 +745,113 @@ mod tests {
         );
         assert_eq!(list(), json!([added]));
         assert_eq!(add(json!("calendar-2")).unwrap()["calendarName"], "업무");
+    }
+
+    /// Every day at 09:00 in UTC, from 10 to 12 March.
+    fn daily() -> Value {
+        let occurrence = |day: u32| {
+            let start = format!("2026-03-{day}T09:00:00Z");
+            let time = json!({
+                "kind": "timed", "start": start, "end": format!("2026-03-{day}T10:00:00Z"), "timeZone": "Asia/Seoul"
+            });
+            let event = json!({
+                "id": "s", "externalId": "s", "title": "운동", "calendarName": "개인", "time": time,
+                "occurrenceDate": start, "isDetached": false, "isRecurring": true
+            });
+            let rule = json!({
+                "every": "daily", "interval": 1, "weekdays": [], "monthDays": [], "months": [],
+                "hasMore": false, "until": null, "count": null
+            });
+            json!({
+                "event": event, "calendarId": "calendar-1", "location": null, "notes": "물 챙기기", "link": null,
+                "recurrence": rule, "alerts": [], "readOnly": null
+            })
+        };
+        json!([occurrence(10), occurrence(11), occurrence(12)])
+    }
+
+    fn window_with(details: Value) -> WebviewWindow<MockRuntime> {
+        let access = Access {
+            events: AccessStatus::FullAccess,
+            reminders: AccessStatus::NotDetermined,
+        };
+        let calendar = FakeCalendar::new(access, vec![]);
+        calendar.set_details(serde_json::from_value(details).unwrap());
+        window_on(Arc::new(calendar))
+    }
+
+    fn march(window: &WebviewWindow<MockRuntime>) -> Vec<Value> {
+        let range = json!({ "start": "2026-03-01T00:00:00Z", "end": "2026-04-01T00:00:00Z" });
+        let events = invoke(window, "list_events", range).unwrap();
+        events.as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn an_event_on_screen_is_changed_and_deleted_by_sending_it_back() {
+        let window = window_with(daily());
+        let event = march(&window)[1].clone();
+        let details = || invoke(&window, "event_details", json!({ "event": event })).unwrap();
+        let seen = details();
+        assert_eq!(seen, daily()[1]);
+        let edit = |seen: &Value, span: &str, changes: Value| {
+            let args = json!({ "seen": seen, "span": span, "changes": changes });
+            invoke(&window, "edit_event", args)
+        };
+        let titles = || -> Vec<Value> {
+            let events = march(&window);
+            events.iter().map(|event| event["title"].clone()).collect()
+        };
+
+        let changes = json!({ "title": " 달리기 ", "location": "공원", "notes": "" });
+        assert_eq!(edit(&seen, "this", changes), Ok(Value::Null));
+        assert_eq!(titles(), ["운동", "달리기", "운동"]);
+        let changed = details();
+        assert_eq!(changed["location"], "공원");
+        assert_eq!(changed["notes"], Value::Null);
+
+        // What is on another screen is old now.
+        let title = json!({ "title": "수영" });
+        let error = edit(&seen, "this", title.clone()).unwrap_err();
+        assert_eq!(error["code"], "conflict");
+        let old = json!({ "seen": seen, "span": "this" });
+        let error = invoke(&window, "delete_event", old).unwrap_err();
+        assert_eq!(error["code"], "conflict");
+        assert_eq!(titles(), ["운동", "달리기", "운동"]);
+
+        assert_eq!(edit(&changed, "future", title), Ok(Value::Null));
+        assert_eq!(titles(), ["운동", "수영", "수영"]);
+        let delete = json!({ "seen": details(), "span": "future" });
+        assert_eq!(invoke(&window, "delete_event", delete), Ok(Value::Null));
+        assert_eq!(titles(), ["운동"]);
+    }
+
+    #[test]
+    fn a_read_only_event_and_a_wrong_change_are_refused() {
+        let mut details = daily();
+        details[0]["readOnly"] = json!("attendees");
+        let window = window_with(details.clone());
+        let title = json!({ "title": "수영" });
+        let cases = [
+            (&details[0], "this", title.clone(), "readOnly"),
+            (&details[1], "this", json!({ "title": " " }), "invalidInput"),
+            (&details[1], "all", title, "invalidInput"),
+            (
+                &details[1],
+                "future",
+                json!({ "calendarId": "gone" }),
+                "noCalendar",
+            ),
+        ];
+        for (seen, span, changes, code) in cases {
+            let args = json!({ "seen": seen, "span": span, "changes": changes });
+            let error = invoke(&window, "edit_event", args.clone()).unwrap_err();
+            assert_eq!(error["code"], code, "{args}");
+        }
+        let args = json!({ "seen": details[0], "span": "future" });
+        let error = invoke(&window, "delete_event", args).unwrap_err();
+        assert_eq!(error["code"], "readOnly");
+        assert!(march(&window).iter().all(|event| event["title"] == "운동"));
+        assert_eq!(march(&window).len(), 3);
     }
 
     #[test]

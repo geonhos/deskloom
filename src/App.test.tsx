@@ -83,7 +83,7 @@ test("the untouched times of a new event are current when the form is shown agai
   await render(<App />);
   await click("일정 추가");
   await click("메모");
-  const day = () => document.querySelector<HTMLInputElement>('.add-event input[type="date"]')!.value;
+  const day = () => document.querySelector<HTMLInputElement>('.event-form input[type="date"]')!.value;
   expect(day()).toBe("2026-03-10");
 
   vi.setSystemTime(new Date("2026-03-11T08:10:00+09:00"));

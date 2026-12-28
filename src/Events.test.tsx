@@ -4,7 +4,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { CalendarEvent, EventDetails, EventTime } from "./calendar.ts";
+import type { CalendarEvent, EventDetails, EventTime, Recurrence } from "./calendar.ts";
 import { Events } from "./Events.tsx";
 import { useEvents } from "./useEvents.ts";
 
@@ -47,9 +47,12 @@ beforeEach(() => {
     if (command === "calendar_access") return { events: "fullAccess", reminders: "denied" };
     if (command === "first_weekday") return firstWeekday;
     if (command === "list_events") return events;
+    if (command === "list_event_calendars") {
+      return ["업무", "개인"].map((name, index) => ({ id: "cd"[index], name, account: "", isDefault: index === 0 }));
+    }
     if (command === "event_details") {
       const { event } = args as { event: CalendarEvent };
-      const none = { location: null, notes: null, link: null, recurrence: null, alerts: [] };
+      const none = { location: null, notes: null, link: null, recurrence: null, alerts: [], readOnly: null };
       return { event, calendarId: "c", ...none, ...more };
     }
     return null;
@@ -225,4 +228,213 @@ test("a new event is offered on the chosen day", async () => {
     "2026-03-20",
     "2026-03-20",
   ]);
+});
+
+const WEEKLY: Recurrence = {
+  every: "weekly",
+  interval: 1,
+  weekdays: [],
+  monthDays: [],
+  months: [],
+  hasMore: false,
+  until: null,
+  count: null,
+};
+
+type Field = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+const field = (name: string) =>
+  [...document.querySelectorAll<Field>(".edit :is(input, select, textarea)")].find((field) =>
+    (field.getAttribute("aria-label") ?? field.labels![0].textContent!.trim()).startsWith(name),
+  )!;
+const fill = (name: string, value: string) =>
+  act(async () => {
+    const element = field(name);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value")!.set!.call(element, value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+const sent = (command: string) => calls.filter((call) => call.command === command).map(({ args }) => args);
+/** What `event_details` answers for the meeting. */
+const seen = () => ({
+  event: meeting,
+  calendarId: "c",
+  location: null,
+  notes: null,
+  link: null,
+  recurrence: null,
+  alerts: [],
+  readOnly: null,
+  ...more,
+});
+const alert = () => document.querySelector("[role=alert]")?.textContent;
+
+async function edit() {
+  await render();
+  await click(row());
+  await click(button("수정"));
+}
+
+test("an edit sends only what changed, and then shows the day of the event", async () => {
+  more = { location: "본관", notes: "메모" };
+  await edit();
+  expect(document.activeElement).toBe(field("제목"));
+  expect(["제목", "시작 날짜", "시작 시간", "끝 시간", "장소", "메모", "캘린더"].map((name) => field(name).value)).toEqual([
+    "회의",
+    "2026-03-10",
+    "14",
+    "15",
+    "본관",
+    "메모",
+    "c",
+  ]);
+  await fill("시작 날짜", "2026-03-12");
+  await fill("장소", "");
+  await fill("캘린더", "d");
+  await click(button("저장"));
+
+  const time = timed("2026-03-12T05:00:00.000Z", "2026-03-12T06:00:00.000Z");
+  const changes = { time, calendarId: "d", location: "" };
+  expect(sent("edit_event")).toEqual([{ seen: seen(), span: "this", changes }]);
+  expect(document.querySelector(".edit")).toBeNull();
+  expect(document.querySelector("[role=status]")!.textContent).toBe("일정을 저장했습니다.");
+  expect(chosen()).toContain("3월 12일");
+  expect(document.activeElement!.getAttribute("aria-label")).toBe(chosen());
+});
+
+test("a new title leaves the time alone, also one that the lists of the form do not have", async () => {
+  const start = "2026-03-10T05:07:30Z";
+  events = [{ ...meeting, time: { kind: "timed", start, end: start, timeZone: "GMT+0900" }, occurrenceDate: start }];
+  await edit();
+  expect(field("시작 분").value).toBe("07");
+  await fill("제목", "점검");
+  await click(button("저장"));
+
+  expect(sent("edit_event")).toMatchObject([{ changes: { title: "점검" } }]);
+  expect(Object.keys((sent("edit_event")[0] as { changes: object }).changes)).toEqual(["title"]);
+});
+
+test("a new end keeps the start and the time zone of the event", async () => {
+  const time = { ...meeting.time, start: "2026-03-10T05:00:30Z", timeZone: "America/New_York" } as EventTime;
+  events = [{ ...meeting, time }];
+  await edit();
+  await fill("끝 시간", "16");
+  await click(button("저장"));
+
+  expect(sent("edit_event")).toMatchObject([{ changes: { time: { ...time, end: "2026-03-10T07:00:00.000Z" } } }]);
+});
+
+test("a recurring event is saved only after the answer how much of it is meant", async () => {
+  more = { recurrence: WEEKLY };
+  await edit();
+  await fill("제목", "점검");
+  await click(button("저장"));
+  expect(sent("edit_event")).toEqual([]);
+  expect(document.querySelector(".confirm")!.textContent).toContain("반복하는 일정입니다.");
+
+  // Another change makes it a new question.
+  await fill("장소", "본관");
+  expect(document.querySelector(".confirm")).toBeNull();
+  await click(button("저장"));
+  await click(button("이후 모두"));
+  expect(sent("edit_event")).toEqual([
+    { seen: seen(), span: "future", changes: { title: "점검", location: "본관" } },
+  ]);
+});
+
+test("one occurrence cannot leave the calendar of its series", async () => {
+  more = { recurrence: WEEKLY };
+  await edit();
+  await fill("캘린더", "d");
+  await click(button("저장"));
+
+  expect(button("이 일정만")).toBeUndefined();
+  await click(button("이후 모두"));
+  expect(sent("edit_event")).toMatchObject([{ span: "future", changes: { calendarId: "d" } }]);
+});
+
+test("an edit stays while other days are looked at and while the events are read again", async () => {
+  await edit();
+  await fill("제목", "점검");
+  await click(button("3월 13일"));
+  events = [];
+  await render(1);
+
+  expect(field("제목").value).toBe("점검");
+  await click(button("취소"));
+  expect(document.querySelector(".edit")).toBeNull();
+  expect(sent("edit_event")).toEqual([]);
+});
+
+test("Escape leaves the edit and goes back to the event, and nothing is sent without a change", async () => {
+  await edit();
+  await press("Escape");
+  expect(document.querySelector(".edit")).toBeNull();
+  expect(document.activeElement).toBe(row());
+  expect(row().getAttribute("aria-expanded")).toBe("true");
+
+  await click(button("수정"));
+  await click(button("저장"));
+  expect(document.querySelector(".edit")).toBeNull();
+  expect(sent("edit_event")).toEqual([]);
+});
+
+test("an event that changed elsewhere is not saved, and the text stays", async () => {
+  failures.edit_event = "conflict";
+  await edit();
+  await fill("제목", "점검");
+  await click(button("저장"));
+
+  expect(alert()).toContain("다른 곳에서 바뀌었거나 없어져 저장하지 않았습니다.");
+  expect(field("제목").value).toBe("점검");
+});
+
+test("an event is deleted after one question that says there is no way back", async () => {
+  await render();
+  await click(row());
+  await click(button("회의 삭제"));
+  expect(sent("delete_event")).toEqual([]);
+  expect(document.querySelector(".confirm")!.textContent).toContain("되돌릴 수 없습니다.");
+  events = [];
+  await click([...document.querySelectorAll<HTMLElement>(".confirm button")].at(-1)!);
+
+  expect(sent("delete_event")).toEqual([{ seen: seen(), span: "this" }]);
+  expect(titles()).toEqual([]);
+  expect(document.querySelector("[role=status]")!.textContent).toBe("‘회의’ 일정을 삭제했습니다.");
+});
+
+test.each([
+  ["이 일정만", "this"],
+  ["이후 모두", "future"],
+])("%s of a recurring event is deleted with the same question", async (answer, span) => {
+  more = { recurrence: WEEKLY };
+  await render();
+  await click(row());
+  await click(button("회의 삭제"));
+  await click(button(answer));
+
+  expect(sent("delete_event")).toEqual([{ seen: seen(), span }]);
+});
+
+test("a delete that did not happen says why", async () => {
+  failures.delete_event = "conflict";
+  await render();
+  await click(row());
+  await click(button("회의 삭제"));
+  await click([...document.querySelectorAll<HTMLElement>(".confirm button")].at(-1)!);
+
+  expect(alert()).toContain("다른 곳에서 바뀌어 삭제하지 않았습니다.");
+  expect(titles()).toEqual(["회의"]);
+});
+
+test.each([
+  ["calendar", "읽기만 할 수 있습니다."],
+  ["attendees", "참석자가 있는 일정입니다."],
+] as const)("a read-only event says why and has no button: %s", async (readOnly, reason) => {
+  more = { readOnly };
+  await render();
+  await click(row());
+
+  expect(document.querySelector(".read-only")!.textContent).toContain(reason);
+  expect(button("수정")).toBeUndefined();
+  expect(button("회의 삭제")).toBeUndefined();
 });

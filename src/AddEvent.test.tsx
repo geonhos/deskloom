@@ -105,7 +105,9 @@ test("it starts at the next full hour for an hour, in the default calendar", asy
     end: "2026-03-10T05:00:00.000Z",
     timeZone: "Asia/Seoul",
   };
-  expect(added).toEqual([{ title: "회의", time, calendarId: "b", notes: null, url: null }]);
+  expect(added).toEqual([
+    { title: "회의", time, calendarId: "b", location: null, notes: null, url: null },
+  ]);
   // The next days and the month, each before and after.
   expect(listed).toBe(4);
   expect(field("새 일정").value).toBe("");

@@ -134,10 +134,7 @@ extension NewEvent {
     func validated(local: TimeZone) throws -> (
         title: String, start: Date, end: Date, isAllDay: Bool, timeZone: TimeZone?, url: URL?
     ) {
-        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else {
-            throw CalendarError(.invalidInput, "the title must not be empty")
-        }
+        let title = try trimmedTitle(title)
         var link: URL?
         if let url {
             guard let parsed = URL(string: url), ["http", "https"].contains(parsed.scheme?.lowercased()),
@@ -147,19 +144,139 @@ extension NewEvent {
             }
             link = parsed
         }
-        switch time {
+        let time = try time.validated(local: local)
+        return (title, time.start, time.end, time.isAllDay, time.timeZone, link)
+    }
+}
+
+private func trimmedTitle(_ title: String) throws -> String {
+    let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !title.isEmpty else {
+        throw CalendarError(.invalidInput, "the title must not be empty")
+    }
+    return title
+}
+
+extension EventTime {
+    /// What to put into an EventKit event, or throws `invalidInput`. `known` is a time zone that is
+    /// accepted whatever its name is.
+    func validated(local: TimeZone, known: TimeZone? = nil) throws -> (
+        start: Date, end: Date, isAllDay: Bool, timeZone: TimeZone?
+    ) {
+        switch self {
         case .timed(let start, let end, let identifier):
             guard end > start else {
                 throw CalendarError(.invalidInput, "the event must end after it starts")
             }
-            return (title, start, end, false, try identifier.map(namedTimeZone), link)
+            let timeZone = try identifier.map { $0 == known?.identifier ? known! : try namedTimeZone($0) }
+            return (start, end, false, timeZone)
         case .allDay(let firstDay, let lastDay):
             let start = firstDay.midnight(after: 0, in: local)
             let end = lastDay.midnight(after: 1, in: local).addingTimeInterval(-1)
             guard end > start else {
                 throw CalendarError(.invalidInput, "the last day must not be before the first")
             }
-            return (title, start, end, true, nil, link)
+            return (start, end, true, nil)
+        }
+    }
+}
+
+extension EventDetails {
+    /// Whether this still is what the user saw. The external identifier does not count, because a
+    /// sync can set a new one. The address is in `link`. That it is read only has its own error.
+    func isUnchanged(since seen: EventDetails) -> Bool {
+        event.isSameOccurrence(as: seen.event) && event.title == seen.event.title
+            && event.calendarName == seen.event.calendarName && event.isDetached == seen.event.isDetached
+            && event.isRecurring == seen.event.isRecurring && calendarId == seen.calendarId
+            && location == seen.location && notes == seen.notes && link == seen.link
+            && recurrence == seen.recurrence && alerts == seen.alerts
+    }
+
+    /// Throws unless this still is what the user saw and can be changed.
+    func check(against seen: EventDetails) throws {
+        guard isUnchanged(since: seen) else {
+            throw CalendarError(.conflict, "the event changed since it was read")
+        }
+        if let readOnly {
+            throw CalendarError(.readOnly, "the event is read only because of its \(readOnly.rawValue)")
+        }
+    }
+
+    /// A detached occurrence is no part of the later ones, and an event without a rule has none.
+    func check(_ span: EventSpan) throws {
+        guard span == .this || recurrence != nil else {
+            throw CalendarError(.invalidInput, "the event has no later occurrences")
+        }
+    }
+}
+
+extension ReadOnly {
+    init?(calendarTakesEvents: Bool, hasAttendees: Bool) {
+        if !calendarTakesEvents {
+            self = .calendar
+        } else if hasAttendees {
+            self = .attendees
+        } else {
+            return nil
+        }
+    }
+}
+
+extension EventChanges {
+    /// Puts the changes into an event, but not its calendar, and saves nothing.
+    func apply(to event: EKEvent, span: EventSpan, local: TimeZone) throws {
+        if let title { event.title = try trimmedTitle(title) }
+        if let time {
+            let known = event.isAllDay ? nil : event.timeZone
+            let valid = try time.validated(local: local, known: known)
+            if span == .future {
+                let calendar = Calendar.gregorian(in: known ?? local)
+                if !calendar.isDate(event.startDate, inSameDayAs: valid.start) {
+                    try freeDays(of: event, in: calendar)
+                }
+            }
+            event.isAllDay = valid.isAllDay
+            event.startDate = valid.start
+            event.endDate = valid.end
+            event.timeZone = valid.timeZone
+        }
+        if let location { event.location = location.isEmpty ? nil : location }
+        if let notes { event.notes = notes.isEmpty ? nil : notes }
+    }
+
+    /// Takes the days out of the rule of a series that moves to another day, if they say no more than
+    /// its start, as a weekly rule on Tuesday for an event on a Tuesday. Any other days would not move
+    /// along.
+    private func freeDays(of event: EKEvent, in calendar: Calendar) throws {
+        guard let recurrence = Recurrence(event.recurrenceRules ?? [], local: calendar.timeZone),
+            recurrence.namesDays
+        else { return }
+        // A new rule would begin to count again.
+        guard recurrence.namesOnlyStart(event.startDate, in: calendar), recurrence.count == nil,
+            let rule = event.recurrenceRules?.first
+        else {
+            throw CalendarError(.seriesDays, "the rule names days other than that of its start")
+        }
+        event.recurrenceRules = [
+            EKRecurrenceRule(recurrenceWith: rule.frequency, interval: rule.interval, end: rule.recurrenceEnd)
+        ]
+    }
+}
+
+extension Recurrence {
+    var namesDays: Bool { hasMore || !weekdays.isEmpty || !monthDays.isEmpty || !months.isEmpty }
+
+    /// Whether the rule would mean the same without its days for an event with this start.
+    func namesOnlyStart(_ start: Date, in calendar: Calendar) -> Bool {
+        let parts = calendar.dateComponents([.month, .day, .weekday], from: start)
+        let sameWeekday = [Weekday(weekday: parts.weekday! - 1, week: 0)]
+        let isSameDay = monthDays.isEmpty || monthDays == [parts.day!]
+        if hasMore { return false }
+        return switch every {
+        case .daily: !namesDays
+        case .weekly: monthDays.isEmpty && months.isEmpty && (weekdays.isEmpty || weekdays == sameWeekday)
+        case .monthly: weekdays.isEmpty && months.isEmpty && isSameDay
+        case .yearly: weekdays.isEmpty && (months.isEmpty || months == [parts.month!]) && isSameDay
         }
     }
 }
