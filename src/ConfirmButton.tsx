@@ -8,6 +8,7 @@ type ConfirmButtonProps = {
   /** What the question is about. A change of it closes the question. */
   seen?: string;
   isBusy?: boolean;
+  isQuiet?: boolean;
   onConfirm: () => void;
   /** The question. */
   children: ReactNode;
@@ -18,7 +19,7 @@ type ConfirmButtonProps = {
  * screen when it asked.
  */
 export function ConfirmButton(props: ConfirmButtonProps) {
-  const { label, name = label, seen = "", isBusy, onConfirm, children } = props;
+  const { label, name = label, seen = "", isBusy, isQuiet, onConfirm, children } = props;
   /** What the question is about, while there is one. */
   const [asked, setAsked] = useState<string>();
   const hadFocus = useRef(false);
@@ -33,6 +34,7 @@ export function ConfirmButton(props: ConfirmButtonProps) {
     return (
       <button
         type="button"
+        className={isQuiet ? "quiet" : undefined}
         ref={(node) => {
           // The focus comes back from the question.
           if (node && hadFocus.current) node.focus();

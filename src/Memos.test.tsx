@@ -55,6 +55,8 @@ beforeEach(() => {
   mockIPC(
     (command, args) => {
       if (command === "calendar_access") return { events: "denied", reminders: "denied" };
+      if (command === "auto_tidy_state") return { available: false, consent: false, autoTidy: null };
+      if (command === "list_suggestions") return { suggestions: [], unreadable: 0 };
       if (command === "list_goals") return { goals: [], unreadable: 0 };
       if (command === "list_today_goal_tasks") return { tasks: [], unreadable: 0 };
       if (command === "list_today_reminders") return { access: "denied", reminders: [] };
@@ -1674,7 +1676,7 @@ test("a save that succeeds takes the old error away, also when newer text waits"
   expect(editorText()).toContain("저장하는 중");
 });
 
-const tidyOf = (revision: string) => ["tidy_memo", { id: "a", revision }];
+const tidyOf = (revision: string) => ["tidy_memo", { id: "a", revision, automatic: false }];
 const undoOf = (revision: string) => ["undo_tidy", { id: "a", revision }];
 const panel = () => document.querySelector(".tidy");
 const heading = () => document.querySelector(".editor h2")!.textContent;

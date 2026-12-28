@@ -726,6 +726,7 @@ impl From<AiError> for GoalFailure {
             AiError::UnusableAnswer => GoalFailureCode::UnusableAnswer,
             // Only a call about a memo can fail with these.
             AiError::NoConsent
+            | AiError::AutoTidyOff
             | AiError::MemoChanged
             | AiError::ExcludedFromAi
             | AiError::EmptyMemo => GoalFailureCode::Internal,

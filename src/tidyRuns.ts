@@ -1,0 +1,50 @@
+import type { AddedTodo, Tidied, Undone } from "./tidy.ts";
+
+/** What an action led to. */
+export type Outcome = { done?: string; todos?: AddedTodo[]; error?: unknown };
+
+/** `outcome` never fails. Those of the home screen tell it there. */
+export type Run = { isTidy: boolean; from: "panel" | "home"; outcome: Promise<Outcome> };
+
+type Listener = (id: string, run: Run) => void;
+
+/**
+ * The action of each memo that runs now. Shared by the panel and the automatic tidy, so that a memo
+ * never has two at once.
+ */
+const running = new Map<string, Run>();
+/** What the last action from the panel led to, until the panel of the memo has shown it. */
+const untold = new Map<string, Outcome>();
+const listeners = new Set<Listener>();
+
+export const runOf = (id: string) => running.get(id);
+
+export function startRun(id: string, run: Run) {
+  running.set(id, run);
+  untold.delete(id);
+  void run.outcome.then((outcome) => {
+    running.delete(id);
+    if (run.from === "panel") untold.set(id, outcome);
+  });
+  for (const listener of listeners) listener(id, run);
+}
+
+export const untoldOf = (id: string) => untold.get(id);
+
+export const setTold = (id: string) => void untold.delete(id);
+
+/** Returns what stops it. */
+export function onRunStart(listener: Listener) {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
+
+export const tidied = ({ todos }: Tidied): Outcome => ({
+  done: todos.length > 0 ? "정리했습니다." : "정리했습니다. 추가한 할 일은 없습니다.",
+  todos,
+});
+
+export function undone({ keptTodos }: Undone): Outcome {
+  const kept = keptTodos > 0 ? ` 직접 바꾼 할 일 ${keptTodos}개는 그대로 두었습니다.` : "";
+  return { done: `정리를 되돌렸습니다.${kept}` };
+}

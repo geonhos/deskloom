@@ -54,6 +54,8 @@ beforeEach(async () => {
       const { query } = args as { query: string };
       if (command === "search_files") return files(query);
       if (command === "search_calendar") return calendar(query);
+      if (command === "auto_tidy_state") return { available: false, consent: false, autoTidy: null };
+      if (command === "list_suggestions") return { suggestions: [], unreadable: 0 };
       if (command === "list_memos") return list();
       if (command === "list_today_goal_tasks") return { tasks, unreadable: 0 };
       if (command === "list_goals") return { goals, unreadable: 0 };

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import type { Quick } from "./drafts.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { isSaveKey, onKey } from "./keys.ts";
@@ -8,9 +8,10 @@ type QuickWriteProps = {
   quick: Quick;
   onChange: (quick: Quick) => void;
   onCreated: (memo: Memo) => void;
+  box: RefObject<HTMLTextAreaElement | null>;
 };
 
-export function QuickWrite({ quick, onChange, onCreated }: QuickWriteProps) {
+export function QuickWrite({ quick, onChange, onCreated, box }: QuickWriteProps) {
   const { text, isBusy } = quick;
   const [error, setError] = useState<unknown>();
   // A second Cmd+Enter can arrive before the state above is rendered.
@@ -37,8 +38,9 @@ export function QuickWrite({ quick, onChange, onCreated }: QuickWriteProps) {
     <>
       <div className="quick">
         <textarea
+          ref={box}
           aria-label="새 메모"
-          placeholder="떠오르는 것을 적으십시오"
+          placeholder="예: 금요일 3시 치과, 정보처리기사 따고 싶다"
           // It grows with the text, up to a point.
           rows={Math.min(Math.max(text.split("\n").length, 2), 12)}
           autoFocus

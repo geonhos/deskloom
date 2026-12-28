@@ -12,6 +12,18 @@
   margin-bottom: 24px;
 }
 
+.unsaved-goals li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 16px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.unsaved-goals .confirm {
+  padding-bottom: 8px;
+}
+
 .goals .notes {
   margin-top: 8px;
   white-space: pre-wrap;
@@ -39,6 +51,11 @@
 
 .plan {
   margin-top: 32px;
+}
+
+/* Room for the focus ring. */
+.plan h2 {
+  margin-bottom: 8px;
 }
 
 .plan form {

@@ -38,9 +38,12 @@ export type Undone = {
 
 export const tidyState = (id: string) => invoke<TidyState>("tidy_state", { id });
 
-/** Sends the memo to the AI and applies the answer. Can take minutes. */
-export const tidyMemo = (id: string, revision: string) =>
-  invoke<Tidied>("tidy_memo", { id, revision });
+/**
+ * Sends the memo to the AI and applies the answer. Can take minutes. One that the user did not ask for
+ * is `automatic`, and fails with `autoTidyOff` once the user turns those off.
+ */
+export const tidyMemo = (id: string, revision: string, automatic: boolean) =>
+  invoke<Tidied>("tidy_memo", { id, revision, automatic });
 
 export const undoTidy = (id: string, revision: string) =>
   invoke<Undone>("undo_tidy", { id, revision });
@@ -51,6 +54,20 @@ export const setExcludedFromAi = (id: string, revision: string, excluded: boolea
 
 /** A withdrawal also stops every tidy that runs, but cannot take back a memo that was sent already. */
 export const setAiConsent = (consent: boolean) => invoke<null>("set_ai_consent", { consent });
+
+export type AutoTidyState = {
+  /** Whether this device can run Claude at all. */
+  available: boolean;
+  consent: boolean;
+  /** Whether new memos are sent without a request for each. `null` if the user was never asked. */
+  autoTidy: boolean | null;
+};
+
+export const autoTidyState = () => invoke<AutoTidyState>("auto_tidy_state");
+
+/** Turning it on also gives the consent, whose withdrawal turns it off. Turning it off also stops the
+ * automatic tidy that runs. */
+export const setAutoTidy = (on: boolean) => invoke<null>("set_auto_tidy", { on });
 
 const MESSAGES: Record<string, string> = {
   notAvailable: "이 기기에서는 정리할 수 없습니다. Mac에서 정리하십시오.",

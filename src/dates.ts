@@ -82,6 +82,18 @@ export function formatDate(date: string): string {
   return year === new Date().getFullYear() ? day : `${year}년 ${day}`;
 }
 
+/** `day` is `YYYY-MM-DD` and `time` is `HH:MM`, both of wherever it takes place. */
+export type LocalTime = { day: string; time: string | null };
+
+/** `3월 23일 (월) 10:00 – 3월 26일 (목) 18:00`, or shorter if it is on one day. */
+export function formatPeriod(start: LocalTime, end: LocalTime | null): string {
+  const format = ({ day, time }: LocalTime) => (time ? `${formatDueDay(day)} ${time}` : formatDueDay(day));
+  if (end && end.day !== start.day) return `${format(start)} – ${format(end)}`;
+  if (end?.time && !start.time) return `${format(start)} ${end.time}까지`;
+  if (end?.time && end.time !== start.time) return `${format(start)}–${end.time}`;
+  return format(start);
+}
+
 /** The day in the local time zone, `YYYY-MM-DD`. */
 export function localDay(date: Date): string {
   const pad = (value: number, length: number) => String(value).padStart(length, "0");
