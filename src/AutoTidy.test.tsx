@@ -139,6 +139,7 @@ function run(command: string, args: Record<string, unknown>): unknown {
       return {
         weeks: [{ start: "2026-03-09", end: "2026-03-15" }],
         tasks: [{ week: "2026-03-09", title: "교재 고르기" }],
+        sources: [],
         done: [],
       };
     case "create_goal": {
@@ -921,13 +922,21 @@ test("a goal whose suggestion is passed over stops its call to Claude", async ()
 });
 
 test.each<[string, object, string]>([
-  ["its end", { endDate: "2026-04-30" }, "4월 30일 (목)까지 · 목표 이름, 끝낼 날짜, 오늘 날짜를 Claude에 보내 계획을 받습니다."],
+  [
+    "its end",
+    { endDate: "2026-04-30" },
+    "4월 30일 (목)까지 · 목표 이름, 끝낼 날짜, 오늘 날짜를 Claude에 보내고, Claude가 이 목표로 웹을 검색한 뒤 계획을 만듭니다. 4분까지 걸릴 수 있습니다.",
+  ],
   [
     "its exam",
     { exam: "정보처리기사" },
-    "시험 이름과 오늘 날짜를 Claude에 보내 웹에서 시험 날짜를 찾습니다. 날짜를 고르면 목표 이름, 끝낼 날짜, 오늘 날짜도 보내 계획을 받습니다.",
+    "시험 이름과 오늘 날짜를 Claude에 보내 웹에서 시험 날짜를 찾습니다. 날짜를 고르면 목표 이름, 끝낼 날짜, 오늘 날짜도 보내고, Claude가 이 목표로 웹을 검색한 뒤 계획을 만듭니다. 4분까지 걸릴 수 있습니다.",
   ],
-  ["neither", {}, "끝낼 날짜를 정하고 계획을 요청하면 목표 이름, 끝낼 날짜, 오늘 날짜를 Claude에 보냅니다."],
+  [
+    "neither",
+    {},
+    "끝낼 날짜를 정하고 계획을 요청하면 목표 이름, 끝낼 날짜, 오늘 날짜를 Claude에 보내고, Claude가 이 목표로 웹을 검색한 뒤 계획을 만듭니다. 4분까지 걸릴 수 있습니다.",
+  ],
 ])("the card of a goal with %s names all that is sent", async (_, more, text) => {
   suggestions = [goal(more)];
   await open();

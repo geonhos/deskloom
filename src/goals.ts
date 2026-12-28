@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { AI_MESSAGES } from "./ai.ts";
 import { errorCode } from "./calendar.ts";
 import type { Week } from "./dates.ts";
+import type { WebSource } from "./web.ts";
 
 // These types mirror the goal commands in src-tauri/src/goal_commands.rs.
 
@@ -42,6 +43,8 @@ export type TodayGoalTaskList = { tasks: TodayGoalTask[]; unreadable: number };
 export type Proposal = {
   weeks: Week[];
   tasks: NewTask[];
+  /** The pages that the plan is based on, official ones first. Can be empty. */
+  sources: WebSource[];
   /** The tasks of the saved goal that Claude was told are done. */
   done: string[];
 };
@@ -50,7 +53,7 @@ export const listGoals = () => invoke<GoalList>("list_goals");
 
 export const listTodayGoalTasks = () => invoke<TodayGoalTaskList>("list_today_goal_tasks");
 
-/** Sends the goal to Claude. Can take minutes. `requestId` is new for each call. */
+/** Sends the goal to Claude, which searches the web with it. Can take minutes. `requestId` is new for each call. */
 export const proposeGoal = (requestId: string, goal: GoalDetails) =>
   invoke<Proposal>("propose_goal", { requestId, goal });
 
@@ -111,6 +114,7 @@ const MESSAGES: Record<string, string> = {
     "같은 목표 파일이 이미 있어 되돌리지 않았습니다. 삭제한 목표는 휴지통에 그대로 있습니다.",
   conflict: "이 목표가 다른 곳에서 바뀌어 처리하지 않았습니다. 내용을 확인한 뒤 다시 시도하십시오.",
   notAvailable: "이 기기에서는 제안받을 수 없습니다. Mac에서 제안받거나 직접 계획하십시오.",
+  browserFailed: "브라우저를 열지 못했습니다. 다시 시도하십시오.",
   notUtf8: "UTF-8이 아닌 목표 파일이라 읽을 수 없습니다.",
   outsideRoot: "목표 파일 이름이 내용과 맞지 않거나, 폴더나 파일이 심볼릭 링크라 사용할 수 없습니다.",
   io: "목표 파일을 읽거나 쓰지 못했습니다. 파일 내용, 저장 공간, 폴더 권한을 확인한 뒤 다시 시도하십시오.",

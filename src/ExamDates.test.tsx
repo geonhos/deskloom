@@ -81,7 +81,7 @@ const found = (...entries: ExamEntry[]): ExamDates => ({ status: "found", exam: 
 
 function run(command: string, args: Record<string, unknown>): unknown {
   if (command === "find_exam_dates") return answer;
-  if (command === "propose_goal") return { weeks: [], tasks: [], done: [] };
+  if (command === "propose_goal") return { weeks: [], tasks: [], sources: [], done: [] };
   if (command === "request_calendar_access") return (access = "fullAccess");
   if (command === "create_goal") {
     const { title, end } = args.goal as Goal;

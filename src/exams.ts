@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { errorCode, type EventTime, type NewEvent } from "./calendar.ts";
 import { formatDate, formatPeriod, type LocalTime } from "./dates.ts";
 import { goalMessage } from "./goals.ts";
+import type { WebSource } from "./web.ts";
 
 // These types mirror src-tauri/src/exam_commands.rs. All text in them comes from the web, so show it
 // only as plain text.
@@ -15,13 +16,7 @@ export type ExamEntry = {
   end: LocalTime | null;
   /** The IANA name. Without one there are no times. */
   timeZone: string | null;
-  source: {
-    /** `http` or `https`. */
-    url: string;
-    title: string;
-    /** Only what Claude takes it for. */
-    isOfficial: boolean;
-  };
+  source: WebSource;
   /** How it goes into the calendar. */
   eventTime: EventTime;
 };
@@ -65,13 +60,9 @@ const NOT_ADDED = ["invalidInput", "notAuthorized", "noCalendar", "eventKit"];
 
 export const mayBeAdded = (error: unknown) => !NOT_ADDED.includes(errorCode(error) ?? "");
 
-/** In the default browser. Refuses what is not `http` or `https`. */
-export const openWebPage = (url: string) => invoke<null>("open_web_page", { url });
-
 const MESSAGES: Record<string, string> = {
   emptyTitle: "시험 이름을 적으십시오.",
   notAvailable: "이 기기에서는 시험 일정을 찾을 수 없습니다. Mac에서 찾으십시오.",
-  browserFailed: "브라우저를 열지 못했습니다. 다시 시도하십시오.",
 };
 
 export const examMessage = (error: unknown) =>

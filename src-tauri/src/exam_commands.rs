@@ -10,9 +10,8 @@ use deskloom_core::ai::{AiError, Permission};
 use deskloom_core::calendar::{
     CalendarError, CalendarProvider, ErrorCode, Event, EventRange, EventTime, LocalTime, NewEvent,
 };
-use deskloom_core::exam_ai::{
-    is_same_page, web_page, ExamDates, ExamEntry, ExamEntryKind, ExamRequest, ExamSource,
-};
+use deskloom_core::exam_ai::{ExamDates, ExamEntry, ExamEntryKind, ExamRequest};
+use deskloom_core::web::{is_same_page, web_page, WebSource};
 use serde::Serialize;
 use tauri::State;
 
@@ -67,7 +66,7 @@ pub async fn cancel_exam_search(
     Ok(())
 }
 
-/// Shows the source of a date in the default browser. Refuses what [`web_page`] refuses, so that no
+/// Shows the source of a date or a plan in the default browser. Refuses what [`web_page`] refuses, so that no
 /// address can open a file or another app's own scheme.
 #[tauri::command]
 pub async fn open_web_page(
@@ -275,10 +274,20 @@ pub(crate) struct TimeView {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SourceView {
+pub(crate) struct SourceView {
     url: String,
     title: String,
     is_official: bool,
+}
+
+impl From<WebSource> for SourceView {
+    fn from(source: WebSource) -> Self {
+        Self {
+            url: source.url,
+            title: source.title,
+            is_official: source.is_official,
+        }
+    }
 }
 
 impl From<ExamDates> for ExamDatesView {
@@ -298,11 +307,6 @@ impl From<ExamDates> for ExamDatesView {
 impl From<ExamEntry> for EntryView {
     fn from(entry: ExamEntry) -> Self {
         let event_time = entry.event_time();
-        let ExamSource {
-            url,
-            title,
-            is_official,
-        } = entry.source;
         Self {
             kind: match entry.kind {
                 ExamEntryKind::Application => "application",
@@ -314,11 +318,7 @@ impl From<ExamEntry> for EntryView {
             start: entry.start.into(),
             end: entry.end.map(TimeView::from),
             time_zone: entry.time_zone,
-            source: SourceView {
-                url,
-                title,
-                is_official,
-            },
+            source: entry.source.into(),
             event_time,
         }
     }
@@ -493,7 +493,7 @@ mod tests {
             start,
             end,
             time_zone: Some("Asia/Seoul".into()),
-            source: ExamSource {
+            source: WebSource {
                 url: "https://www.exam.example/a".into(),
                 title: "시험일정".into(),
                 is_official: true,

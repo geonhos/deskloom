@@ -19,3 +19,4 @@ pub mod storage;
 pub mod suggestion;
 pub mod tidy;
 pub mod todo;
+pub mod web;

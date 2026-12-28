@@ -260,9 +260,10 @@ function Card(props: CardProps) {
 /** What is sent, and what for. */
 function aboutPlan({ endDate, exam }: GoalSuggestion): string {
   const sent = "목표 이름, 끝낼 날짜, 오늘 날짜";
-  if (endDate) return `${formatDueDay(endDate)}까지 · ${sent}를 Claude에 보내 계획을 받습니다.`;
+  const search = "Claude가 이 목표로 웹을 검색한 뒤 계획을 만듭니다. 4분까지 걸릴 수 있습니다.";
+  if (endDate) return `${formatDueDay(endDate)}까지 · ${sent}를 Claude에 보내고, ${search}`;
   if (exam) {
-    return `시험 이름과 오늘 날짜를 Claude에 보내 웹에서 시험 날짜를 찾습니다. 날짜를 고르면 ${sent}도 보내 계획을 받습니다.`;
+    return `시험 이름과 오늘 날짜를 Claude에 보내 웹에서 시험 날짜를 찾습니다. 날짜를 고르면 ${sent}도 보내고, ${search}`;
   }
-  return `끝낼 날짜를 정하고 계획을 요청하면 ${sent}를 Claude에 보냅니다.`;
+  return `끝낼 날짜를 정하고 계획을 요청하면 ${sent}를 Claude에 보내고, ${search}`;
 }

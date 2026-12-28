@@ -12,15 +12,16 @@ import {
   formatWhen,
   isSameTime,
   mayBeAdded,
-  openWebPage,
   toEvent,
   type ExamDates as Answer,
   type ExamEntry,
 } from "./exams.ts";
 import { ListSelect } from "./FormControls.tsx";
 import { ignoreHeldKey, isComposing, mayMoveFocus } from "./keys.ts";
+import { SourceLink } from "./SourceLink.tsx";
 import { useCall } from "./useCall.ts";
 import { useLoad } from "./useLoad.ts";
+import { openWebPage } from "./web.ts";
 
 type Item = ExamEntry & {
   key: number;
@@ -380,13 +381,7 @@ function DateRow(props: DateRowProps) {
         )}
         {!inCalendar && note && <p>{note}</p>}
         <p>
-          출처{" "}
-          {/* Without an address in it, so that the window of the app can never go there. */}
-          <button type="button" role="link" className="link" onKeyDown={ignoreHeldKey} onClick={onOpen}>
-            {new URL(source.url).hostname}
-          </button>
-          {" · "}
-          {source.isOfficial ? "공식 페이지로 보임" : "공식 페이지가 아닐 수 있음"}
+          출처 <SourceLink source={source} onOpen={onOpen} />
         </p>
         {!inCalendar && similar !== undefined && (
           <div className="similar">

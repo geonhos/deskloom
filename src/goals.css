@@ -78,6 +78,24 @@
   text-decoration: none;
 }
 
+.sources {
+  margin-top: 24px;
+}
+
+.sources li {
+  display: grid;
+  padding: 6px 0;
+}
+
+.sources .title {
+  overflow-wrap: anywhere;
+}
+
+.sources .detail {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 .plan-task {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 176px auto;

@@ -5,7 +5,9 @@ import { formatWeek, localDay, mondayOf, weekOf, type Week } from "./dates.ts";
 import { GoalError } from "./GoalError.tsx";
 import { cancelProposal, type NewTask, type Proposal, type Task } from "./goals.ts";
 import { ignoreHeldKey, mayMoveFocus } from "./keys.ts";
+import { SourceLink } from "./SourceLink.tsx";
 import { useCall } from "./useCall.ts";
+import { openWebPage, type WebSource } from "./web.ts";
 
 /** A task that is not saved. */
 type PlanTask = NewTask & { key: number };
@@ -15,6 +17,8 @@ export type Plan = {
   tasks: PlanTask[];
   /** Those that Claude planned. A plan by hand has none of its own. */
   weeks?: Week[];
+  /** The pages that Claude used. A plan by hand has none, not even an empty list. */
+  sources?: WebSource[];
   /** The saved goal that the plan was made for. */
   saved?: SavedGoal;
 };
@@ -59,8 +63,8 @@ export function useProposal() {
   }, [focusRequest]);
 
   const ask = (propose: (requestId: string) => Promise<Proposal>, saved?: SavedGoal) =>
-    call.ask(propose, ({ weeks, tasks }) => {
-      setPlan({ weeks, saved, tasks: tasks.map((task) => ({ ...task, key: ++lastKey })) });
+    call.ask(propose, ({ weeks, tasks, sources }) => {
+      setPlan({ weeks, sources, saved, tasks: tasks.map((task) => ({ ...task, key: ++lastKey })) });
       setNote("제안을 받았습니다. 확인한 뒤 승인하십시오.");
       setFocusRequest({ target: "plan" });
     });
@@ -130,12 +134,13 @@ export function AskForPlan(props: AskProps) {
   return (
     <div ref={askPart} className="ask">
       <p>
-        {sent}를 Claude에 보냅니다. 메모와 일정은 보내지 않습니다.
+        {sent}를 Claude에 보내고, Claude가 이 목표로 웹을 검색한 뒤 계획을 만듭니다. 4분까지 걸릴 수 있습니다.
+        메모와 일정은 보내지 않습니다.
         {plan?.tasks.some(isFilled) && " 새 제안이 오면 지금 계획을 대신합니다."}
       </p>
       {isAsking && (
         <p className="notice" role="status">
-          Claude가 계획을 만드는 중입니다. 2분까지 걸릴 수 있으며, 다른 화면을 봐도 계속합니다.
+          Claude가 웹을 검색해 계획을 만드는 중입니다. 4분까지 걸릴 수 있으며, 다른 화면을 봐도 계속합니다.
         </p>
       )}
       {note && (
@@ -300,6 +305,7 @@ export function PlanEditor(props: PlanEditorProps) {
       >
         <ul>{rows}</ul>
       </form>
+      {plan.sources && <Sources sources={plan.sources} />}
       {error !== undefined &&
         (errorCode(error) === "conflict" ? (
           <p className="notice" role="alert">
@@ -332,6 +338,44 @@ export function PlanEditor(props: PlanEditorProps) {
         </button>
       </div>
     </section>
+  );
+}
+
+/** What a plan is based on. It is not saved with the goal. */
+function Sources({ sources }: { sources: WebSource[] }) {
+  const id = useId();
+  const [error, setError] = useState<unknown>();
+
+  function open(url: string) {
+    setError(undefined);
+    openWebPage(url).catch(setError);
+  }
+
+  return (
+    <div className="sources">
+      <h3 id={id}>참고한 곳</h3>
+      {sources.length === 0 ? (
+        <p>참고할 만한 자료를 찾지 못했습니다. 계획의 내용을 직접 확인해 주십시오.</p>
+      ) : (
+        <>
+          <p>
+            공식 페이지 여부와 계획의 내용은 Claude의 판단이라 틀릴 수 있습니다. 이 목록은 목표에 저장하지
+            않으니, 필요한 페이지는 승인하기 전에 확인하십시오.
+          </p>
+          <ul aria-labelledby={id}>
+            {sources.map((source) => (
+              <li key={source.url}>
+                <span className="title">{source.title}</span>
+                <span className="detail">
+                  <SourceLink source={source} onOpen={() => open(source.url)} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {error !== undefined && <GoalError error={error} />}
+    </div>
   );
 }
 

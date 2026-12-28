@@ -9,7 +9,7 @@ use deskloom_core::goal::{
     progress, today_tasks, Goal, GoalDetails, GoalError, GoalStore, NewTask, PlanWeek, TodayTask,
     TrashedGoal,
 };
-use deskloom_core::goal_ai::PlanRequest;
+use deskloom_core::goal_ai::{PlanRequest, ProposedPlan};
 use deskloom_core::storage::{StorageError, StorageErrorCode};
 use deskloom_core::todo::Day;
 use serde::{Deserialize, Serialize};
@@ -17,12 +17,14 @@ use tauri::{async_runtime::spawn_blocking, State};
 use uuid::Uuid;
 
 use crate::commands::{Arg, BadArgument, MoveToTrash};
+use crate::exam_commands::SourceView;
 use crate::tidy_commands::{ai_message, storage_message};
 use crate::todo_commands::Clock;
 
-/// Sends a goal to the AI while the permission lasts, and waits for the proposed tasks.
+/// Sends a goal to the AI while the permission lasts, and waits for the plan that it makes after a
+/// web search.
 type AskAi =
-    Arc<dyn Fn(&PlanRequest, &dyn Permission) -> Result<Vec<NewTask>, AiError> + Send + Sync>;
+    Arc<dyn Fn(&PlanRequest, &dyn Permission) -> Result<ProposedPlan, AiError> + Send + Sync>;
 
 #[cfg(not(target_os = "ios"))]
 fn claude() -> Option<AskAi> {
@@ -343,12 +345,13 @@ impl Planner {
 
     fn propose(&self, request_id: String, request: &PlanRequest) -> Result<Proposal, GoalFailure> {
         let ask = self.ask.as_ref().ok_or_else(not_available)?;
-        let tasks = self
+        let plan = self
             .calls
             .run(request_id, |permission| ask(request, permission))?;
         Ok(Proposal {
             weeks: request.weeks().iter().map(WeekView::new).collect(),
-            tasks: tasks.iter().map(ProposedTask::new).collect(),
+            tasks: plan.tasks.iter().map(ProposedTask::new).collect(),
+            sources: plan.sources.into_iter().map(SourceView::from).collect(),
             done: Vec::new(),
         })
     }
@@ -581,6 +584,8 @@ pub struct Proposal {
     /// All that the plan covers, also those without a task.
     weeks: Vec<WeekView>,
     tasks: Vec<ProposedTask>,
+    /// The pages that the plan is based on. They are not part of a saved goal.
+    sources: Vec<SourceView>,
     /// The tasks of the saved goal that the AI was told are done.
     done: Vec<Uuid>,
 }
@@ -759,6 +764,7 @@ mod tests {
     use deskloom_core::fake::FakeCalendar;
     use deskloom_core::memo::MemoStore;
     use deskloom_core::todo::TodoStore;
+    use deskloom_core::web::WebSource;
     use serde_json::{json, Value};
     use tauri::{
         ipc::{CallbackFn, InvokeBody},
@@ -772,7 +778,7 @@ mod tests {
 
     const ID: &str = "0b8e6c1a-3d52-4f0b-9c77-5a1e2f4d8b90";
 
-    type Answer = Result<Vec<NewTask>, AiError>;
+    type Answer = Result<ProposedPlan, AiError>;
 
     struct Root {
         folder: TempDir,
@@ -911,10 +917,22 @@ mod tests {
             week: Day::parse(week).unwrap(),
             title: title.into(),
         };
-        Ok(vec![
-            task("2026-03-09", "시험 범위 확인"),
-            task("2026-03-16", "기출 풀기"),
-        ])
+        Ok(ProposedPlan {
+            tasks: vec![
+                task("2026-03-09", "시험 범위 확인"),
+                task("2026-03-16", "기출 풀기"),
+            ],
+            sources: vec![WebSource {
+                url: "https://exam.example/a".into(),
+                title: "출제기준".into(),
+                is_official: true,
+            }],
+        })
+    }
+
+    /// The source of [`answer`].
+    fn sources() -> Value {
+        json!([{ "url": "https://exam.example/a", "title": "출제기준", "isOfficial": true }])
     }
 
     #[test]
@@ -934,6 +952,7 @@ mod tests {
                     { "week": "2026-03-09", "title": "시험 범위 확인" },
                     { "week": "2026-03-16", "title": "기출 풀기" },
                 ],
+                "sources": sources(),
                 "done": [],
             })
         );
@@ -965,6 +984,7 @@ mod tests {
         assert_eq!(asked["today"], "2026-03-11");
         assert_eq!(asked["done"], json!(["책 사기"]));
         assert_eq!(asked["left"], json!(["1장 읽기"]));
+        assert_eq!(proposal["sources"], sources());
         assert_eq!(root.goals(), json!([goal]));
 
         let approved = root.approve(&goal, json!([]), proposal["tasks"].clone());

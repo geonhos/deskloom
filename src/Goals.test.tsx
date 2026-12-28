@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
 import type { Goal, GoalList, NewTask, Task } from "./goals.ts";
+import type { WebSource } from "./web.ts";
 
 let root: Root;
 /** What `list_goals` answers. */
@@ -17,6 +18,8 @@ let trashed: Map<string, Goal>;
 let failures: Record<string, string>;
 /** What Claude proposes next. */
 let proposed: NewTask[];
+/** The pages that it is based on. */
+let sources: WebSource[];
 /** What happens elsewhere right after Claude was asked. */
 let afterProposal: (() => void) | undefined;
 /** When set, the commands here answer only when the test runs what is pushed here. */
@@ -79,7 +82,7 @@ function run(command: string, args: Record<string, unknown>): unknown {
     case "propose_goal_again": {
       const done = current?.tasks.filter((task) => task.done).map((task) => task.id) ?? [];
       afterProposal?.();
-      return { weeks: WEEKS, tasks: proposed, done };
+      return { weeks: WEEKS, tasks: proposed, sources, done };
     }
     case "create_goal": {
       const { title, end } = args.goal as Goal;
@@ -144,6 +147,7 @@ beforeEach(() => {
     { week: "2026-03-09", title: "시험 범위 확인" },
     { week: "2026-03-16", title: "기출 풀기" },
   ];
+  sources = [];
   held = undefined;
   afterProposal = undefined;
   localStorage.clear();
@@ -313,7 +317,9 @@ test("an open goal takes the place of the home screen, and the way back gives th
 test("a proposal is edited, and saved only on approval", async () => {
   await fillNew();
   expect(find(".goal-form > label").map((label) => label.textContent)).toEqual(["목표", "끝낼 날짜"]);
-  expect(shown()).toContain("목표, 끝낼 날짜와 오늘 날짜를 Claude에 보냅니다. 메모와 일정은 보내지 않습니다.");
+  expect(shown()).toContain(
+    "목표, 끝낼 날짜와 오늘 날짜를 Claude에 보내고, Claude가 이 목표로 웹을 검색한 뒤 계획을 만듭니다. 4분까지 걸릴 수 있습니다. 메모와 일정은 보내지 않습니다.",
+  );
   await click("계획 제안받기");
 
   const sent = { title: "면허 따기", end: "2026-03-20" };
@@ -351,7 +357,7 @@ test("a cancel stops the call, keeps the form and drops a late answer", async ()
   held = { commands: ["propose_goal"], answers: [] };
   await fillNew();
   await click("계획 제안받기");
-  expect(shown()).toContain("Claude가 계획을 만드는 중입니다.");
+  expect(shown()).toContain("Claude가 웹을 검색해 계획을 만드는 중입니다. 4분까지");
   await click("취소");
   const [{ requestId }] = called("propose_goal");
   expect(called("cancel_proposal")).toEqual([{ requestId }]);
@@ -468,6 +474,7 @@ test("after a failed request a goal is saved with tasks by hand", async () => {
   await click("계획 제안받기");
   await click("직접 계획하기");
   expect(alerts()).toEqual([]);
+  expect(shown()).not.toContain("참고할 만한 자료");
   await click("3월 16일 – 3월 20일에 할 일 추가");
   await type(find(".plan-task input")[0], "시험 보기");
   await click("저장");
@@ -477,6 +484,42 @@ test("after a failed request a goal is saved with tasks by hand", async () => {
       tasks: [{ week: "2026-03-16", title: "시험 보기" }],
     },
   ]);
+});
+
+const sourceRows = () => find(".sources li").map((row) => row.textContent);
+
+test("a proposal names the pages it is based on, which open only in the browser", async () => {
+  sources = [
+    { url: "https://www.exam.example/a", title: "<b>출제기준</b>", isOfficial: true },
+    { url: "https://run.example:8080/b", title: "훈련표", isOfficial: false },
+  ];
+  await fillNew();
+  await click("계획 제안받기");
+  expect(sourceRows()).toEqual([
+    "<b>출제기준</b>www.exam.example · 공식 페이지로 보임",
+    "훈련표run.example · 공식 페이지가 아닐 수 있음",
+  ]);
+  expect(document.querySelector("b, a")).toBeNull();
+  await click("run.example");
+  expect(called("open_web_page")).toEqual([{ url: "https://run.example:8080/b" }]);
+
+  failures.open_web_page = "browserFailed";
+  await click("www.exam.example");
+  expect(alerts()).toEqual(["브라우저를 열지 못했습니다. 다시 시도하십시오."]);
+  await click("승인");
+  expect(Object.keys(called("create_goal")[0])).toEqual(["goal", "tasks"]);
+});
+
+test("a new proposal of a saved goal shows its own pages, and says when there are none", async () => {
+  const none = "참고할 만한 자료를 찾지 못했습니다. 계획의 내용을 직접 확인해 주십시오.";
+  await openGoal("자격증");
+  expect(shown()).toContain("할 일 제목과 오늘 날짜를 Claude에 보내고, Claude가 이 목표로 웹을 검색한 뒤");
+  await click("다시 제안받기");
+  expect(shown()).toContain(none);
+  sources = [{ url: "https://www.exam.example/a", title: "출제기준", isOfficial: true }];
+  await click("다시 제안받기");
+  expect(sourceRows()).toHaveLength(1);
+  expect(shown()).not.toContain(none);
 });
 
 test("a failed save keeps the plan", async () => {
@@ -914,8 +957,9 @@ test("the plans of two goals have their own titles", async () => {
   await act(async () => entries()[1].click());
   await click("다시 제안받기");
   const ids = [...document.querySelectorAll(".plan [id]")].map(({ id }) => id);
-  expect(ids).toHaveLength(3);
-  expect(new Set(ids).size).toBe(3);
+  // Both have the sources, and one has tasks that are kept.
+  expect(ids).toHaveLength(5);
+  expect(new Set(ids).size).toBe(5);
 });
 
 test("closing the trash returns the focus to its button", async () => {

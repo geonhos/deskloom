@@ -21,8 +21,7 @@ use tempfile::TempDir;
 
 use crate::ai::{self, AiError, Permission};
 use crate::exam_ai::{self, ExamDates, ExamRequest};
-use crate::goal::NewTask;
-use crate::goal_ai::{self, PlanRequest};
+use crate::goal_ai::{self, PlanRequest, ProposedPlan};
 use crate::memo::Memo;
 use crate::tidy::TidyResult;
 
@@ -74,8 +73,9 @@ const KEPT_VARIABLES: [&str; 16] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tools {
     None,
-    /// [`WEB_TOOLS`]. Only for a call whose input may become public, because the model can put
-    /// what it knows into a search.
+    /// [`WEB_TOOLS`]. Only for a call that the user was told searches the web, because the model can
+    /// put what it knows into a search. The instructions name what belongs there, but nothing checks
+    /// that. Never for a memo.
     Web,
 }
 
@@ -138,23 +138,24 @@ impl ClaudeCli {
         ai::parse_answer(&answer(status, &output)?, today)
     }
 
-    /// Sends the goal and its tasks to Anthropic like [`Self::tidy`], and returns the proposed
-    /// tasks. Saves nothing.
+    /// Has Claude search the web for what the goal needs, and plan it. Sends the goal and its tasks
+    /// to Anthropic like [`Self::tidy`], and Claude can put them into searches. Saves nothing.
     pub fn plan_goal(
         &self,
         request: &PlanRequest,
         permission: &dyn Permission,
-    ) -> Result<Vec<NewTask>, AiError> {
+    ) -> Result<ProposedPlan, AiError> {
         let input = request.input().to_owned();
         let schema = goal_ai::schema();
         let (status, output) = self.run(
-            Tools::None,
+            Tools::Web,
             goal_ai::INSTRUCTIONS,
             &schema,
             input,
             permission,
         )?;
-        request.parse_answer(&answer(status, &output)?)
+        let (answer, pages) = web_answer(status, &output)?;
+        request.parse_answer(&answer, &pages)
     }
 
     /// Has Claude search the web for the dates of an exam. Sends the name of the exam and the day
@@ -535,9 +536,10 @@ mod tests {
     use super::*;
     use crate::ai::Cancellable;
     use crate::gate::AiGate;
-    use crate::goal::GoalDetails;
+    use crate::goal::{GoalDetails, NewTask};
     use crate::memo::MemoStore;
     use crate::todo::Day;
+    use crate::web::WebSource;
 
     const LOGGED_IN: &str =
         r#"echo '{"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}'"#;
@@ -917,10 +919,22 @@ mod tests {
         }
     }
 
-    const PLAN: &str = r#"echo '{"structured_output":{"tasks":[{"week":1,"title":"단어"}]}}'"#;
+    const INIT: &str =
+        r#"{"type":"system","subtype":"init","tools":["StructuredOutput","WebSearch"]}"#;
+    /// One search that returned `/a` and `/b`, in the form of CLI 2.1.354.
+    const SEARCHED: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"WebSearch","input":{"query":"a"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","content":"Links: []"}]},"tool_use_result":{"query":"a","results":[{"tool_use_id":"1","content":[{"title":"A","url":"https://exam.example/a"},{"title":"B","url":"https://exam.example/b"}]},"text"]}}"#;
+
+    /// A script that prints these lines.
+    fn stream(lines: &[&str]) -> String {
+        format!("cat > /dev/null; cat <<'END'\n{}\nEND", lines.join("\n"))
+    }
+
+    /// A plan that names a page that the search returned, and one that it did not.
+    const PLAN: &str = r#"{"type":"result","structured_output":{"tasks":[{"week":1,"title":"단어"}],"sources":[{"url":"https://exam.example/a","title":"출제기준","isOfficial":true},{"url":"https://exam.example/c","title":"다른 곳","isOfficial":true}]}}"#;
 
     /// For one week.
-    fn plan_goal(cli: &ClaudeCli, permission: &dyn Permission) -> Result<Vec<NewTask>, AiError> {
+    fn plan_goal(cli: &ClaudeCli, permission: &dyn Permission) -> Result<ProposedPlan, AiError> {
         let details = GoalDetails {
             title: "영어 시험".into(),
             end: Day::parse("2026-03-15").unwrap(),
@@ -930,15 +944,22 @@ mod tests {
         cli.plan_goal(&request, permission)
     }
 
-    fn planned() -> Vec<NewTask> {
-        vec![NewTask {
-            week: Day::parse("2026-03-09").unwrap(),
-            title: "단어".into(),
-        }]
+    fn planned() -> ProposedPlan {
+        ProposedPlan {
+            tasks: vec![NewTask {
+                week: Day::parse("2026-03-09").unwrap(),
+                title: "단어".into(),
+            }],
+            sources: vec![WebSource {
+                url: "https://exam.example/a".into(),
+                title: "출제기준".into(),
+                is_official: true,
+            }],
+        }
     }
 
     #[test]
-    fn a_goal_goes_through_stdin_with_the_same_arguments_and_variables_as_a_memo() {
+    fn a_goal_goes_through_stdin_with_the_same_login_check_and_variables_as_a_memo() {
         let record = |name: &str| {
             format!(
                 r#"
@@ -951,7 +972,10 @@ mod tests {
         let print = format!("{}cat > \"$folder/stdin\"\n", record("print"));
         let (memo_folder, cli) = fake(&status, &format!("{print}{REPLY}"));
         assert_eq!(tidy(&cli, &memo("a")), Ok(titled("치과")));
-        let (goal_folder, cli) = fake(&status, &format!("{print}{PLAN}"));
+        let (goal_folder, cli) = fake(
+            &status,
+            &format!("{print}{}", stream(&[INIT, SEARCHED, PLAN])),
+        );
         assert_eq!(plan_goal(&cli, &Cancellable::default()), Ok(planned()));
 
         let recorded = |folder: &TempDir, name| {
@@ -976,12 +1000,17 @@ mod tests {
         assert_eq!(status_args(&goal_folder), status_args(&memo_folder));
         let mut expected = args(&memo_folder, "print-args");
         for (name, value) in [
+            ("--tools", "WebSearch".to_owned()),
+            ("--output-format", "stream-json".to_owned()),
             ("--json-schema", goal_ai::schema().to_string()),
             ("--system-prompt", goal_ai::INSTRUCTIONS.to_owned()),
         ] {
             let index = expected.iter().position(|arg| arg == name).unwrap();
             expected[index + 1] = value;
         }
+        let more = ["--verbose", "--allowedTools", "WebSearch"].map(str::to_owned);
+        // Before the end of the last argument.
+        expected.splice(expected.len() - 1..expected.len() - 1, more);
         assert_eq!(args(&goal_folder, "print-args"), expected);
         for name in ["status-env", "print-env"] {
             assert_eq!(recorded(&goal_folder, name), recorded(&memo_folder, name));
@@ -1040,12 +1069,6 @@ mod tests {
         }
     }
 
-    const INIT: &str =
-        r#"{"type":"system","subtype":"init","tools":["StructuredOutput","WebSearch"]}"#;
-    /// One search that returned `/a` and `/b`, in the form of CLI 2.1.354.
-    const SEARCHED: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"WebSearch","input":{"query":"a"}}]}}
-{"type":"user","message":{"content":[{"type":"tool_result","content":"Links: []"}]},"tool_use_result":{"query":"a","results":[{"tool_use_id":"1","content":[{"title":"A","url":"https://exam.example/a"},{"title":"B","url":"https://exam.example/b"}]},"text"]}}"#;
-
     /// The result of an answer with one entry for each of these sources.
     fn exam_result(sources: &[&str]) -> String {
         let entries = sources.iter().map(|url| {
@@ -1069,11 +1092,6 @@ mod tests {
         json!({ "type": "result", "is_error": false, "structured_output": answer }).to_string()
     }
 
-    /// A script that prints these lines.
-    fn stream(lines: &[&str]) -> String {
-        format!("cat > /dev/null; cat <<'END'\n{}\nEND", lines.join("\n"))
-    }
-
     fn find_exam_dates(cli: &ClaudeCli, permission: &dyn Permission) -> Result<ExamDates, AiError> {
         let now: DateTime<Utc> = "2026-03-10T00:00:00Z".parse().unwrap();
         let request = ExamRequest::new("정보처리기사", &now).unwrap();
@@ -1091,7 +1109,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_exam_call_gets_a_tool_and_only_the_search() {
+    fn a_goal_or_an_exam_call_gets_only_the_search_and_a_memo_no_tool() {
         let record = r#"
             printf '%s\0' "$@" > "$folder/args"
             env | sed 's/=.*//' | sort > "$folder/env"
@@ -1107,7 +1125,15 @@ mod tests {
             |cli| assert_eq!(sources(cli), Ok(vec!["https://exam.example/a".into()]));
         let web = ["--verbose", "--allowedTools", "WebSearch"];
         let mut environments = Vec::new();
-        for (reply, check, tools, format, schema, instructions, more) in [
+        let goal_input = json!({
+            "today": "2026-03-10",
+            "weekday": "Tuesday",
+            "goal": "영어 시험",
+            "end": "2026-03-15",
+            "weeks": [{ "number": 1, "start": "2026-03-09", "end": "2026-03-15" }],
+        });
+        let exam_input = json!({ "exam": "정보처리기사", "today": "2026-03-10" });
+        for (reply, check, tools, format, schema, instructions, more, input) in [
             (
                 REPLY.into(),
                 tidied,
@@ -1116,15 +1142,17 @@ mod tests {
                 memo_schema,
                 ai::INSTRUCTIONS,
                 &[][..],
+                None,
             ),
             (
-                PLAN.into(),
+                stream(&[INIT, SEARCHED, PLAN]),
                 planned,
-                "",
-                "json",
+                "WebSearch",
+                "stream-json",
                 goal_schema,
                 goal_ai::INSTRUCTIONS,
-                &[][..],
+                &web[..],
+                Some(goal_input),
             ),
             (
                 stream(&exam),
@@ -1134,6 +1162,7 @@ mod tests {
                 exam_schema,
                 exam_ai::INSTRUCTIONS,
                 &web[..],
+                Some(exam_input),
             ),
         ] {
             let (folder, cli) = fake(LOGGED_IN, &format!("{record}\n{reply}"));
@@ -1168,12 +1197,9 @@ mod tests {
             ];
             expected.extend(more);
             assert_eq!(args, expected);
-            if !tools.is_empty() {
-                let input: Value = serde_json::from_str(&recorded("stdin")).unwrap();
-                assert_eq!(
-                    input,
-                    json!({ "exam": "정보처리기사", "today": "2026-03-10" })
-                );
+            if let Some(input) = input {
+                let sent: Value = serde_json::from_str(&recorded("stdin")).unwrap();
+                assert_eq!(sent, input);
             }
         }
         assert_eq!(environments[0], environments[1]);
@@ -1209,7 +1235,10 @@ mod tests {
         ] {
             let print = stream(&[init, SEARCHED, used, &result]);
             let (_folder, cli) = fake(LOGGED_IN, &print);
-            assert_eq!(sources(&cli), Err(expected), "{init} {used}");
+            assert_eq!(sources(&cli), Err(expected.clone()), "{init} {used}");
+            let print = stream(&[init, SEARCHED, used, PLAN]);
+            let (_folder, cli) = fake(LOGGED_IN, &print);
+            assert_eq!(plan_goal(&cli, &Always), Err(expected), "{init} {used}");
         }
     }
 
@@ -1233,6 +1262,9 @@ mod tests {
         cli.timeout = Duration::ZERO;
         assert_eq!(sources(&cli), Ok(vec!["https://exam.example/a".into()]));
         assert_eq!(tidy(&cli, &memo("a")), Err(AiError::Timeout));
+        let (_folder, mut planning) = fake(LOGGED_IN, &stream(&[INIT, SEARCHED, PLAN]));
+        planning.timeout = Duration::ZERO;
+        assert_eq!(plan_goal(&planning, &Always), Ok(planned()));
         cli.web_timeout = Duration::ZERO;
         assert_eq!(sources(&cli), Err(AiError::Timeout));
     }
