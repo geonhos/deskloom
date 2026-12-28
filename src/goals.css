@@ -84,7 +84,8 @@
   position: sticky;
   bottom: 0;
   margin-top: 16px;
-  padding: 8px 0;
+  /* Clear of the bar at the bottom of a phone. */
+  padding: 8px 0 max(8px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--border-hairline);
   background: var(--bg-canvas);
 }
