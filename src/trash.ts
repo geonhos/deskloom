@@ -27,6 +27,11 @@ export type Trashed = {
     }
 );
 
-export type TrashList = { items: Trashed[]; unreadable: number };
+export type TrashList = {
+  items: Trashed[];
+  unreadable: number;
+  /** An iPhone and an iPad have no system trash, so discarding an item deletes it. */
+  discardIsFinal: boolean;
+};
 
 export const listTrash = () => invoke<TrashList>("list_trash");

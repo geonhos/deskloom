@@ -621,7 +621,7 @@ test.each<[AccessStatus, string | undefined, boolean]>([
   ["notDetermined", "Apple 미리 알림도 함께 볼 수 있습니다.", true],
   ["denied", "미리 알림 접근이 꺼져 있습니다.", false],
   ["writeOnly", "추가만 허용되어 내용을 볼 수 없습니다.", true],
-  ["restricted", "이 Mac의 관리 설정 때문에 미리 알림에 연결할 수 없습니다.", false],
+  ["restricted", "이 기기의 관리 설정 때문에 미리 알림에 연결할 수 없습니다.", false],
   ["fullAccess", undefined, false],
 ])("with access %s the todos are shown, with a line %s, and only a press asks for access", async (status, line, canAsk) => {
   access = status;

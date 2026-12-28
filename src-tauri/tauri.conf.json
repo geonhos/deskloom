@@ -25,6 +25,9 @@
       "minimumSystemVersion": "14.0",
       "signingIdentity": "-",
       "entitlements": "Entitlements.plist"
+    },
+    "iOS": {
+      "minimumSystemVersion": "17.0"
     }
   }
 }

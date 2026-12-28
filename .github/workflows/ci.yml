@@ -93,3 +93,18 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: swift/DeskloomEventKit
         run: xcodebuild build -quiet -scheme DeskloomEventKit-Package -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() }}
+        with:
+          node-version: 26
+      # For the simulator, because an app for a device needs a signature.
+      - name: Build the app for the iOS simulator
+        if: ${{ !cancelled() }}
+        env:
+          PNPM_VERSION: 12.9.1
+        run: |
+          npm install --global "pnpm@$PNPM_VERSION"
+          pnpm install --frozen-lockfile
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          pnpm tauri ios init --ci
+          pnpm tauri ios build --ci --debug --target aarch64-sim

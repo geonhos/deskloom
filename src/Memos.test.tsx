@@ -22,6 +22,8 @@ let hasConsent: boolean;
 let todos: string[];
 /** When set, every write fails with this code, or only the lists of memos with `list`. */
 let failure: string | undefined;
+/** The device has no system trash. */
+let discardIsFinal: boolean;
 /** Changes the files before each write, as another program would. */
 let beforeWrite: (() => void) | undefined;
 /** When set, writes and lists answer only when the test runs what is pushed here. A tidy or its undo
@@ -47,6 +49,7 @@ beforeEach(() => {
   hasConsent = true;
   todos = [];
   failure = undefined;
+  discardIsFinal = false;
   held = {};
   beforeWrite = undefined;
   localStorage.clear();
@@ -82,7 +85,7 @@ beforeEach(() => {
             deletedAt: "2026-03-11T00:30:00Z",
           }),
         );
-        return { items: items.reverse(), unreadable: 0 };
+        return { items: items.reverse(), unreadable: 0, discardIsFinal };
       }
       if (command === "tidy_state") return tidyState((args as { id: string }).id);
       if (command === "list_todos") {
@@ -961,6 +964,24 @@ test.each([
   );
   expect(document.body.textContent).not.toContain(undoNotice);
   expect(findButton("되돌리기")).toBeUndefined();
+});
+
+test("a device without a system trash asks before it deletes a memo for good", async () => {
+  discardIsFinal = true;
+  await open();
+  await click("장보기");
+  await click("삭제");
+  await click("휴지통");
+  await click("장보기");
+  expect(findButton("Mac 휴지통으로 옮기기")).toBeUndefined();
+  const before = writes.length;
+
+  await click("완전히 삭제");
+  expect(document.body.textContent).toContain("‘장보기’ 항목을 완전히 삭제하시겠습니까?");
+  expect(writes).toHaveLength(before);
+  await click("완전히 삭제");
+  expect(writes.at(-1)).toEqual(["discard_memo", { revision: "trashed-a-1" }]);
+  expect(document.body.textContent).toContain("‘장보기’ 메모를 완전히 삭제했습니다.");
 });
 
 test.each([

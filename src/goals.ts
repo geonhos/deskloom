@@ -87,7 +87,7 @@ export const deleteGoal = (id: string, revision: string) =>
 /** Takes the revision in the trash. */
 export const restoreGoal = (revision: string) => invoke<Goal>("restore_goal", { revision });
 
-/** Moves one goal from the app's trash to the trash of the Mac. */
+/** Moves one goal from the app's trash to the trash of the Mac. An iPhone deletes it. */
 export const discardGoal = (revision: string) => invoke<null>("discard_goal", { revision });
 
 export const addGoalTask = (id: string, task: NewTask) =>
