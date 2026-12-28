@@ -245,6 +245,7 @@ type EventRowProps = ForDetails & {
 
 export function EventRow({ event, isOpen, onToggle, textRef, ...forDetails }: EventRowProps) {
   const row = useRef<HTMLLIElement>(null);
+  const [from, to] = formatEventTime(event.time).split("–");
   return (
     <li
       ref={row}
@@ -269,7 +270,16 @@ export function EventRow({ event, isOpen, onToggle, textRef, ...forDetails }: Ev
           onToggle();
         }}
       >
-        <span className="time">{formatEventTime(event.time)}</span>
+        <span className="time">
+          {from}
+          {to !== undefined && (
+            <>
+              –{/* WebKit does not break here on its own, but inside the time. */}
+              <wbr />
+              {to}
+            </>
+          )}
+        </span>
         <span className="title">{nameOf(event)}</span>
         <span className="detail">
           {event.calendarName}

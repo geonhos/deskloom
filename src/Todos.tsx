@@ -484,8 +484,8 @@ export function useTodoRows(props: TodosProps) {
         onSubmit={dismiss}
         onAdded={show}
         onReminderAdded={(title, due) => {
-          if (due) showPlaceOf({ title, day: due, done: false });
-          else onUnfold();
+          showPlaceOf({ title, day: due, done: false });
+          if (!due) onUnfold();
           void apple.reload();
         }}
       />

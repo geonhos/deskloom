@@ -213,6 +213,33 @@ test("a todo is added to the day on screen, and one for another day says where i
   expect(status()).toEqual([]);
 });
 
+test("a reminder without a day that is added on another day says where it went", async () => {
+  answers.list_reminder_lists = [{ id: "l", name: "집", account: "iCloud", isDefault: true }];
+  await render();
+  await click(cell("3월 12일"));
+  const [title] = addTodo().querySelectorAll("input");
+  await type(title, "약국");
+  const place = addTodo().querySelector("select")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(place, "reminder");
+    place.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await type(addTodo().querySelector<HTMLInputElement>("[type=date]")!, "");
+  await submit(addTodo());
+
+  expect(writes).toMatchObject([["add_reminder", { title: "약국", due: null }]]);
+  expect(status()).toEqual(["‘약국’ 할 일은 오늘 목록에 있습니다."]);
+  // It is unfolded there.
+  await click(button("오늘"));
+  expect(button("다음 일정·할 일").getAttribute("aria-expanded")).toBe("true");
+});
+
+test("the time of an event can break after the dash and nowhere else", async () => {
+  await render();
+  const time = [...document.querySelectorAll(".event .time")].find(({ textContent }) => textContent === "15:00–16:00")!;
+  expect(time.innerHTML.replace("<wbr/>", "<wbr>")).toBe("15:00–<wbr>16:00");
+});
+
 test("an edit with other text stays on screen on another day, and one without closes", async () => {
   await render();
   await click(item("우유"));
