@@ -3,13 +3,13 @@ import type { AddedTodo, Tidied, Undone } from "./tidy.ts";
 /** What an action led to. */
 export type Outcome = { done?: string; todos?: AddedTodo[]; error?: unknown };
 
-/** `outcome` never fails. Those of the home screen tell it there. */
-export type Run = { isTidy: boolean; from: "panel" | "home"; outcome: Promise<Outcome> };
+/** `outcome` never fails. Those of the memo box tell it there. */
+export type Run = { isTidy: boolean; from: "panel" | "box"; outcome: Promise<Outcome> };
 
 type Listener = (id: string, run: Run) => void;
 
 /**
- * The action of each memo that runs now. Shared by the panel and the home screen, so that a memo
+ * The action of each memo that runs now. Shared by the panel and the memo box, so that a memo
  * never has two at once.
  */
 const running = new Map<string, Run>();

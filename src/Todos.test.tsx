@@ -134,7 +134,7 @@ const button = (name: string) =>
 /** The app starts at the summary. */
 async function open() {
   await act(async () => root.render(<App />));
-  await click(button("일정·할 일"));
+  await click(button("일정"));
 }
 
 /** The text of a row, which opens it. */
@@ -765,7 +765,7 @@ test("the trash shows memos and todos, and a todo can be restored from it", asyn
   await click(button("되돌리기"));
   expect(writes).toEqual([["restore_todo", { revision: "trashed-d-1" }]]);
   expect(text()).toContain("‘청소’ 할 일을 되돌렸습니다.");
-  await click(button("일정·할 일"));
+  await click(button("일정"));
   expect(rows()).toHaveLength(4);
 });
 
@@ -778,7 +778,7 @@ test("a todo can be moved from the trash to the trash of the Mac, and then has n
 
   expect(writes.at(-1)).toEqual(["discard_todo", { revision: "trashed-b-1" }]);
   expect(text()).toContain("‘우유’ 할 일을 Mac 휴지통으로 옮겼습니다.");
-  await click(button("일정·할 일"));
+  await click(button("일정"));
   expect(button("되돌리기")).toBeUndefined();
 });
 
@@ -814,13 +814,13 @@ test.each(["되돌리기", "Mac 휴지통으로 옮기기"])(
 test("the open trash and the todos follow each other", async () => {
   await open();
   await openTrash();
-  await click(button("일정·할 일"));
+  await click(button("일정"));
   await remove("우유");
 
   await click(button("메모"));
   await click(trashRow("우유"));
   await click(button("되돌리기"));
-  await click(button("일정·할 일"));
+  await click(button("일정"));
 
   expect(rows()).toHaveLength(3);
 });
@@ -831,7 +831,7 @@ test("an open edit and a new title stay while another screen is open", async () 
   await type(field("할 일 수정", "할 일"), "두유");
   await type(newTitle(), "빨래");
   await openTrash();
-  await click(button("일정·할 일"));
+  await click(button("일정"));
 
   expect(field("할 일 수정", "할 일").value).toBe("두유");
   expect(newTitle().value).toBe("빨래");

@@ -5,16 +5,17 @@ import { Events } from "./Events.tsx";
 import { Goals, useGoalForms, useGoalList, type AskedGoal } from "./Goals.tsx";
 import { KeptNotices } from "./KeptNotices.tsx";
 import { singleClicks } from "./keys.ts";
-import { MainScreen } from "./MainScreen.tsx";
 import { MemoBox } from "./MemoBox.tsx";
 import { Memos } from "./Memos.tsx";
 import { listMemos, withFirst } from "./memos.ts";
 import { Search, useSearch } from "./Search.tsx";
 import type { MemoHit } from "./search.ts";
 import type { GoalSuggestion } from "./suggestions.ts";
+import { Summary } from "./Summary.tsx";
 import type { MemoChange } from "./TidyPanel.tsx";
 import { Todos } from "./Todos.tsx";
 import { useAgenda } from "./useAgenda.ts";
+import type { BoxHold } from "./useBoxAway.ts";
 import { useEvents } from "./useEvents.ts";
 import { useKept } from "./useKept.ts";
 import { useLoad } from "./useLoad.ts";
@@ -29,9 +30,8 @@ const DAY_CHECK_MS = 60_000;
 const NAMES = Object.keys(VIEWS) as View[];
 
 const BACK = {
-  main: "메인으로 돌아가기",
   memos: "메모로 돌아가기",
-  agenda: "일정·할 일로 돌아가기",
+  agenda: "일정으로 돌아가기",
 };
 
 /** What the user asked to see: the todo or reminder with a key, an event, or the events of today. */
@@ -60,9 +60,7 @@ export function App() {
   const forms = useGoalForms();
   const suggested = useSuggestions(fileVersion, refresh);
   const { view, show } = useViews();
-  const mainSlot = useRef<HTMLDivElement>(null);
-  const memosSlot = useRef<HTMLDivElement>(null);
-  const [isBoxHeld, setIsBoxHeld] = useState(false);
+  const [boxHold, setBoxHold] = useState<BoxHold>({ isInUse: false });
   const search = useSearch();
   const { isSearching, close: closeSearch } = search;
   /** The memo that search asked to open. */
@@ -191,20 +189,51 @@ export function App() {
         <KeptNotices {...keptState} />
       </div>
       {/* Views stay mounted, so that unsaved text survives a switch. */}
-      <div id={idOf("main")} hidden={isSearching || view !== "main"}>
-        <MainScreen
-          boxSlot={mainSlot}
-          summary={{
-            events,
-            agenda,
-            goals,
-            onOpen: (part, opener) => {
-              if (part === "goals") setAskedGoals({});
-              if (part === "events") setWanted({});
-              setAskedGoal(undefined);
-              show(part === "goals" ? "goals" : "agenda", { opener, target: `${part}-title` });
-            },
-          }}
+      <div id={idOf("memos")} hidden={isSearching || view !== "memos"}>
+        <Memos
+          box={
+            <MemoBox
+              quick={kept.quick}
+              onQuickChange={(quick) => setKept((current) => ({ ...current, quick }))}
+              isKept={!keptState.isStoreFailing}
+              onHold={setBoxHold}
+              onMemoCreated={(created, wantsTidy) => {
+                memos.update(withFirst(created));
+                void memos.reload();
+                tidies.saved(created, wantsTidy);
+              }}
+              tidies={tidies}
+              cards={{
+                ...cards,
+                onPlan: (suggestion, opener) => openGoal({ suggestion }, "memos", opener),
+              }}
+            />
+          }
+          boxHold={boxHold}
+          isShown={!isSearching && view === "memos"}
+          summary={
+            <Summary
+              events={events}
+              agenda={agenda}
+              goals={goals}
+              onOpen={(view, opener) => {
+                if (view === "goals") setAskedGoals({});
+                else setWanted({});
+                setAskedGoal(undefined);
+                show(view, { opener, target: view === "goals" ? "goals-title" : "events-title" });
+              }}
+            />
+          }
+          version={version}
+          memos={memos}
+          keptState={keptState}
+          opened={openedMemo}
+          onChange={() => setTidyCount((current) => current + 1)}
+          taken={taken}
+          onTaken={setTaken}
+          onUntidied={tidies.offer}
+          onDeleted={tidies.drop}
+          tidiedRef={tidiedRef}
         />
       </div>
       <div id={idOf("agenda")} hidden={isSearching || view !== "agenda"}>
@@ -240,43 +269,6 @@ export function App() {
           taken={taken}
         />
       </div>
-      <div id={idOf("memos")} hidden={isSearching || view !== "memos"}>
-        <Memos
-          boxSlot={memosSlot}
-          isBoxHeld={isBoxHeld}
-          // Not while searching, from where the way back leads to what was left.
-          isShown={view === "memos"}
-          version={version}
-          memos={memos}
-          keptState={keptState}
-          opened={openedMemo}
-          onChange={() => setTidyCount((current) => current + 1)}
-          taken={taken}
-          onTaken={setTaken}
-          onUntidied={tidies.offer}
-          onDeleted={tidies.drop}
-          tidiedRef={tidiedRef}
-        />
-      </div>
-      {/* After the views, whose places for it must be there first. */}
-      <MemoBox
-        slot={view === "main" ? mainSlot : view === "memos" ? memosSlot : undefined}
-        quick={kept.quick}
-        onQuickChange={(quick) => setKept((current) => ({ ...current, quick }))}
-        isKept={!keptState.isStoreFailing}
-        onHold={setIsBoxHeld}
-        onMemoCreated={(created, wantsTidy) => {
-          memos.update(withFirst(created));
-          void memos.reload();
-          tidies.saved(created, wantsTidy);
-        }}
-        tidies={tidies}
-        cards={{
-          ...cards,
-          onPlan: (suggestion, opener) =>
-            openGoal({ suggestion }, view === "memos" ? "memos" : "main", opener),
-        }}
-      />
     </main>
   );
 }

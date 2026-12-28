@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { opensKeyboard } from "./keys.ts";
 
 /** The screens, in the order of their tabs. */
-export const VIEWS = { main: "메인", agenda: "일정·할 일", goals: "목표", memos: "메모" };
+export const VIEWS = { memos: "메모", agenda: "일정", goals: "목표" };
 
 export type View = keyof typeof VIEWS;
 
@@ -27,8 +27,8 @@ export const idOf = (view: View) => `view-${view}`;
 
 /** Which view is shown. All stay mounted, and each keeps its place. */
 export function useViews() {
-  const [shown, setShown] = useState<{ view: View } & Options>({ view: "main" });
-  const current = useRef<View>("main");
+  const [shown, setShown] = useState<{ view: View } & Options>({ view: "memos" });
+  const current = useRef<View>("memos");
   const places = useRef(new Map<View, Place>());
   const first = useRef(shown);
 
@@ -53,7 +53,8 @@ export function useViews() {
     // Someone who goes through the tabs with the keyboard stays there.
     if (target === null || (target === undefined && isFocused())) return;
     const heads = document.querySelectorAll<HTMLElement>(`#${idOf(view)} :is(h1, h2)`);
-    const head = target ? document.getElementById(target) : [...heads].find(isShown);
+    const wanted = target && document.getElementById(target);
+    const head = wanted || [...heads].find(isShown);
     const last = place?.focus;
     if (last && isShown(last) && !opensKeyboard(last)) return last.focus({ preventScroll: true });
     if (!head) return;

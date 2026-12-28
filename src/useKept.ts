@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { loadKept, storeKept, type Kept } from "./drafts.ts";
 
-/** The unsaved text of the memos, which the home screen and the memo view share. */
+/** The unsaved text of the memos, of the box for a new one and of the open ones. */
 export function useKept() {
   const [kept, renderKept] = useState(loadKept);
   // What `kept` is after the changes so far. A save can end between two renders.

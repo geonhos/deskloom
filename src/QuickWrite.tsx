@@ -6,6 +6,7 @@ import { ErrorNotice } from "./ErrorNotice.tsx";
 import { isSaveKey, mayMoveFocus, onKey } from "./keys.ts";
 import { createMemo, type Memo } from "./memos.ts";
 import { aiState, setAiConsent } from "./tidy.ts";
+import type { BoxHold } from "./useBoxAway.ts";
 import { useKeyboardInset } from "./useKeyboardInset.ts";
 import { useLoad } from "./useLoad.ts";
 import { useVoice } from "./useVoice.ts";
@@ -17,8 +18,7 @@ type QuickWriteProps = {
   /** The text is stored, and survives the end of the app. */
   isKept: boolean;
   onCreated: (memo: Memo, wantsTidy: boolean) => void;
-  /** Whether the box holds something that must stay in sight. */
-  onHold: (isHeld: boolean) => void;
+  onHold: (hold: BoxHold) => void;
   box: RefObject<HTMLTextAreaElement | null>;
 };
 
@@ -33,10 +33,6 @@ export function QuickWrite(props: QuickWriteProps) {
   const inFlight = useRef(false);
   const part = useRef<HTMLDivElement>(null);
   useKeyboardInset(part);
-  // Not `autoFocus`, which runs before the box is in the page.
-  useEffect(() => {
-    box.current?.focus();
-  }, [box]);
   const voice = useVoice({
     text,
     isBusy,
@@ -51,9 +47,9 @@ export function QuickWrite(props: QuickWriteProps) {
   // The question is about this text only.
   if (asked !== undefined && asked !== text) setAsked(undefined);
 
-  const isHeld =
-    isBusy || [voice.session, voice.note, error, asked].some((held) => held !== undefined);
-  useLayoutEffect(() => onHold(Boolean(isHeld)), [isHeld, onHold]);
+  const isInUse = Boolean(isBusy) || voice.session !== undefined || asked !== undefined;
+  const news = voice.note ?? error;
+  useLayoutEffect(() => onHold({ isInUse, news }), [isInUse, news, onHold]);
 
   /** With `wantsTidy`, the memo is sent to Claude too, which needs the consent first. */
   async function save(wantsTidy: boolean, isNewlyAgreed = false) {
@@ -101,6 +97,7 @@ export function QuickWrite(props: QuickWriteProps) {
       <div className={isRecording ? "quick recording" : "quick"} ref={part}>
         <textarea
           ref={box}
+          autoFocus
           aria-label="새 메모"
           placeholder="예: 금요일 3시 치과, 정보처리기사 따고 싶다"
           // It grows with the text, up to a point.

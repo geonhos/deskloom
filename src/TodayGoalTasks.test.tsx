@@ -128,7 +128,7 @@ const click = (element: HTMLElement) => act(async () => element.click());
 /** The app starts at the summary. */
 async function open() {
   await act(async () => root.render(<App />));
-  await click(button("일정·할 일"));
+  await click(button("일정"));
 }
 
 const row = (title: string) =>
@@ -216,7 +216,7 @@ const heading = () => find("h1")[0];
 test("a goal that was opened from here does not open again when the list is read again", async () => {
   await open();
   await openGoalOf("책장 비우기");
-  await click(button("일정·할 일로 돌아가기"));
+  await click(button("일정으로 돌아가기"));
 
   await act(async () => window.dispatchEvent(new Event("focus")));
 
@@ -231,7 +231,7 @@ test("a change shows in the goal and in the list of today", async () => {
   expect(checkbox("1장 읽기").checked).toBe(true);
 
   await click(checkbox("1장 읽기"));
-  await click(button("일정·할 일"));
+  await click(button("일정"));
   expect(checkbox("1장 읽기").checked).toBe(false);
 });
 
@@ -241,7 +241,7 @@ test("the open row of a task opens its goal, also again, and gets the focus back
   expect(heading().textContent).toBe("집 정리");
   expect(document.activeElement).toBe(heading());
 
-  await click(button("일정·할 일로 돌아가기"));
+  await click(button("일정으로 돌아가기"));
   expect(document.activeElement).toBe(button("목표 열기"));
 
   await openGoalOf("책장 비우기");

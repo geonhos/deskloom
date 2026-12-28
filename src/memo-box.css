@@ -1,24 +1,19 @@
-/* No boxes of their own, so that a recording can stick to the top of the page. */
-.quick-slot,
-.quick-host {
+/* No box of its own, so that a recording can stick to the top of the page. */
+.quick-slot {
   display: contents;
 }
 
-/* In the memo view the list and the editor need the room. */
-#view-memos .quick-host > * {
+/* Lines that are easy to read, beside the wide list and editor. */
+.quick-slot > * {
   max-width: 640px;
 }
 
 /* Less room than elsewhere, so that the editor fits in a window of 960 by 680. The last but one is
    what stands last without the result area. */
 #view-memos > * > .title-bar,
-#view-memos .quick-host > :last-child,
-.quick-slot.in-trash .quick-host > :nth-last-child(2) {
+.quick-slot > :last-child,
+.quick-slot.in-trash > :nth-last-child(2) {
   margin-bottom: 16px;
-}
-
-#view-memos .quick textarea {
-  max-height: calc(6lh + 16px);
 }
 
 /* The trash, and an open memo in a narrow window, have the room to themselves. `away` comes and goes
@@ -29,12 +24,13 @@
 }
 
 @media (max-width: 759px) {
-  .quick-slot.editing .quick-host > :nth-last-child(2) {
+  .quick-slot.editing > :nth-last-child(2) {
     margin-bottom: 16px;
   }
 
   .quick-slot.editing .after-memo,
-  .quick-slot.editing.away {
+  .quick-slot.editing.away,
+  .today.editing {
     display: none;
   }
 }

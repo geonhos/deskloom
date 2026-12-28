@@ -4,10 +4,11 @@ import {
   useRef,
   useState,
   type MouseEvent,
+  type ReactNode,
   type RefObject,
 } from "react";
 import { errorCode } from "./calendar.ts";
-import { formatUpdated } from "./dates.ts";
+import { formatDay, formatUpdated } from "./dates.ts";
 import { createdFromQuick, knownTextIn, settle, type Draft } from "./drafts.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { isDeleteKey, isSaveKey, onKey } from "./keys.ts";
@@ -24,7 +25,7 @@ import {
 } from "./memos.ts";
 import { TidyPanel, type MemoChange } from "./TidyPanel.tsx";
 import { Trash } from "./Trash.tsx";
-import { useBoxAway } from "./useBoxAway.ts";
+import { useBoxAway, type BoxHold } from "./useBoxAway.ts";
 import type { KeptState } from "./useKept.ts";
 import type { Loaded } from "./useLoad.ts";
 
@@ -69,12 +70,13 @@ function inPlace(memos: Memo[], { key, updatedAt }: { key?: string; updatedAt?: 
 }
 
 type MemosProps = {
-  /** Where the box for a new memo stands. */
-  boxSlot: RefObject<HTMLDivElement | null>;
-  /** The box holds something that must stay in sight. */
-  isBoxHeld: boolean;
-  /** This is the screen of the current tab. */
+  /** The box for a new memo, with what comes of it. */
+  box: ReactNode;
+  boxHold: BoxHold;
+  /** This screen is shown, not another tab or the search. */
   isShown: boolean;
+  /** What today holds. */
+  summary: ReactNode;
   version: number;
   memos: Loaded<MemoList>;
   keptState: KeptState;
@@ -89,13 +91,13 @@ type MemosProps = {
   onUntidied: (id: string) => void;
   /** The user deleted the only memo with this id. */
   onDeleted: (id: string) => void;
-  /** Gets what the tidies of the home screen must call, like `onChanged` of the tidy panel. */
+  /** Gets what the tidies of the box must call, like `onChanged` of the tidy panel. */
   tidiedRef: RefObject<((change?: MemoChange) => void) | undefined>;
 };
 
 export function Memos(props: MemosProps) {
   const { version, memos: loaded, keptState, opened: asked, onChange, taken, onTaken } = props;
-  const { onUntidied, onDeleted, tidiedRef, boxSlot, isBoxHeld, isShown } = props;
+  const { onUntidied, onDeleted, tidiedRef, box, boxHold, isShown, summary } = props;
   const { data, error, reload, update: updateList } = loaded;
   const { kept, latest, setKept } = keptState;
   // What `data` is after the changes so far. A save can end between two renders.
@@ -116,6 +118,7 @@ export function Memos(props: MemosProps) {
   const saves = useRef(new Map<string, Promise<Memo | undefined>>());
   const saveTimer = useRef<number>(undefined);
   const openKey = useRef(selected);
+  const boxSlot = useRef<HTMLDivElement>(null);
   const editorBox = useRef<HTMLTextAreaElement>(null);
   const wasHidden = useRef(false);
   const wantsFocus = useRef(false);
@@ -627,7 +630,7 @@ export function Memos(props: MemosProps) {
   const openEditor = editor();
 
   const inPlaceOfBox = isTrashOpen ? "trash" : openEditor ? `memo ${selected}` : "";
-  const isBoxAway = useBoxAway(boxSlot, isShown ? inPlaceOfBox : "", isBoxHeld);
+  const isBoxAway = useBoxAway(boxSlot, inPlaceOfBox, boxHold, isShown);
   const slotClass = [
     "quick-slot",
     isTrashOpen && "in-trash",
@@ -641,9 +644,10 @@ export function Memos(props: MemosProps) {
     <>
       <div hidden={isTrashOpen}>
         <div className="title-bar">
-          <h1>메모</h1>
+          <h1>{formatDay(new Date())}</h1>
           <button
             type="button"
+            className="quiet"
             ref={focusOnce("trash")}
             disabled={deleting?.isBusy || deleted?.isBusy}
             onClick={() => setIsTrashOpen(true)}
@@ -652,8 +656,11 @@ export function Memos(props: MemosProps) {
           </button>
         </div>
       </div>
-      <div className={slotClass.filter(Boolean).join(" ")} ref={boxSlot} />
+      <div className={slotClass.filter(Boolean).join(" ")} ref={boxSlot}>
+        {box}
+      </div>
       <div hidden={isTrashOpen}>
+        <div className={openEditor ? "today editing" : "today"}>{summary}</div>
         {deleted && (
           <div className="deleted">
             <p role="status">

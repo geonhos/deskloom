@@ -96,7 +96,7 @@ const open = () =>
 const find = <T extends HTMLElement>(selector: string) =>
   [...document.querySelectorAll<T>(selector)].filter((element) => !element.closest("[hidden]"));
 const row = (name: string) => find(".summary button").find((button) => button.textContent!.startsWith(name))!;
-/** The lines of a row. */
+/** The parts of a row. That of the schedule has the events first, and then the todos. */
 const lines = (name: string) => [...row(name).querySelector(".lines")!.children].map((line) => line.textContent);
 const click = (element: HTMLElement) => act(async () => element.click());
 const button = (name: string) => find("button").find((button) => button.textContent === name)!;
@@ -104,23 +104,24 @@ const current = () => document.querySelector("nav [aria-current]")!.textContent;
 const shortcut = (key: string) =>
   act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: true })));
 
-test.each<[string, unknown[], string[]]>([
-  ["the next one", [timed("회의", "09:00", "10:00"), timed("점심", "11:30", "12:30"), timed("치과", "15:00", "16:00")], ["15:00 치과", "오늘 남은 일정 2개"]],
-  ["one under way", [timed("점심", "11:30", "12:30")], ["진행 중 점심", "오늘 남은 일정 1개"]],
-  ["one for the whole day", [allDay("휴가")], ["종일 휴가", "오늘 남은 일정 1개"]],
-  ["one with a time before one for the whole day", [allDay("휴가"), timed("치과", "15:00", "16:00")], ["15:00 치과", "오늘 남은 일정 2개"]],
-  ["none that is over or on another day", [timed("회의", "09:00", "10:00"), timed("모임", "15:00", "16:00", "2026-03-11")], ["오늘 남은 일정이 없습니다."]],
-])("the row of the events shows %s", async (_, events, expected) => {
+test.each<[string, unknown[], string]>([
+  ["the next one", [timed("회의", "09:00", "10:00"), timed("점심", "11:30", "12:30"), timed("치과", "15:00", "16:00")], "15:00 치과"],
+  ["one under way", [timed("점심", "11:30", "12:30")], "진행 중 점심"],
+  ["one for the whole day", [allDay("휴가")], "종일 휴가"],
+  ["one with a time before one for the whole day", [allDay("휴가"), timed("치과", "15:00", "16:00")], "15:00 치과"],
+  ["none that is over or on another day", [timed("회의", "09:00", "10:00"), timed("모임", "15:00", "16:00", "2026-03-11")], "오늘 남은 일정 없음"],
+])("the schedule shows %s, next to the todos", async (_, events, expected) => {
   answers.list_events = events;
+  answers.list_todos = { todos: [todo("보고서")], unreadable: 0 };
   await open();
-  expect(lines("일정")).toEqual(expected);
+  expect(lines("일정")).toEqual([expected, "남은 할 일 1개"]);
 });
 
 test("an event that ends while the app stays open is not said to be left", async () => {
   answers.list_events = [timed("점심", "11:30", "12:30")];
   await open();
   await act(async () => void (await vi.advanceTimersByTimeAsync(31 * 60_000)));
-  expect(lines("일정")).toEqual(["오늘 남은 일정이 없습니다."]);
+  expect(lines("일정")).toEqual([NOTHING_LEFT]);
 });
 
 test("after midnight nothing of yesterday is told as today's, until the new day is read", async () => {
@@ -129,12 +130,11 @@ test("after midnight nothing of yesterday is told as today's, until the new day 
   answers.list_todos = { todos: [todo("서류", { due: "2026-03-11", later: true })], unreadable: 0 };
   vi.setSystemTime(new Date(`${TODAY}T23:59:50+09:00`));
   await open();
-  expect(lines("일정")).toEqual(["진행 중 출장", "오늘 남은 일정 1개"]);
-  expect(lines("할 일")).toEqual(["오늘 남은 할 일이 없습니다."]);
+  expect(lines("일정")).toEqual(["진행 중 출장", "남은 할 일 없음"]);
 
   silent = ["list_events", "list_todos"];
   await act(async () => void (await vi.advanceTimersByTimeAsync(31_000)));
-  expect(["일정", "할 일"].map(lines)).toEqual([[LOADING], [LOADING]]);
+  expect(lines("일정")).toEqual([LOADING]);
   await click(row("일정"));
   expect(find("[aria-labelledby='events-title']")[0].textContent).not.toContain("일정이 없습니다");
   await shortcut("1");
@@ -142,16 +142,15 @@ test("after midnight nothing of yesterday is told as today's, until the new day 
   silent = [];
   failing = ["list_todos"];
   await act(async () => void window.dispatchEvent(new Event("focus")));
-  expect(lines("일정")).toEqual(["진행 중 출장", "오늘 남은 일정 1개"]);
-  expect(lines("할 일")).toEqual([UNKNOWN]);
+  expect(lines("일정")).toEqual(["진행 중 출장", UNKNOWN]);
 
   failing = [];
   answers.list_todos = { todos: [todo("서류", { due: "2026-03-11" })], unreadable: 0 };
   await act(async () => void window.dispatchEvent(new Event("focus")));
-  expect(lines("할 일")).toEqual(["서류", "오늘 남은 할 일 1개"]);
+  expect(lines("일정")).toEqual(["진행 중 출장", "남은 할 일 1개"]);
 });
 
-test("the row of the todos counts all kinds that are open today, and names the first", async () => {
+test("the schedule counts the todos of all kinds that are open today", async () => {
   answers.list_todos = {
     todos: [todo("보고서", { due: "2026-03-08", overdue: true }), todo("책상"), todo("운동", { done: true }), todo("서류", { due: "2026-03-12", later: true })],
     unreadable: 0,
@@ -168,62 +167,62 @@ test("the row of the todos counts all kinds that are open today, and names the f
     unreadable: 0,
   };
   await open();
-  expect(lines("할 일")).toEqual(["보고서", "오늘 남은 할 일 4개 · 기한 지남 1개"]);
+  expect(lines("일정")).toEqual(["오늘 남은 일정 없음", "남은 할 일 4개 · 기한 지남 1개"]);
 });
 
-test("the row of the goals shows the nearest one that is not over, and this week of all", async () => {
+test("the row of the goals shows the nearest one that is not over, and its week", async () => {
   const goals = [goal("a", "지난 목표", "2026-03-01", 0, 0), goal("b", "면허 따기", "2026-03-20", 1, 2), goal("c", "집 정리", "2026-04-30", 1, 3)];
   answers.list_goals = { goals, unreadable: 0 };
   await open();
-  expect(lines("목표")).toEqual(["면허 따기", "3월 20일까지 · 모든 목표 이번 주 2/5 완료"]);
+  expect(lines("목표")).toEqual(["면허 따기", "3월 20일까지 · 이번 주 1/2 완료"]);
 });
 
 test("a goal that is over is said to be", async () => {
   answers.list_goals = { goals: [goal("a", "면허 따기", "2026-03-01", 0, 0)], unreadable: 0 };
   await open();
-  expect(lines("목표")).toEqual(["면허 따기", "기한 지남 · 3월 1일 · 이번 주 할 일 없음"]);
+  expect(lines("목표")).toEqual(["면허 따기", "기한 지남 · 3월 1일"]);
 });
 
 test("with nothing to do each row says so", async () => {
   await open();
-  expect(["일정", "할 일", "목표"].map(lines)).toEqual([
-    ["오늘 남은 일정이 없습니다."],
-    ["오늘 남은 할 일이 없습니다."],
-    ["아직 목표가 없습니다. 눌러서 새 목표를 세워 보십시오."],
-  ]);
+  expect(["일정", "목표"].map(lines)).toEqual([[NOTHING_LEFT], ["아직 목표가 없습니다."]]);
 });
 
+const NOTHING_LEFT = "오늘 남은 일정과 할 일이 없습니다.";
 const LOADING = "불러오는 중입니다.";
-const UNKNOWN = "할 일을 모두 읽지 못해 남은 개수를 알 수 없습니다.";
+const UNKNOWN = "남은 할 일 수를 알 수 없음";
+const NO_EVENTS = "오늘 남은 일정 없음";
+const NO_TODOS = "남은 할 일 없음";
 const unreadable = { todos: [], goals: [], tasks: [], unreadable: 1 };
 
 test.each<[string, () => void, string, string[]]>([
-  ["the events load", () => silent.push("list_events"), "일정", [LOADING]],
-  ["the access to the calendar is read", () => silent.push("calendar_access"), "일정", [LOADING]],
-  ["the todos load", () => silent.push("list_todos"), "할 일", [LOADING]],
-  ["the reminders load", () => silent.push("list_today_reminders"), "할 일", [LOADING]],
-  ["the tasks of the goals load", () => silent.push("list_today_goal_tasks"), "할 일", [LOADING]],
+  ["everything loads", () => silent.push("list_events", "list_todos"), "일정", [LOADING]],
+  ["the events load", () => silent.push("list_events"), "일정", ["일정 불러오는 중", NO_TODOS]],
+  ["the access to the calendar is read", () => silent.push("calendar_access"), "일정", ["일정 불러오는 중", NO_TODOS]],
+  ["the todos load", () => silent.push("list_todos"), "일정", [NO_EVENTS, "할 일 불러오는 중"]],
+  ["the reminders load", () => silent.push("list_today_reminders"), "일정", [NO_EVENTS, "할 일 불러오는 중"]],
+  ["the tasks of the goals load", () => silent.push("list_today_goal_tasks"), "일정", [NO_EVENTS, "할 일 불러오는 중"]],
   ["the goals load", () => silent.push("list_goals"), "목표", [LOADING]],
-  ["the events cannot be read", () => failing.push("list_events"), "일정", ["일정을 읽지 못했습니다."]],
-  ["the access cannot be read", () => failing.push("calendar_access"), "일정", ["일정을 읽지 못했습니다."]],
-  ["the todos cannot be read", () => failing.push("list_todos"), "할 일", [UNKNOWN]],
-  ["the reminders cannot be read", () => failing.push("list_today_reminders"), "할 일", [UNKNOWN]],
-  ["the tasks of the goals cannot be read", () => failing.push("list_today_goal_tasks"), "할 일", [UNKNOWN]],
-  ["the goals cannot be read", () => failing.push("list_goals"), "목표", ["목표를 읽지 못했습니다."]],
-  ["a todo file cannot be read", () => (answers.list_todos = unreadable), "할 일", [UNKNOWN]],
-  ["a goal file hides tasks", () => (answers.list_today_goal_tasks = unreadable), "할 일", [UNKNOWN]],
-  ["a goal file cannot be read", () => (answers.list_goals = unreadable), "목표", ["목표 파일을 읽지 못했습니다."]],
+  ["the events cannot be read", () => failing.push("list_events"), "일정", ["일정을 읽지 못함", NO_TODOS]],
+  ["the access cannot be read", () => failing.push("calendar_access"), "일정", ["일정을 읽지 못함", NO_TODOS]],
+  ["the todos cannot be read", () => failing.push("list_todos"), "일정", [NO_EVENTS, UNKNOWN]],
+  ["the reminders cannot be read", () => failing.push("list_today_reminders"), "일정", [NO_EVENTS, UNKNOWN]],
+  ["the tasks of the goals cannot be read", () => failing.push("list_today_goal_tasks"), "일정", [NO_EVENTS, UNKNOWN]],
+  ["the goals cannot be read", () => failing.push("list_goals"), "목표", ["목표를 읽지 못함"]],
+  ["a todo file cannot be read", () => (answers.list_todos = unreadable), "일정", [NO_EVENTS, UNKNOWN]],
+  ["a goal file hides tasks", () => (answers.list_today_goal_tasks = unreadable), "일정", [NO_EVENTS, UNKNOWN]],
+  ["a goal file cannot be read", () => (answers.list_goals = unreadable), "목표", ["목표 파일을 읽지 못함"]],
   [
     "the calendar is not connected",
     () => (answers.calendar_access = { ...FULL, events: "denied" }),
     "일정",
-    ["캘린더가 연결되어 있지 않습니다."],
+    ["캘린더 연결 안 됨", NO_TODOS],
   ],
   [
     "the reminders are not connected",
     () => (answers.list_today_reminders = { access: "notDetermined", reminders: [] }),
-    "할 일",
-    ["앱에는 오늘 남은 할 일이 없습니다.", "미리 알림 연결 안 됨"],
+    "일정",
+    [NO_EVENTS, "앱에는 남은 할 일 없음 · 미리 알림 연결 안 됨"],
   ],
   [
     "a goal file cannot be read and the others have nothing this week",
@@ -237,29 +236,31 @@ test.each<[string, () => void, string, string[]]>([
   expect(lines(name)).toEqual(expected);
   // The way to the reason stays.
   await click(row(name));
-  expect(current()).toBe(name === "목표" ? "목표" : "일정·할 일");
+  expect(current()).toBe(name);
 });
 
 test("what was read is counted as such when something else could not be", async () => {
   answers.list_todos = { todos: [todo("보고서")], unreadable: 1 };
   answers.list_goals = { goals: [goal("b", "면허 따기", "2026-03-20", 1, 2)], unreadable: 1 };
   await open();
-  expect(lines("할 일")).toEqual(["보고서", "읽은 할 일 1개 · 일부를 읽지 못함"]);
+  expect(lines("일정")).toEqual([NO_EVENTS, "읽은 할 일 1개 · 일부를 읽지 못함"]);
   expect(lines("목표")).toEqual(["면허 따기", "3월 20일까지 · 이번 주 1/2 완료 · 일부를 읽지 못함"]);
 });
 
-test("the main screen has the memo box and the summary, and nothing to tick or fill in besides", async () => {
+test("the first screen has the memo box, the summary and the memos, and nothing to tick or fill in besides", async () => {
   answers.list_todos = { todos: [todo("보고서")], unreadable: 0 };
   answers.list_goals = { goals: [goal("b", "면허 따기", "2026-03-20", 1, 2)], unreadable: 0 };
   await open();
   expect(find("input, select, form")).toEqual([]);
   expect(find("textarea")).toHaveLength(1);
-  expect(find("ul button")).toHaveLength(3);
+  const below = (first: string, second: string) =>
+    Boolean(find(first)[0].compareDocumentPosition(find(second)[0]) & Node.DOCUMENT_POSITION_FOLLOWING);
+  expect([below(".quick", ".summary"), below(".summary", ".memo-list")]).toEqual([true, true]);
+  expect(find(".summary button")).toHaveLength(2);
 });
 
 test.each([
-  ["일정", "일정·할 일", "일정"],
-  ["할 일", "일정·할 일", "할 일"],
+  ["일정", "일정", "일정"],
   ["목표", "목표", "목표"],
 ])("the row %s opens %s at its heading, and the way back finds the row again", async (name, view, heading) => {
   await open();
@@ -310,14 +311,30 @@ test("the tab of the goals leads from an open goal to the list", async () => {
   expect(find("h1")[0].textContent).toBe("목표");
 });
 
+test("the summary leaves an open memo on a narrow window and the trash to themselves", async () => {
+  const updatedAt = "2026-03-09T00:00:00Z";
+  answers.list_memos = {
+    memos: [{ id: "a", revision: "1", title: null, body: "장보기", updatedAt, duplicateId: false }],
+    unreadable: 0,
+  };
+  await open();
+  // The style sheet hides it by this class in a narrow window.
+  const isEditing = () => find(".summary")[0].closest(".today")!.classList.contains("editing");
+  expect(isEditing()).toBe(false);
+  await click(find(".memo-list button")[0]);
+  expect(isEditing()).toBe(true);
+  await click(button("휴지통"));
+  expect(find(".summary")).toEqual([]);
+});
+
 test("the way back leads to the list once the user went to another tab", async () => {
   const suggestion = { id: "s", memoId: "m", kind: "goal", title: "면허", endDate: null, exam: null };
   answers.list_suggestions = { suggestions: [suggestion], unreadable: 0 };
   await open();
   await click(button("확인할 제안 1개"));
   await click(button("계획 받기"));
-  expect(button("메인으로 돌아가기")).toBeDefined();
-  await click(button("메모"));
+  expect(button("메모로 돌아가기")).toBeDefined();
+  await click(button("일정"));
   await click(button("목표"));
   await click(button("목표로 돌아가기"));
   expect(current()).toBe("목표");
