@@ -20,6 +20,9 @@ let failing: string | undefined;
 /** When set, a save waits until the test calls it. */
 let release: (() => void) | undefined;
 let isHeld: boolean;
+let consent: boolean;
+/** A read that answers only after the promise. */
+let slow: { command: string; until: Promise<void> } | undefined;
 let visibility: DocumentVisibilityState;
 
 const READS: Record<string, () => unknown> = {
@@ -31,7 +34,7 @@ const READS: Record<string, () => unknown> = {
   list_trash: () => ({ items: [], unreadable: 0 }),
   list_memos: () => ({ memos, unreadable: 0 }),
   list_suggestions: () => ({ suggestions: [], unreadable: 0 }),
-  ai_state: () => ({ available: true, consent: true }),
+  ai_state: () => ({ available: true, consent }),
   tidy_state: () => ({ category: null, summary: null, excluded: false, canUndo: false, consent: true }),
   voice_supported: () => supported,
 };
@@ -45,12 +48,15 @@ beforeEach(() => {
   started = [];
   failing = undefined;
   isHeld = false;
+  consent = true;
+  slow = undefined;
   visibility = "visible";
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
   localStorage.clear();
   mockIPC(
     async (command, args) => {
       if (command === failing) throw { code: "internal", message: "" };
+      if (slow?.command === command) await slow.until;
       if (READS[command]) return structuredClone(READS[command]());
       const input = args as Record<string, unknown>;
       if (command === "start_voice") {
@@ -81,6 +87,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   document.body.replaceChildren();
+  delete (HTMLElement.prototype as Partial<HTMLElement>).checkVisibility;
   clearMocks();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -388,6 +395,24 @@ test("the keys start and end a recording, and a second press during the start ca
   expect(calls.slice(4)).toEqual(["save 장보기"]);
 });
 
+test("a recording goes on in the memo view, also behind the trash and with a memo open", async () => {
+  memos = [{ id: "a", revision: "1", title: null, body: "옛 메모", updatedAt: "2026-03-01T00:00:00Z", duplicateId: false }];
+  await open();
+  await record("금요");
+  await click("메모");
+  await click("휴지통");
+  await say("금요일");
+  await click("메모로 돌아가기");
+  await act(async () => document.querySelector<HTMLButtonElement>(".memo-list button")!.click());
+  await say("금요일 치과");
+  expect([box().value, status(), calls]).toEqual(["금요일 치과", "녹음 중0:00", ["start_voice 1"]]);
+
+  await click("끝내기");
+  await end("finished");
+  await press({ key: "Enter", metaKey: true });
+  expect(calls).toEqual(["start_voice 1", "stop_voice 1", "save 금요일 치과"]);
+});
+
 test("without any words nothing is saved, and the typed text stays", async () => {
   await open();
   for (const spoken of [undefined, " . "]) {
@@ -404,7 +429,7 @@ test("without any words nothing is saved, and the typed text stays", async () =>
 const LEFT = "다른 화면으로 이동해 녹음을 멈췄습니다.";
 
 test.each<[string, string, () => Promise<void>]>([
-  ["the memo view", LEFT, () => click("메모")],
+  ["the agenda", LEFT, () => click("일정·할 일")],
   ["the search", LEFT, () => press({ key: "f", metaKey: true })],
   ["another tab", LEFT, () => click("목표")],
   [
@@ -434,7 +459,7 @@ test.each<[string, string, () => Promise<void>]>([
 test("a recording that was still starting does not go on out of sight", async () => {
   await open();
   await click("말하기");
-  await click("메모");
+  await click("목표");
   expect(calls).toEqual(["start_voice 1", "cancel_voice 1"]);
   expect(note()).toBe(LEFT);
 });
@@ -444,7 +469,7 @@ test("a missing model shows how far it is, goes on out of sight, and does not re
   await click("말하기");
   await hear({ kind: "downloading", progress: 0.349 });
   expect(status()).toBe("한국어 음성 인식 모델을 받는 중34%");
-  await click("메모");
+  await click("목표");
   await click("메인");
   expect(calls).toEqual(["start_voice 1"]);
   await end("modelReady");
@@ -508,4 +533,139 @@ test("a device without Korean speech recognition has no button, and its keys do 
   await type("장보기");
   await click("저장");
   expect(calls).toEqual(["save 장보기"]);
+});
+
+const OLD_MEMO = { id: "a", revision: "1", title: null, body: "옛 메모", updatedAt: "2026-03-01T00:00:00Z", duplicateId: false };
+/** Whether the box gives its room to the open memo or the trash. The style sheet goes by this. */
+const away = () => document.querySelector("#view-memos .quick-slot")!.classList.contains("away");
+const editor = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='메모 본문']")!;
+const openMemo = () =>
+  act(async () => document.querySelector<HTMLButtonElement>(".memo-list button")!.click());
+const focus = (element: HTMLElement) => act(async () => element.focus());
+
+async function openMemoView() {
+  memos = [OLD_MEMO];
+  await open();
+  await click("메모");
+}
+
+test("an idle box gives its room to an open memo and to the trash", async () => {
+  await openMemoView();
+  expect(away()).toBe(false);
+  await openMemo();
+  expect(away()).toBe(true);
+  await click("닫기");
+  expect(away()).toBe(false);
+  await click("휴지통");
+  expect(away()).toBe(true);
+});
+
+test("a box that held the end of a recording stays while the user is in it", async () => {
+  await openMemoView();
+  await record();
+  await openMemo();
+  expect(away()).toBe(false);
+  await end("failed");
+  expect(away()).toBe(false);
+  // Typing and a save take the note away.
+  await focus(box());
+  await type("abc");
+  expect([note(), away()]).toEqual([undefined, false]);
+  await press({ key: "Enter", metaKey: true });
+  expect([box().value, away()]).toEqual(["", false]);
+
+  await focus(editor());
+  expect(away()).toBe(true);
+});
+
+test("a box stays after the focus left it while it still held something", async () => {
+  await openMemoView();
+  await record("치과");
+  await openMemo();
+  await focus(box());
+  await focus(editor());
+  expect(away()).toBe(false);
+  await click("끝내기");
+  await end("finished");
+  expect(away()).toBe(false);
+
+  // Until the memo is closed.
+  await click("닫기");
+  await openMemo();
+  expect(away()).toBe(true);
+});
+
+test("a press outside the box hides it only after the click", async () => {
+  await openMemoView();
+  await record();
+  await openMemo();
+  await click("끝내기");
+  await end("finished");
+  await click("닫기");
+  await openMemo();
+  await focus(box());
+  await type("abc");
+  expect(away()).toBe(false);
+  await act(async () => void editor().dispatchEvent(new Event("pointerdown", { bubbles: true })));
+  await focus(editor());
+  expect(away()).toBe(false);
+  await act(async () => {
+    editor().dispatchEvent(new Event("pointerup", { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  expect(away()).toBe(true);
+});
+
+test.each([
+  ["a save that runs", () => void (isHeld = true)],
+  ["a save that failed", () => void (failing = "create_memo")],
+])("a box with %s stays when a memo is opened", async (_, arrange) => {
+  await openMemoView();
+  await openMemo();
+  expect(away()).toBe(true);
+  await click("닫기");
+  arrange();
+  await type("치과");
+  await click("저장");
+  await openMemo();
+  expect(away()).toBe(false);
+  await act(async () => release?.());
+});
+
+test("the question before the first tidy keeps the box, and leaves the focus in the editor", async () => {
+  let answer!: () => void;
+  await openMemoView();
+  consent = false;
+  const hold = new Promise<void>((resolve) => (answer = resolve));
+  slow = { command: "ai_state", until: hold };
+  await type("치과");
+  await click("AI 정리");
+  await openMemo();
+  await focus(editor());
+  await act(async () => answer());
+  expect(document.querySelector(".consent")).not.toBeNull();
+  expect([away(), document.activeElement]).toEqual([false, editor()]);
+});
+
+test("the way back to the trash takes a heading that is rendered", async () => {
+  // As a browser tells it for what the style sheet hides. happy-dom loads no style sheet.
+  HTMLElement.prototype.checkVisibility = function () {
+    return !this.closest(".quick-slot.away");
+  };
+  await openMemoView();
+  await click("휴지통");
+  await act(async () => (document.activeElement as HTMLElement).blur());
+  const hidden = document.querySelector("#view-memos .quick-slot")!;
+  hidden.prepend(document.createElement("h2"));
+  await click("메인");
+  await click("메모");
+  expect(document.activeElement!.textContent).toBe("휴지통");
+});
+
+test("the app stays when a scroll answers with a promise", async () => {
+  vi.spyOn(window, "scrollTo").mockImplementation((() => Promise.resolve()) as () => void);
+  await open();
+  await press({ key: "f", metaKey: true });
+  await press({ key: "Escape" }, window);
+  expect(box()).not.toBeNull();
 });

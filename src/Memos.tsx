@@ -24,6 +24,7 @@ import {
 } from "./memos.ts";
 import { TidyPanel, type MemoChange } from "./TidyPanel.tsx";
 import { Trash } from "./Trash.tsx";
+import { useBoxAway } from "./useBoxAway.ts";
 import type { KeptState } from "./useKept.ts";
 import type { Loaded } from "./useLoad.ts";
 
@@ -68,6 +69,12 @@ function inPlace(memos: Memo[], { key, updatedAt }: { key?: string; updatedAt?: 
 }
 
 type MemosProps = {
+  /** Where the box for a new memo stands. */
+  boxSlot: RefObject<HTMLDivElement | null>;
+  /** The box holds something that must stay in sight. */
+  isBoxHeld: boolean;
+  /** This is the screen of the current tab. */
+  isShown: boolean;
   version: number;
   memos: Loaded<MemoList>;
   keptState: KeptState;
@@ -88,7 +95,7 @@ type MemosProps = {
 
 export function Memos(props: MemosProps) {
   const { version, memos: loaded, keptState, opened: asked, onChange, taken, onTaken } = props;
-  const { onUntidied, onDeleted, tidiedRef } = props;
+  const { onUntidied, onDeleted, tidiedRef, boxSlot, isBoxHeld, isShown } = props;
   const { data, error, reload, update: updateList } = loaded;
   const { kept, latest, setKept } = keptState;
   // What `data` is after the changes so far. A save can end between two renders.
@@ -619,108 +626,123 @@ export function Memos(props: MemosProps) {
 
   const openEditor = editor();
 
-  // Stays mounted behind the trash, so that the open memo is as it was.
+  const inPlaceOfBox = isTrashOpen ? "trash" : openEditor ? `memo ${selected}` : "";
+  const isBoxAway = useBoxAway(boxSlot, isShown ? inPlaceOfBox : "", isBoxHeld);
+  const slotClass = [
+    "quick-slot",
+    isTrashOpen && "in-trash",
+    openEditor && "editing",
+    isBoxAway && "away",
+  ];
+
+  // Stays mounted behind the trash, so that the open memo is as it was. The box is not in the hidden
+  // parts, because a recording goes on there.
   const memos = (
-    <div hidden={isTrashOpen}>
-      <div className="title-bar">
-        <h1>메모</h1>
-        <button
-          type="button"
-          ref={focusOnce("trash")}
-          disabled={deleting?.isBusy || deleted?.isBusy}
-          onClick={() => setIsTrashOpen(true)}
-        >
-          휴지통
-        </button>
+    <>
+      <div hidden={isTrashOpen}>
+        <div className="title-bar">
+          <h1>메모</h1>
+          <button
+            type="button"
+            ref={focusOnce("trash")}
+            disabled={deleting?.isBusy || deleted?.isBusy}
+            onClick={() => setIsTrashOpen(true)}
+          >
+            휴지통
+          </button>
+        </div>
       </div>
-      {deleted && (
-        <div className="deleted">
-          <p role="status">
-            ‘{titleOf(deleted.memo.title, deleted.memo.body)}’ 메모를 휴지통으로 옮겼습니다.
+      <div className={slotClass.filter(Boolean).join(" ")} ref={boxSlot} />
+      <div hidden={isTrashOpen}>
+        {deleted && (
+          <div className="deleted">
+            <p role="status">
+              ‘{titleOf(deleted.memo.title, deleted.memo.body)}’ 메모를 휴지통으로 옮겼습니다.
+            </p>
+            <div className="actions">
+              <button type="button" disabled={deleted.isBusy} onClick={() => setDeleted(undefined)}>
+                알림 닫기
+              </button>
+              <button
+                // Focused for each deleted memo, because Tab can skip buttons on macOS.
+                key={deleted.memo.revision}
+                type="button"
+                autoFocus
+                // Not `disabled`, which would drop the focus in WebKit.
+                aria-disabled={deleted.isBusy}
+                onClick={() => undoDelete(deleted)}
+              >
+                되돌리기
+              </button>
+            </div>
+            {deleted.error !== undefined &&
+              (errorCode(deleted.error) === "conflict" ? (
+                <p className="notice" role="alert">
+                  휴지통의 메모가 바뀌었거나 없어져 되돌리지 않았습니다. 휴지통을 확인하십시오.
+                </p>
+              ) : (
+                <ErrorNotice error={deleted.error} />
+              ))}
+          </div>
+        )}
+        {error !== undefined && <ErrorNotice error={error} onRetry={reload} />}
+        {isMissing && (
+          <div className="deleted">
+            <p role="alert">검색한 메모를 찾을 수 없습니다. 그사이 삭제되었거나 바뀌었을 수 있습니다.</p>
+            <div className="actions">
+              <button type="button" onClick={() => setSelected(undefined)}>
+                알림 닫기
+              </button>
+            </div>
+          </div>
+        )}
+        {data !== undefined && data.unreadable > 0 && (
+          <p className="notice" role="status">
+            메모 파일 {data.unreadable}개를 읽지 못했습니다. 나머지 메모는 정상으로 표시됩니다.
           </p>
-          <div className="actions">
-            <button type="button" disabled={deleted.isBusy} onClick={() => setDeleted(undefined)}>
-              알림 닫기
-            </button>
-            <button
-              // Focused for each deleted memo, because Tab can skip buttons on macOS.
-              key={deleted.memo.revision}
-              type="button"
-              autoFocus
-              // Not `disabled`, which would drop the focus in WebKit.
-              aria-disabled={deleted.isBusy}
-              onClick={() => undoDelete(deleted)}
-            >
-              되돌리기
-            </button>
-          </div>
-          {deleted.error !== undefined &&
-            (errorCode(deleted.error) === "conflict" ? (
-              <p className="notice" role="alert">
-                휴지통의 메모가 바뀌었거나 없어져 되돌리지 않았습니다. 휴지통을 확인하십시오.
-              </p>
+        )}
+        <div className={openEditor ? "memos editing" : "memos"}>
+          <div className="memo-list">
+            {!data && error === undefined ? (
+              <p role="status">메모를 불러오는 중입니다.</p>
+            ) : rows.length === 0 ? (
+              data && data.unreadable === 0 && <p>아직 메모가 없습니다. 위 칸에 첫 메모를 적어 보십시오.</p>
             ) : (
-              <ErrorNotice error={deleted.error} />
-            ))}
-        </div>
-      )}
-      {error !== undefined && <ErrorNotice error={error} onRetry={reload} />}
-      {isMissing && (
-        <div className="deleted">
-          <p role="alert">검색한 메모를 찾을 수 없습니다. 그사이 삭제되었거나 바뀌었을 수 있습니다.</p>
-          <div className="actions">
-            <button type="button" onClick={() => setSelected(undefined)}>
-              알림 닫기
-            </button>
+              <ul>
+                {rows.map((row) => {
+                  const key = keyOf(row);
+                  const unsaved = drafts.get(key);
+                  const isMarked =
+                    unsaved && unsaved.saving === undefined && (key !== selected || isStuck(unsaved));
+                  return (
+                    <li key={key}>
+                      <button
+                        type="button"
+                        tabIndex={0}
+                        ref={focusOnce(key)}
+                        aria-current={key === selected ? "true" : undefined}
+                        onClick={() => {
+                          setSelected(key);
+                          dismissRefusal();
+                        }}
+                      >
+                        <span className="title">{titleOf(row.title, row.body)}</span>
+                        <span className="detail">
+                          {formatUpdated(row.updatedAt)}
+                          {isMarked && <span className="unsaved"> · 저장 안 함</span>}
+                          {row.duplicateId && " · ID 중복"}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </div>
+          {openEditor}
         </div>
-      )}
-      {data !== undefined && data.unreadable > 0 && (
-        <p className="notice" role="status">
-          메모 파일 {data.unreadable}개를 읽지 못했습니다. 나머지 메모는 정상으로 표시됩니다.
-        </p>
-      )}
-      <div className={openEditor ? "memos editing" : "memos"}>
-        <div className="memo-list">
-          {!data && error === undefined ? (
-            <p role="status">메모를 불러오는 중입니다.</p>
-          ) : rows.length === 0 ? (
-            data && data.unreadable === 0 && <p>아직 메모가 없습니다. ‘메인’ 화면에 첫 메모를 적어 보십시오.</p>
-          ) : (
-            <ul>
-              {rows.map((row) => {
-                const key = keyOf(row);
-                const unsaved = drafts.get(key);
-                const isMarked =
-                  unsaved && unsaved.saving === undefined && (key !== selected || isStuck(unsaved));
-                return (
-                  <li key={key}>
-                    <button
-                      type="button"
-                      tabIndex={0}
-                      ref={focusOnce(key)}
-                      aria-current={key === selected ? "true" : undefined}
-                      onClick={() => {
-                        setSelected(key);
-                        dismissRefusal();
-                      }}
-                    >
-                      <span className="title">{titleOf(row.title, row.body)}</span>
-                      <span className="detail">
-                        {formatUpdated(row.updatedAt)}
-                        {isMarked && <span className="unsaved"> · 저장 안 함</span>}
-                        {row.duplicateId && " · ID 중복"}
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-        {openEditor}
       </div>
-    </div>
+    </>
   );
 
   return (

@@ -16,8 +16,12 @@ type Options = {
   target?: string | null;
 };
 
+/** Rendered, and not only free of `hidden`: a style sheet hides things too. */
 const isShown = (element: Element | null | undefined) =>
-  !!element?.isConnected && !element.closest("[hidden]");
+  !!element?.isConnected &&
+  !element.closest("[hidden]") &&
+  // Missing in happy-dom and in older WebKit.
+  (element.checkVisibility?.() ?? true);
 
 export const idOf = (view: View) => `view-${view}`;
 

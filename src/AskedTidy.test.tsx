@@ -923,7 +923,8 @@ test("the result goes away when the user undoes the tidy in the panel", async ()
   await click("메모");
   await act(async () => find(".memo-list button")[0].click());
   await click("더 보기");
-  await click("정리 취소");
+  // The result above the list offers the same. This is the button of the panel.
+  await act(async () => find<HTMLButtonElement>(".tidy button").find((b) => b.textContent === "정리 취소")!.click());
   await click("메인");
   expect(lines()).toEqual([]);
 });
@@ -1621,4 +1622,17 @@ test("passing over a goal asks first when that discards a proposal", async () =>
   expect(document.activeElement).toBe(box());
   await click("목표");
   expect(unsaved()).toEqual([]);
+});
+
+test("the box of the memo view shows the tidy and its result there, and the way back from a plan", async () => {
+  found = { todos: 0, suggestions: [goal()] };
+  await open();
+  await click("메모");
+  await ask("치과");
+  expect(lines()).toEqual([done("치과")]);
+  expect(find(".memo-list .title").map((title) => title.textContent)).toEqual(["제목 치과"]);
+
+  await click("계획 받기");
+  await click("메모로 돌아가기");
+  expect(button("메모").getAttribute("aria-current")).toBe("page");
 });

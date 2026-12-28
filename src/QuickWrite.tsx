@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { Consent } from "./Consent.tsx";
 import type { Quick } from "./drafts.ts";
@@ -17,10 +17,13 @@ type QuickWriteProps = {
   /** The text is stored, and survives the end of the app. */
   isKept: boolean;
   onCreated: (memo: Memo, wantsTidy: boolean) => void;
+  /** Whether the box holds something that must stay in sight. */
+  onHold: (isHeld: boolean) => void;
   box: RefObject<HTMLTextAreaElement | null>;
 };
 
-export function QuickWrite({ quick, onChange, isKept, onCreated, box }: QuickWriteProps) {
+export function QuickWrite(props: QuickWriteProps) {
+  const { quick, onChange, isKept, onCreated, onHold, box } = props;
   const { text, isBusy } = quick;
   const [error, setError] = useState<unknown>();
   /** The text that the user wants to send, but without the consent. */
@@ -30,6 +33,10 @@ export function QuickWrite({ quick, onChange, isKept, onCreated, box }: QuickWri
   const inFlight = useRef(false);
   const part = useRef<HTMLDivElement>(null);
   useKeyboardInset(part);
+  // Not `autoFocus`, which runs before the box is in the page.
+  useEffect(() => {
+    box.current?.focus();
+  }, [box]);
   const voice = useVoice({
     text,
     isBusy,
@@ -43,6 +50,10 @@ export function QuickWrite({ quick, onChange, isKept, onCreated, box }: QuickWri
 
   // The question is about this text only.
   if (asked !== undefined && asked !== text) setAsked(undefined);
+
+  const isHeld =
+    isBusy || [voice.session, voice.note, error, asked].some((held) => held !== undefined);
+  useLayoutEffect(() => onHold(Boolean(isHeld)), [isHeld, onHold]);
 
   /** With `wantsTidy`, the memo is sent to Claude too, which needs the consent first. */
   async function save(wantsTidy: boolean, isNewlyAgreed = false) {
@@ -94,7 +105,6 @@ export function QuickWrite({ quick, onChange, isKept, onCreated, box }: QuickWri
           placeholder="예: 금요일 3시 치과, 정보처리기사 따고 싶다"
           // It grows with the text, up to a point.
           rows={Math.min(Math.max(text.split("\n").length, 2), 12)}
-          autoFocus
           value={text}
           readOnly={isBusy || isSpeaking}
           onChange={(event) => {
