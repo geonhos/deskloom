@@ -106,7 +106,8 @@ test("it starts at the next full hour for an hour, in the default calendar", asy
     timeZone: "Asia/Seoul",
   };
   expect(added).toEqual([{ title: "회의", time, calendarId: "b", notes: null, url: null }]);
-  expect(listed).toBe(2);
+  // The next days and the month, each before and after.
+  expect(listed).toBe(4);
   expect(field("새 일정").value).toBe("");
   expect(document.activeElement).toBe(field("새 일정"));
 });
@@ -151,7 +152,7 @@ test("an all-day event over several days sends its first and last day, which mov
   expect(added).toMatchObject([
     { time: { kind: "allDay", firstDay: "2026-03-20", lastDay: "2026-03-22" } },
   ]);
-  // Out of the seven days on screen.
+  // Not the day on screen.
   expect(document.querySelector(".added")!.textContent).toBe("3월 20일 (금)에 ‘휴가’ 일정을 추가했습니다.");
 });
 
@@ -419,7 +420,7 @@ test("a held Enter does not fold the next days again", async () => {
     if (command === "calendar_access") return { events: "fullAccess", reminders: "denied" };
     if (command !== "list_events") return [];
     const time = { kind: "allDay", firstDay: "2026-03-12", lastDay: "2026-03-12" };
-    return [{ externalId: "e", occurrenceDate: null, title: "휴가", calendarName: "가족", isRecurring: false, time }];
+    return [{ id: "e", externalId: "e", occurrenceDate: null, title: "휴가", calendarName: "가족", isRecurring: false, time }];
   });
   await render(0);
   const week = document.querySelector<HTMLElement>(".more button")!;

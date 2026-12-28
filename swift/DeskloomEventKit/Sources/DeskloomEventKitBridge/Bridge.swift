@@ -1,4 +1,5 @@
 import DeskloomEventKit
+import Foundation
 import SwiftRs
 
 // The C functions that crates/deskloom-eventkit calls. JSON strings in, JSON strings out.
@@ -18,6 +19,16 @@ public func requestAccess(kind: SRString) -> SRString {
 @_cdecl("deskloom_events")
 public func events(range: SRString) -> SRString {
     reply { try calendar.events(in: JSON.decode(range.toString())) }
+}
+
+@_cdecl("deskloom_event_details")
+public func eventDetails(seen: SRString) -> SRString {
+    reply { try calendar.details(of: JSON.decode(seen.toString())) }
+}
+
+@_cdecl("deskloom_first_weekday")
+public func firstWeekday() -> SRString {
+    reply { Calendar.current.firstWeekday - 1 }
 }
 
 @_cdecl("deskloom_event_calendars")

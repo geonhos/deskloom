@@ -9,13 +9,13 @@ private func at(_ text: String) -> Date {
 
 @Test func eventsAreWrittenInTheAgreedShape() {
     let timed = CalendarEvent(
-        externalId: "a", title: "회의", calendarName: "업무",
+        id: "1", externalId: "a", title: "회의", calendarName: "업무",
         time: .timed(start: at("2026-03-10T05:00:00Z"), end: at("2026-03-10T06:00:00Z"), timeZone: nil),
         occurrenceDate: .instant(at("2026-03-09T01:00:00Z")), isDetached: true, isRecurring: true,
         url: "https://exam.example/a?b=1")
     #expect(
         JSON.reply { [timed] } == """
-            {"ok":[{"calendarName":"업무","externalId":"a","isDetached":true,"isRecurring":true,\
+            {"ok":[{"calendarName":"업무","externalId":"a","id":"1","isDetached":true,"isRecurring":true,\
             "occurrenceDate":"2026-03-09T01:00:00Z","time":{"end":"2026-03-10T06:00:00Z","kind":"timed",\
             "start":"2026-03-10T05:00:00Z","timeZone":null},"title":"회의","url":"https://exam.example/a?b=1"}]}
             """)

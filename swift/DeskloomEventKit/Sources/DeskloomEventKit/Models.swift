@@ -23,7 +23,10 @@ public struct EventRange: Decodable, Sendable {
     }
 }
 
-public struct CalendarEvent: Encodable, Sendable {
+public struct CalendarEvent: Codable, Equatable, Sendable {
+    /// Tells copies in two calendars apart, but occurrences of a recurring event share it. Only for
+    /// this device.
+    public let id: String
     /// Shared by all occurrences of a recurring event. Together with `occurrenceDate` it
     /// identifies one occurrence. `OccurrenceId` in crates/deskloom-core lists the limits.
     public let externalId: String?
@@ -35,6 +38,51 @@ public struct CalendarEvent: Encodable, Sendable {
     public let isRecurring: Bool
     /// The web page that the event links to, or any other address.
     public let url: String?
+}
+
+/// What the user sees of one occurrence when it is opened.
+public struct EventDetails: Codable, Equatable, Sendable {
+    public let event: CalendarEvent
+    public let calendarId: String
+    public let location: String?
+    public let notes: String?
+    /// Any address, not only that of a web page.
+    public let link: String?
+    /// Nil also for a detached occurrence, which has no rule of its own.
+    public let recurrence: Recurrence?
+    public let alerts: [Alert]
+}
+
+/// How a series repeats. Lists that are empty limit nothing.
+public struct Recurrence: Codable, Equatable, Sendable {
+    public struct Weekday: Codable, Equatable, Sendable {
+        /// 0 is Sunday.
+        public let weekday: Int
+        /// 1 is the first one in the month or the year, -1 the last one, and 0 every one.
+        public let week: Int
+    }
+
+    public let every: Repeat
+    /// 2 is every other time.
+    public let interval: Int
+    public let weekdays: [Weekday]
+    /// Negative ones count from the end of the month.
+    public let monthDays: [Int]
+    public let months: [Int]
+    /// Whether the rule has parts that are not here.
+    public let hasMore: Bool
+    /// The last day on which it can take place.
+    public let until: CalendarDay?
+    /// How often it takes place in all.
+    public let count: Int?
+}
+
+public enum Alert: Equatable, Sendable {
+    /// Seconds after the start, so before it if negative. An all-day event starts at midnight.
+    case offset(seconds: Int)
+    case at(Date)
+    /// On arriving at or leaving a place.
+    case place
 }
 
 public enum EventTime: Equatable, Sendable {

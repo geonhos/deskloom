@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { onCalendarChange } from "./calendar.ts";
+import { onCalendarChange, type CalendarEvent } from "./calendar.ts";
 import { formatDay } from "./dates.ts";
 import { Events } from "./Events.tsx";
 import { Goals, useGoalForms, useGoalList, type AskedGoal } from "./Goals.tsx";
@@ -34,8 +34,8 @@ const BACK = {
   agenda: "일정·할 일로 돌아가기",
 };
 
-/** What search asked to show: the todo or reminder with a key, or the events. */
-type Wanted = { key: string } | "events";
+/** What the user asked to see: the todo or reminder with a key, an event, or the events of today. */
+type Wanted = { key: string } | { event?: CalendarEvent };
 
 export function App() {
   /** Goes up when all lists must be read again. */
@@ -67,8 +67,8 @@ export function App() {
   const { isSearching, close: closeSearch } = search;
   /** The memo that search asked to open. */
   const [openedMemo, setOpenedMemo] = useState<MemoHit>();
-  const [found, setFound] = useState<{ wanted: Wanted }>();
-  const wanted = found?.wanted;
+  /** A new object each time. */
+  const [wanted, setWanted] = useState<Wanted>();
   const [askedGoal, setAskedGoal] = useState<AskedGoal>();
   /** A new object goes back to the list of the goals. */
   const [askedGoals, setAskedGoals] = useState<object>();
@@ -87,7 +87,7 @@ export function App() {
   function openFound(wanted: Wanted) {
     closeSearch();
     show("agenda", { target: null });
-    setFound({ wanted });
+    setWanted(wanted);
   }
 
   function openGoal(
@@ -184,7 +184,7 @@ export function App() {
             setOpenedMemo({ ...memo });
           }}
           onOpenItem={(key) => openFound({ key })}
-          onOpenEvents={() => openFound("events")}
+          onOpenEvent={(event) => openFound({ event })}
         />
       )}
       <div hidden={isSearching}>
@@ -200,6 +200,7 @@ export function App() {
             goals,
             onOpen: (part, opener) => {
               if (part === "goals") setAskedGoals({});
+              if (part === "events") setWanted({});
               setAskedGoal(undefined);
               show(part === "goals" ? "goals" : "agenda", { opener, target: `${part}-title` });
             },
@@ -207,18 +208,18 @@ export function App() {
         />
       </div>
       <div id={idOf("agenda")} hidden={isSearching || view !== "agenda"}>
-        <div className="screen">
+        <div className="screen agenda">
           <h1>{formatDay(new Date())}</h1>
           <Events
             version={version}
             state={events}
-            asked={wanted === "events" ? found : undefined}
+            asked={wanted && !("key" in wanted) ? wanted : undefined}
             onChange={refresh}
           />
           <Todos
             version={fileVersion}
             agenda={agenda}
-            asked={typeof wanted === "object" ? wanted : undefined}
+            asked={wanted && "key" in wanted ? wanted : undefined}
             onChange={refresh}
             taken={taken}
             goals={goals}

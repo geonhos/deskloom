@@ -52,10 +52,11 @@ test("the events are read again when the version changes, and only then", async 
   const list = (version: number) => <Screen version={version} />;
   await render(list(0));
   await render(list(0));
-  expect(calls.list_events).toBe(1);
+  // One for the next days and one for the month.
+  expect(calls.list_events).toBe(2);
 
   await render(list(1));
-  expect(calls.list_events).toBe(2);
+  expect(calls.list_events).toBe(4);
 });
 
 test.each([
@@ -63,13 +64,13 @@ test.each([
   ["the calendar changes", () => emit("calendar-changed")],
 ])("access, events and reminders are read again when %s", async (_, happen) => {
   await render(<App />);
-  expect(calls).toMatchObject({ calendar_access: 1, list_events: 1, list_today_reminders: 1 });
+  expect(calls).toMatchObject({ calendar_access: 1, list_events: 2, list_today_reminders: 1 });
 
   // Outside `act`, which would hold back the updates until the wait is over.
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
   await happen();
   await vi.waitFor(() =>
-    expect(calls).toMatchObject({ calendar_access: 2, list_events: 2, list_today_reminders: 2 }),
+    expect(calls).toMatchObject({ calendar_access: 2, list_events: 4, list_today_reminders: 2 }),
   );
 });
 
@@ -95,6 +96,7 @@ test("the untouched times of a new event are current when the form is shown agai
 test("the full list shows today's events, and the others behind a control with their count", async () => {
   vi.useFakeTimers({ now: new Date("2026-03-10T12:20:00+09:00"), toFake: ["Date"] });
   const event = (title: string, firstDay: string, lastDay = firstDay) => ({
+    id: title,
     externalId: title,
     title,
     calendarName: "개인",
@@ -112,6 +114,13 @@ test("the full list shows today's events, and the others behind a control with t
   await click("앞으로 7일 1개");
   expect(titles()).toEqual(["여행", "발표"]);
   await click("앞으로 7일 1개");
+  expect(titles()).toEqual(["여행"]);
+
+  // The summary of today leads back to today.
+  await act(async () => document.querySelector<HTMLElement>('[aria-label^="3월 12일"]')!.click());
+  expect(titles()).toEqual(["발표"]);
+  await click("메인");
+  await act(async () => document.querySelector<HTMLElement>(".summary button")!.click());
   expect(titles()).toEqual(["여행"]);
   delete answers.list_events;
   vi.useRealTimers();

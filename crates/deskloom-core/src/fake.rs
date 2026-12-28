@@ -6,7 +6,8 @@ use chrono::{DateTime, Days, NaiveDate, NaiveTime, Utc};
 
 use crate::calendar::{
     Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, ErrorCode, Event,
-    EventCalendar, EventRange, EventTime, Moment, NewEvent, NewReminder, Reminder, ReminderList,
+    EventCalendar, EventDetails, EventRange, EventTime, Moment, NewEvent, NewReminder, Reminder,
+    ReminderList,
 };
 
 /// What another app or a failure does at a certain moment.
@@ -14,7 +15,7 @@ type Hook = Box<dyn FnOnce() -> Result<(), CalendarError> + Send>;
 
 /// Grants access when asked for the first time. Reads all-day dates as UTC days.
 pub struct FakeCalendar {
-    events: Mutex<Vec<Event>>,
+    events: Mutex<Vec<EventDetails>>,
     access: Mutex<Access>,
     /// Each with whether it is completed.
     reminders: Mutex<Vec<(Reminder, bool)>>,
@@ -25,7 +26,7 @@ pub struct FakeCalendar {
 impl FakeCalendar {
     pub fn new(access: Access, events: Vec<Event>) -> Self {
         Self {
-            events: Mutex::new(events),
+            events: Mutex::new(events.into_iter().map(plain).collect()),
             access: Mutex::new(access),
             reminders: Mutex::default(),
             during_read: Mutex::default(),
@@ -35,6 +36,11 @@ impl FakeCalendar {
 
     /// Replaces all events, as another app could.
     pub fn set_events(&self, events: Vec<Event>) {
+        self.set_details(events.into_iter().map(plain).collect());
+    }
+
+    /// Like [`Self::set_events`], with all that the events have.
+    pub fn set_details(&self, events: Vec<EventDetails>) {
         *self.events.lock().unwrap() = events;
     }
 
@@ -98,6 +104,7 @@ impl CalendarProvider for FakeCalendar {
             .lock()
             .unwrap()
             .iter()
+            .map(|details| &details.event)
             .filter(|event| {
                 let (start, end) = span(&event.time);
                 start < range.end() && end > range.start()
@@ -107,6 +114,23 @@ impl CalendarProvider for FakeCalendar {
         events.sort_by_key(|event| span(&event.time).0);
         run(&self.during_read)?;
         Ok(events)
+    }
+
+    fn event_details(&self, seen: &Event) -> Result<EventDetails, CalendarError> {
+        self.require(AccessKind::Events)?;
+        let events = self.events.lock().unwrap();
+        let key = |event: &Event| (event.id.clone(), event.occurrence_date, event.time.clone());
+        let mut found = events
+            .iter()
+            .filter(|details| key(&details.event) == key(seen));
+        let details = found.next().filter(|_| found.next().is_none());
+        details
+            .cloned()
+            .ok_or_else(|| CalendarError::new(ErrorCode::Conflict, "changed or gone"))
+    }
+
+    fn first_weekday(&self) -> Result<u8, CalendarError> {
+        Ok(0)
     }
 
     /// Always the same two calendars.
@@ -124,7 +148,6 @@ impl CalendarProvider for FakeCalendar {
         ])
     }
 
-    /// Keeps no notes, which events do not have here.
     fn add_event(&self, new: &NewEvent) -> Result<Event, CalendarError> {
         self.require(AccessKind::Events)?;
         let chosen = self.event_calendars()?.into_iter().find(|calendar| {
@@ -135,8 +158,10 @@ impl CalendarProvider for FakeCalendar {
             return Err(CalendarError::new(ErrorCode::NoCalendar, "gone"));
         };
         let mut events = self.events.lock().unwrap();
+        let id = format!("fake-event-{}", events.len() + 1);
         let event = Event {
-            external_id: Some(format!("fake-event-{}", events.len() + 1)),
+            id: id.clone(),
+            external_id: Some(id),
             title: new.title().to_owned(),
             calendar_name: calendar.name,
             time: new.time().clone(),
@@ -148,7 +173,11 @@ impl CalendarProvider for FakeCalendar {
             is_recurring: false,
             url: new.url().map(str::to_owned),
         };
-        events.push(event.clone());
+        events.push(EventDetails {
+            calendar_id: calendar.id,
+            notes: new.notes().map(str::to_owned),
+            ..plain(event.clone())
+        });
         drop(events);
         run(&self.after_add)?;
         Ok(event)
@@ -226,6 +255,19 @@ impl CalendarProvider for FakeCalendar {
             .ok_or_else(|| CalendarError::new(ErrorCode::Conflict, "changed or gone"))?;
         reminders.remove(index);
         Ok(())
+    }
+}
+
+/// An event in the default calendar with nothing but what a list shows.
+fn plain(event: Event) -> EventDetails {
+    EventDetails {
+        calendar_id: "calendar-1".to_owned(),
+        location: None,
+        notes: None,
+        link: event.url.clone(),
+        recurrence: None,
+        alerts: vec![],
+        event,
     }
 }
 

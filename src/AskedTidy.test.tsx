@@ -62,6 +62,7 @@ const next = (memo: Memo, title: string | null): Memo => {
 const READS: Record<string, (args: Record<string, unknown>) => unknown> = {
   calendar_access: () => ({ events: access, reminders: "denied" }),
   list_events: () => (eventReads++, []),
+  first_weekday: () => 0,
   list_event_calendars: () => [],
   list_today_reminders: () => ({ access: "denied", reminders: [] }),
   list_today_goal_tasks: () => ({ tasks: [], unreadable: 0 }),
@@ -1335,7 +1336,9 @@ test("each failure stays until it is closed, also when another memo is saved", a
 });
 
 test("with a finger, the last close does not open the keyboard", async () => {
-  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)" }));
+  vi.stubGlobal("matchMedia", (query: string) =>
+    Object.assign(new EventTarget(), { matches: query === "(pointer: coarse)" }),
+  );
   await open();
   await ask("치과");
   button("닫기").focus();

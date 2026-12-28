@@ -23,6 +23,11 @@ public enum JSON {
         }
     }
 
+    /// The value as it comes back when it was written. A date then has whole seconds.
+    static func written<Value: Codable>(_ value: Value) throws -> Value {
+        try decode(encode(value))
+    }
+
     private static func encode(_ value: some Encodable) throws -> String {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -47,7 +52,19 @@ extension CalendarDay: Codable {
     }
 }
 
-extension Moment: Encodable {
+extension Moment: Codable {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let text = try container.decode(String.self)
+        if let day = CalendarDay(text) {
+            self = .day(day)
+        } else if text.wholeMatch(of: /[0-9-]+T[0-9]{2}:[0-9]{2}:[0-9]{2}/) != nil {
+            self = .floating(text)
+        } else {
+            self = .instant(try container.decode(Date.self))
+        }
+    }
+
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
         switch self {
@@ -132,6 +149,39 @@ extension Due: Codable {
             try container.encode(Kind.dateTime, forKey: .kind)
             try container.encode(at, forKey: .at)
             try container.encode(timeZone, forKey: .timeZone)
+        }
+    }
+}
+
+extension Alert: Codable {
+    private enum Key: String, CodingKey {
+        case kind, seconds, at
+    }
+
+    private enum Kind: String, Codable {
+        case offset, at, place
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: Key.self)
+        switch try container.decode(Kind.self, forKey: .kind) {
+        case .offset: self = .offset(seconds: try container.decode(Int.self, forKey: .seconds))
+        case .at: self = .at(try container.decode(Date.self, forKey: .at))
+        case .place: self = .place
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: Key.self)
+        switch self {
+        case .offset(let seconds):
+            try container.encode(Kind.offset, forKey: .kind)
+            try container.encode(seconds, forKey: .seconds)
+        case .at(let date):
+            try container.encode(Kind.at, forKey: .kind)
+            try container.encode(date, forKey: .at)
+        case .place:
+            try container.encode(Kind.place, forKey: .kind)
         }
     }
 }

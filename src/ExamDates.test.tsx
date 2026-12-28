@@ -127,6 +127,7 @@ beforeEach(() => {
         ].map((calendar) => ({ ...calendar, isDefault: calendar.id === defaultCalendar }));
       }
       if (command === "list_events") return [];
+      if (command === "first_weekday") return 0;
       if (command === "list_today_reminders") return { access: "denied", reminders: [] };
       if (command === "ai_state") return { available: false, consent: false };
       if (command === "voice_supported") return false;
