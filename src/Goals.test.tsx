@@ -20,6 +20,8 @@ let failures: Record<string, string>;
 let proposed: NewTask[];
 /** The pages that it is based on. */
 let sources: WebSource[];
+/** Whether its search returned a page. */
+let foundPages: boolean;
 /** What happens elsewhere right after Claude was asked. */
 let afterProposal: (() => void) | undefined;
 /** When set, the commands here answer only when the test runs what is pushed here. */
@@ -82,7 +84,7 @@ function run(command: string, args: Record<string, unknown>): unknown {
     case "propose_goal_again": {
       const done = current?.tasks.filter((task) => task.done).map((task) => task.id) ?? [];
       afterProposal?.();
-      return { weeks: WEEKS, tasks: proposed, sources, done };
+      return { weeks: WEEKS, tasks: proposed, sources, foundPages, done };
     }
     case "create_goal": {
       const { title, end } = args.goal as Goal;
@@ -148,6 +150,7 @@ beforeEach(() => {
     { week: "2026-03-16", title: "기출 풀기" },
   ];
   sources = [];
+  foundPages = true;
   held = undefined;
   afterProposal = undefined;
   localStorage.clear();
@@ -237,7 +240,17 @@ const press = (element: Element, init: KeyboardEventInit) => {
 };
 
 /** The titles in the plan that is not saved. */
-const planned = () => find<HTMLInputElement>(".plan-task input").map((input) => input.value);
+const planned = () =>
+  find(".plan-task").map((task) => task.querySelector("input")?.value ?? task.textContent);
+
+/** Opens the row of a task in the plan. */
+const openPlanned = (title: string) =>
+  act(async () => find<HTMLElement>(".plan-task .item").find((item) => item.textContent === title)!.click());
+
+async function retitle(title: string, next: string) {
+  await openPlanned(title);
+  await type(field("할 일 수정", "할 일"), next);
+}
 
 const row = (title: string) => find(".todo").find((row) => row.textContent!.includes(title))!;
 
@@ -317,22 +330,20 @@ test("an open goal takes the place of the home screen, and the way back gives th
 test("a proposal is edited, and saved only on approval", async () => {
   await fillNew();
   expect(find(".goal-form > label").map((label) => label.textContent)).toEqual(["목표", "끝낼 날짜"]);
-  expect(shown()).toContain(
-    "목표, 끝낼 날짜와 오늘 날짜를 Claude에 보내고, Claude가 이 목표로 웹을 검색한 뒤 계획을 만듭니다. 4분까지 걸릴 수 있습니다. 메모와 일정은 보내지 않습니다.",
-  );
+  expect(shown()).toContain("목표와 날짜를 Claude에 보내 웹에서 찾아 계획합니다(최대 4분).");
   await click("계획 제안받기");
 
   const sent = { title: "면허 따기", end: "2026-03-20" };
   expect(called("propose_goal").map(({ goal }) => goal)).toEqual([sent]);
   expect(planned()).toEqual(["시험 범위 확인", "기출 풀기"]);
-  await type(find(".plan-task input")[0], "접수하기");
-  await type(find(".plan-task select")[0], "2026-03-16");
-  await click("이번 주 · 3월 9일 – 3월 15일에 할 일 추가");
-  expect(document.activeElement).toBe(find(".plan-task input")[0]);
-  await type(find(".plan-task input")[0], "학원 고르기");
-  await click("3월 16일 – 3월 20일에 할 일 추가");
-  await click("기출 풀기 삭제");
-  expect(planned()).toEqual(["학원 고르기", "접수하기", ""]);
+  await retitle("시험 범위 확인", "접수하기");
+  await type(field("할 일 수정", "주"), "2026-03-16");
+  await click("할 일 추가");
+  expect(document.activeElement).toBe(field("할 일 수정", "할 일"));
+  await type(field("할 일 수정", "할 일"), "학원 고르기");
+  await openPlanned("기출 풀기");
+  await click("삭제");
+  expect(planned()).toEqual(["학원 고르기", "접수하기"]);
   expect(calls.map(([command]) => command)).toEqual(["propose_goal"]);
 
   await click("승인");
@@ -357,7 +368,9 @@ test("a cancel stops the call, keeps the form and drops a late answer", async ()
   held = { commands: ["propose_goal"], answers: [] };
   await fillNew();
   await click("계획 제안받기");
-  expect(shown()).toContain("Claude가 웹을 검색해 계획을 만드는 중입니다. 4분까지");
+  expect(shown()).toContain(
+    "목표, 끝낼 날짜와 오늘 날짜를 Claude에 보냈습니다. 메모와 일정은 보내지 않았습니다. Claude가 웹을 검색해 계획을 만드는 중입니다. 4분까지",
+  );
   await click("취소");
   const [{ requestId }] = called("propose_goal");
   expect(called("cancel_proposal")).toEqual([{ requestId }]);
@@ -411,7 +424,7 @@ test("the form, a running call and its proposal survive a change of the view", a
   await click("오늘");
   await click("새 목표");
   expect(planned()).toEqual(["시험 범위 확인", "기출 풀기"]);
-  await type(find(".plan-task input")[0], "고친 제목");
+  await retitle("시험 범위 확인", "고친 제목");
   await click("메모");
   await click("오늘");
   expect(planned()).toEqual(["고친 제목", "기출 풀기"]);
@@ -474,15 +487,71 @@ test("after a failed request a goal is saved with tasks by hand", async () => {
   await click("계획 제안받기");
   await click("직접 계획하기");
   expect(alerts()).toEqual([]);
-  expect(shown()).not.toContain("참고할 만한 자료");
-  await click("3월 16일 – 3월 20일에 할 일 추가");
-  await type(find(".plan-task input")[0], "시험 보기");
+  expect(shown()).not.toContain("계획의 내용을 직접 확인해 주십시오.");
+  await click("할 일 추가");
+  await type(field("할 일 수정", "할 일"), "시험 보기");
+  await type(field("할 일 수정", "주"), "2026-03-16");
   await click("저장");
   expect(called("create_goal")).toEqual([
     {
       goal: { title: "면허 따기", end: "2026-03-20" },
       tasks: [{ week: "2026-03-16", title: "시험 보기" }],
     },
+  ]);
+});
+
+test("one task of a plan is open at a time, in its place until it closes", async () => {
+  await fillNew();
+  await click("계획 제안받기");
+  const parts = () => find(".plan .part").map((part) => part.textContent);
+  const both = ["이번 주 · 3월 9일 – 3월 15일", "3월 16일 – 3월 20일"];
+  expect(parts()).toEqual(both);
+
+  await openPlanned("시험 범위 확인");
+  expect(document.activeElement).toBe(field("할 일 수정", "할 일"));
+  await type(field("할 일 수정", "주"), "2026-03-16");
+  expect(parts()).toEqual(both);
+  await openPlanned("기출 풀기");
+  expect(find(".plan-task form")).toHaveLength(1);
+  // Only weeks with a task are there.
+  expect(parts()).toEqual(both.slice(1));
+
+  await type(field("할 일 수정", "할 일"), "기출 두 번 풀기");
+  await press(field("할 일 수정", "할 일"), { key: "Enter" });
+  expect(find(".plan-task form")).toEqual([]);
+  expect(document.activeElement!.textContent).toBe("기출 두 번 풀기");
+  await openPlanned("기출 두 번 풀기");
+  await press(field("할 일 수정", "할 일"), { key: "Escape" });
+  expect(document.activeElement!.textContent).toBe("기출 두 번 풀기");
+  expect(called("propose_goal")).toHaveLength(1);
+
+  await openPlanned("기출 두 번 풀기");
+  await click("삭제");
+  expect(document.activeElement!.textContent).toBe("시험 범위 확인");
+});
+
+test("a new task without text goes when its row closes or the plan is approved", async () => {
+  await fillNew();
+  await click("계획 제안받기");
+  await click("할 일 추가");
+  await click("확인");
+  expect(planned()).toEqual(["시험 범위 확인", "기출 풀기"]);
+  expect(document.activeElement).toBe(button("할 일 추가"));
+  await click("할 일 추가");
+  await click("할 일 추가");
+  expect(planned()).toEqual(["시험 범위 확인", "기출 풀기", ""]);
+  await click("승인");
+  expect(called("create_goal")[0].tasks).toEqual(proposed);
+});
+
+test("text in the open row is saved with the approval", async () => {
+  await fillNew();
+  await click("계획 제안받기");
+  await retitle("기출 풀기", "기출 세 번 풀기");
+  await click("승인");
+  expect(called("create_goal")[0].tasks).toEqual([
+    proposed[0],
+    { week: "2026-03-16", title: "기출 세 번 풀기" },
   ]);
 });
 
@@ -495,6 +564,8 @@ test("a proposal names the pages it is based on, which open only in the browser"
   ];
   await fillNew();
   await click("계획 제안받기");
+  expect(sourceRows()).toEqual([]);
+  await click("참고한 곳 2개");
   expect(sourceRows()).toEqual([
     "<b>출제기준</b>www.exam.example · 공식 페이지로 보임",
     "훈련표run.example · 공식 페이지가 아닐 수 있음",
@@ -510,16 +581,34 @@ test("a proposal names the pages it is based on, which open only in the browser"
   expect(Object.keys(called("create_goal")[0])).toEqual(["goal", "tasks"]);
 });
 
-test("a new proposal of a saved goal shows its own pages, and says when there are none", async () => {
-  const none = "참고할 만한 자료를 찾지 못했습니다. 계획의 내용을 직접 확인해 주십시오.";
+test("a new proposal of a saved goal shows its own pages, and says why there are none", async () => {
+  const none = "참고한 자료를 표시하지 못했습니다. 계획의 내용을 직접 확인해 주십시오.";
+  const noSearch = "웹 검색 결과 없이 만든 계획입니다. 계획의 내용을 직접 확인해 주십시오.";
   await openGoal("자격증");
-  expect(shown()).toContain("할 일 제목과 오늘 날짜를 Claude에 보내고, Claude가 이 목표로 웹을 검색한 뒤");
+  foundPages = false;
+  await click("다시 제안받기");
+  expect(shown()).toContain(noSearch);
+  foundPages = true;
   await click("다시 제안받기");
   expect(shown()).toContain(none);
+  expect(shown()).not.toContain(noSearch);
   sources = [{ url: "https://www.exam.example/a", title: "출제기준", isOfficial: true }];
   await click("다시 제안받기");
-  expect(sourceRows()).toHaveLength(1);
+  expect(button("참고한 곳 1개")).toBeDefined();
   expect(shown()).not.toContain(none);
+});
+
+test("a saved goal says before and during a request that its task titles can be searched for", async () => {
+  held = { commands: ["propose_goal_again"], answers: [] };
+  await openGoal("자격증");
+  expect(shown()).toContain(
+    "목표, 할 일 제목과 날짜를 Claude에 보내며, 웹 검색에도 쓰일 수 있습니다(최대 4분).",
+  );
+  await click("다시 제안받기");
+  expect(shown()).toContain(
+    "목표, 끝낼 날짜, 할 일 제목과 오늘 날짜를 Claude에 보냈으며, 웹 검색에도 쓰일 수 있습니다.",
+  );
+  expect(shown()).toContain("4분까지 걸릴 수 있으며");
 });
 
 test("a failed save keeps the plan", async () => {
@@ -627,7 +716,7 @@ test("a task that Claude was told is done is kept, though this screen never show
 test("a conflict on approval keeps the plan, and the user can ask again", async () => {
   await openGoal("자격증");
   await click("다시 제안받기");
-  await type(find(".plan-task input")[0], "고친 제목");
+  await retitle("시험 범위 확인", "고친 제목");
   // On another device.
   change("a", ({ tasks }) => ({
     tasks: tasks.map((task) => ({ ...task, title: `${task.title} 복습` })),
@@ -830,16 +919,44 @@ test("the second click of a double click presses nothing that comes under the po
 test("a double click in a plan changes it once, and selects text in its fields", async () => {
   await openGoal("자격증");
   await click("다시 제안받기");
-  await clickOf(button("시험 범위 확인 삭제"), 1);
-  await clickOf(button("기출 풀기 삭제"), 2);
-  await clickOf(button("3월 16일 – 3월 20일에 할 일 추가"), 2);
+  await openPlanned("시험 범위 확인");
+  await clickOf(button("삭제"), 1);
+  await clickOf(find(".plan-task .item")[0], 2);
+  await clickOf(button("할 일 추가"), 2);
   expect(planned()).toEqual(["기출 풀기"]);
+  expect(find(".plan-task form")).toEqual([]);
+  await openPlanned("기출 풀기");
   for (const field of find(".plan-task input, .plan-task select")) {
     expect(await clickOf(field, 2)).toBe(false);
   }
 });
 
-test("a double click on the cancel button does not send the goal again", async () => {
+test("a goal can be planned by hand after a cancel, a retry that is cancelled, and a discard", async () => {
+  await fillNew();
+  expect(button("직접 계획하기")).toBeUndefined();
+  held = { commands: ["propose_goal"], answers: [] };
+  await click("계획 제안받기");
+  expect(button("직접 계획하기")).toBeUndefined();
+  await click("취소");
+  expect(button("직접 계획하기")).toBeDefined();
+
+  held = undefined;
+  failures.propose_goal = "timeout";
+  await click("계획 제안받기");
+  held = { commands: ["propose_goal"], answers: [] };
+  await click("계획 제안받기");
+  await click("취소");
+  await click("직접 계획하기");
+  expect(button("직접 계획하기")).toBeUndefined();
+  await click("버리기");
+  await click("직접 계획하기");
+  await click("저장");
+  expect(called("create_goal")).toEqual([
+    { goal: { title: "면허 따기", end: "2026-03-20" }, tasks: [] },
+  ]);
+});
+
+test("a double click on the cancel button neither sends the goal again nor starts a plan by hand", async () => {
   held = { commands: ["propose_goal"], answers: [] };
   await fillNew();
   for (const label of ["목표", "끝낼 날짜"]) {
@@ -847,7 +964,8 @@ test("a double click on the cancel button does not send the goal again", async (
   }
   await click("계획 제안받기");
   await clickOf(button("취소"), 1);
-  expect(button("직접 계획하기")).toBeUndefined();
+  await clickOf(button("직접 계획하기"), 2);
+  expect(shown()).not.toContain("직접 만드는 계획");
   await clickOf(button("계획 제안받기"), 2);
   expect(called("propose_goal")).toHaveLength(1);
 });
@@ -855,8 +973,11 @@ test("a double click on the cancel button does not send the goal again", async (
 test("an empty plan cannot replace the open tasks of a saved goal", async () => {
   await openGoal("자격증");
   await click("다시 제안받기");
-  await click("시험 범위 확인 삭제");
-  await click("기출 풀기 삭제");
+  for (const title of ["시험 범위 확인", "기출 풀기"]) {
+    await openPlanned(title);
+    await click("삭제");
+  }
+  expect(planned()).toEqual([]);
   await click("승인");
   expect(called("approve_goal_plan")).toEqual([]);
 });
@@ -957,9 +1078,9 @@ test("the plans of two goals have their own titles", async () => {
   await act(async () => entries()[1].click());
   await click("다시 제안받기");
   const ids = [...document.querySelectorAll(".plan [id]")].map(({ id }) => id);
-  // Both have the sources, and one has tasks that are kept.
-  expect(ids).toHaveLength(5);
-  expect(new Set(ids).size).toBe(5);
+  // One has tasks that are kept.
+  expect(ids).toHaveLength(3);
+  expect(new Set(ids).size).toBe(3);
 });
 
 test("closing the trash returns the focus to its button", async () => {

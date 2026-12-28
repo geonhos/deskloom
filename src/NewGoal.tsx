@@ -159,16 +159,17 @@ export function NewGoal(props: NewGoalProps) {
         />
         <AskForPlan
           proposal={proposal}
-          sent="목표, 끝낼 날짜와 오늘 날짜"
+          kind="newGoal"
           label={plan?.weeks ? "다시 제안받기" : "계획 제안받기"}
           isPrimary={!plan}
           isDisabled={!isReady}
           onAsk={() => ask()}
         >
           {/* The only way on without Claude. */}
-          {!plan && !isAsking && proposal.error !== undefined && (
+          {proposal.hasEndedWithoutPlan && (
             <button
               type="button"
+              className="quiet"
               aria-disabled={!isReady}
               onKeyDown={ignoreHeldKey}
               onClick={planByHand}

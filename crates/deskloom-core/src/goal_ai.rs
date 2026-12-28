@@ -76,6 +76,8 @@ pub struct ProposedPlan {
     pub tasks: Vec<NewTask>,
     /// The pages that the AI says it used, each once and official ones first. Can be empty.
     pub sources: Vec<WebSource>,
+    /// Whether a search returned a page, also if it is not in `sources`.
+    pub found_pages: bool,
 }
 
 impl PlanRequest {
@@ -157,6 +159,7 @@ impl PlanRequest {
         Ok(ProposedPlan {
             tasks,
             sources: sources(&answer["sources"], pages),
+            found_pages: !pages.is_empty(),
         })
     }
 }
@@ -338,6 +341,20 @@ mod tests {
         assert_eq!(taken(named, &pages), [(official.into(), true)]);
         for nothing in [json!(null), json!([]), json!([source(official)])] {
             assert_eq!(taken(nothing, &[]), []);
+        }
+    }
+
+    #[test]
+    fn a_plan_without_sources_tells_whether_the_search_returned_a_page() {
+        let answer = json!({ "tasks": [{ "week": 1, "title": "a" }], "sources": [] });
+        for (pages, found_pages) in [
+            (vec![], false),
+            (vec!["https://exam.example/".into()], true),
+        ] {
+            let plan = request(&details(), &[])
+                .parse_answer(&answer, &pages)
+                .unwrap();
+            assert_eq!((plan.sources, plan.found_pages), (vec![], found_pages));
         }
     }
 

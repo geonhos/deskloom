@@ -140,6 +140,7 @@ function run(command: string, args: Record<string, unknown>): unknown {
         weeks: [{ start: "2026-03-09", end: "2026-03-15" }],
         tasks: [{ week: "2026-03-09", title: "교재 고르기" }],
         sources: [],
+        foundPages: true,
         done: [],
       };
     case "create_goal": {
@@ -925,19 +926,19 @@ test.each<[string, object, string]>([
   [
     "its end",
     { endDate: "2026-04-30" },
-    "4월 30일 (목)까지 · 목표 이름, 끝낼 날짜, 오늘 날짜를 Claude에 보내고, Claude가 이 목표로 웹을 검색한 뒤 계획을 만듭니다. 4분까지 걸릴 수 있습니다.",
+    "4월 30일 (목)까지 · Claude에 보내 웹에서 찾아 계획합니다",
   ],
   [
     "its exam",
     { exam: "정보처리기사" },
-    "시험 이름과 오늘 날짜를 Claude에 보내 웹에서 시험 날짜를 찾습니다. 날짜를 고르면 목표 이름, 끝낼 날짜, 오늘 날짜도 보내고, Claude가 이 목표로 웹을 검색한 뒤 계획을 만듭니다. 4분까지 걸릴 수 있습니다.",
+    "시험 이름을 Claude에 보내 웹에서 날짜를 찾습니다",
   ],
   [
     "neither",
     {},
-    "끝낼 날짜를 정하고 계획을 요청하면 목표 이름, 끝낼 날짜, 오늘 날짜를 Claude에 보내고, Claude가 이 목표로 웹을 검색한 뒤 계획을 만듭니다. 4분까지 걸릴 수 있습니다.",
+    "날짜를 정한 뒤 목표를 Claude에 보내 웹에서 찾아 계획합니다",
   ],
-])("the card of a goal with %s names all that is sent", async (_, more, text) => {
+])("the card of a goal with %s says in one line what goes to Claude and to the web", async (_, more, text) => {
   suggestions = [goal(more)];
   await open();
   expect(find(".card .detail")[0].textContent).toBe(text);
@@ -992,7 +993,7 @@ test("a proposal stays reachable without its suggestion, until its goal is saved
   expect(unsaved()).toEqual(["기사 따기"]);
 
   await act(async () => find(".unsaved-goals .item")[0].click());
-  expect(find<HTMLInputElement>(".plan-task input")[0].value).toBe("교재 고르기");
+  expect(find(".plan-task")[0].textContent).toBe("교재 고르기");
   await click("오늘로 돌아가기");
   expect(document.activeElement).toBe(find(".unsaved-goals .item")[0]);
   await act(async () => find(".unsaved-goals .item")[0].click());

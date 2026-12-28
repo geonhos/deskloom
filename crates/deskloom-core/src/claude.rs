@@ -955,7 +955,19 @@ mod tests {
                 title: "출제기준".into(),
                 is_official: true,
             }],
+            found_pages: true,
         }
+    }
+
+    #[test]
+    fn a_plan_that_was_made_without_a_search_says_so() {
+        let (_folder, cli) = fake(LOGGED_IN, &stream(&[INIT, PLAN]));
+        let expected = ProposedPlan {
+            sources: vec![],
+            found_pages: false,
+            ..planned()
+        };
+        assert_eq!(plan_goal(&cli, &Always), Ok(expected));
     }
 
     #[test]

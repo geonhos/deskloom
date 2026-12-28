@@ -81,7 +81,7 @@ const found = (...entries: ExamEntry[]): ExamDates => ({ status: "found", exam: 
 
 function run(command: string, args: Record<string, unknown>): unknown {
   if (command === "find_exam_dates") return answer;
-  if (command === "propose_goal") return { weeks: [], tasks: [], sources: [], done: [] };
+  if (command === "propose_goal") return { weeks: [], tasks: [], sources: [], foundPages: true, done: [] };
   if (command === "request_calendar_access") return (access = "fullAccess");
   if (command === "create_goal") {
     const { title, end } = args.goal as Goal;
@@ -199,25 +199,31 @@ async function openNew() {
   );
   await click("새 목표");
   await type(find<HTMLInputElement>(".goal-form input")[0], "면허 따기");
+  await showSearch();
+}
+
+/** The section starts as one button. */
+async function showSearch() {
+  expect(find(".exam button")).toHaveLength(1);
+  await click("시험 일정 찾기");
 }
 
 async function openSaved() {
   await act(async () => root.render(<App />));
   await act(async () => find<HTMLButtonElement>(".goal-list button")[0].click());
+  await showSearch();
 }
 
 async function search() {
   await openNew();
-  await act(async () => button("시험 일정 찾기").focus());
   await click("시험 일정 찾기");
 }
 
 test("a search sends the name, which the user can change, and says so", async () => {
   await openNew();
   expect(nameField().value).toBe("면허 따기");
-  expect(panel()).toContain(
-    "시험 이름과 오늘 날짜를 Claude에 보내고, Claude가 이 내용으로 웹을 검색합니다. 메모와 일정은 보내지 않습니다.",
-  );
+  expect(document.activeElement).toBe(button("시험 일정 찾기"));
+  expect(panel()).toContain("시험 이름과 오늘 날짜를 Claude에 보내 웹에서 찾습니다(최대 4분).");
   expect(calls).toEqual([]);
   await type(nameField(), "");
   await click("시험 일정 찾기");

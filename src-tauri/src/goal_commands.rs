@@ -352,6 +352,7 @@ impl Planner {
             weeks: request.weeks().iter().map(WeekView::new).collect(),
             tasks: plan.tasks.iter().map(ProposedTask::new).collect(),
             sources: plan.sources.into_iter().map(SourceView::from).collect(),
+            found_pages: plan.found_pages,
             done: Vec::new(),
         })
     }
@@ -580,12 +581,15 @@ impl GoalView {
 
 /// What the AI proposes. Nothing of it is saved.
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Proposal {
     /// All that the plan covers, also those without a task.
     weeks: Vec<WeekView>,
     tasks: Vec<ProposedTask>,
     /// The pages that the plan is based on. They are not part of a saved goal.
     sources: Vec<SourceView>,
+    /// Whether a search returned a page, also if it is not in `sources`.
+    found_pages: bool,
     /// The tasks of the saved goal that the AI was told are done.
     done: Vec<Uuid>,
 }
@@ -927,6 +931,7 @@ mod tests {
                 title: "출제기준".into(),
                 is_official: true,
             }],
+            found_pages: true,
         })
     }
 
@@ -953,6 +958,7 @@ mod tests {
                     { "week": "2026-03-16", "title": "기출 풀기" },
                 ],
                 "sources": sources(),
+                "foundPages": true,
                 "done": [],
             })
         );

@@ -71,6 +71,8 @@ export function useExamSearch(start?: FoundDates, name?: string) {
   /** What the user made of the name. */
   const [typed, setTyped] = useState(name);
   const [result, setResult] = useState<Result | undefined>(start?.found);
+  /** Whether the search is on screen, or only the button that shows it. */
+  const [isOpen, setIsOpen] = useState(name !== undefined || result !== undefined);
   /** The dates of all searches that are in the calendar. */
   const [added, setAdded] = useState(start?.added ?? []);
   /** The one that the user chose, or nothing for the default calendar. */
@@ -98,6 +100,12 @@ export function useExamSearch(start?: FoundDates, name?: string) {
   /** Searches without a press on the button, which gets the focus as if it were pressed. */
   function begin(name: string) {
     find(name);
+    setFocusRequest({ target: "find" });
+  }
+
+  /** Shows the search, whose button takes the place of the one pressed. */
+  function open() {
+    setIsOpen(true);
     setFocusRequest({ target: "find" });
   }
 
@@ -151,6 +159,8 @@ export function useExamSearch(start?: FoundDates, name?: string) {
     ...call,
     typed,
     setTyped,
+    isOpen,
+    open,
     find,
     begin,
     cancel,
@@ -217,6 +227,22 @@ export function ExamDates(props: ExamDatesProps) {
     openWebPage(url).catch(setOpenError);
   }
 
+  if (!exam.isOpen) {
+    return (
+      <p className="exam more">
+        <button
+          type="button"
+          className="quiet"
+          aria-expanded={false}
+          onKeyDown={ignoreHeldKey}
+          onClick={exam.open}
+        >
+          시험 일정 찾기
+        </button>
+      </p>
+    );
+  }
+
   return (
     <section ref={part} className="exam" aria-labelledby={`${id}-title`}>
       <h2 id={`${id}-title`}>시험 일정</h2>
@@ -246,13 +272,12 @@ export function ExamDates(props: ExamDatesProps) {
           {isAsking ? "찾는 중" : "시험 일정 찾기"}
         </button>
       </div>
-      <p>
-        시험 이름과 오늘 날짜를 Claude에 보내고, Claude가 이 내용으로 웹을 검색합니다. 메모와 일정은 보내지 않습니다.
-      </p>
+      {!isAsking && <p>시험 이름과 오늘 날짜를 Claude에 보내 웹에서 찾습니다(최대 4분).</p>}
       {isAsking && (
         <div className="exam-wait">
           <p className="notice" role="status">
-            Claude가 웹에서 찾는 중입니다. 보통 1분 안에 끝나지만 4분까지 걸릴 수 있으며, 다른 화면을 봐도 계속합니다.
+            시험 이름과 오늘 날짜를 Claude에 보냈습니다. 메모와 일정은 보내지 않았습니다. Claude가 웹에서 찾는
+            중입니다. 보통 1분 안에 끝나지만 4분까지 걸릴 수 있으며, 다른 화면을 봐도 계속합니다.
           </p>
           <button
             type="button"

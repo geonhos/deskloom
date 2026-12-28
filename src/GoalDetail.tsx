@@ -308,7 +308,7 @@ export function GoalDetail(props: GoalDetailProps) {
       {!edit && (
         <AskForPlan
           proposal={proposal}
-          sent="목표, 끝낼 날짜, 할 일 제목과 오늘 날짜"
+          kind="savedGoal"
           label="다시 제안받기"
           isDisabled={isWriting}
           onAsk={ask}

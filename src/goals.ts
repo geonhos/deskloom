@@ -45,6 +45,8 @@ export type Proposal = {
   tasks: NewTask[];
   /** The pages that the plan is based on, official ones first. Can be empty. */
   sources: WebSource[];
+  /** Whether a search returned a page, also if it is not in `sources`. */
+  foundPages: boolean;
   /** The tasks of the saved goal that Claude was told are done. */
   done: string[];
 };
