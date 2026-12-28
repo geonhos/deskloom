@@ -87,7 +87,7 @@ test("the untouched times of a new event are current when the form is shown agai
   expect(day()).toBe("2026-03-10");
 
   vi.setSystemTime(new Date("2026-03-11T08:10:00+09:00"));
-  await click("일정·할 일");
+  await click("일정");
 
   expect(day()).toBe("2026-03-11");
   vi.useRealTimers();
@@ -119,7 +119,7 @@ test("the full list shows today's events, and the others behind a control with t
   // The summary of today leads back to today.
   await act(async () => document.querySelector<HTMLElement>('[aria-label^="3월 12일"]')!.click());
   expect(titles()).toEqual(["발표"]);
-  await click("메인");
+  await click("메모");
   await act(async () => document.querySelector<HTMLElement>(".summary button")!.click());
   expect(titles()).toEqual(["여행"]);
   delete answers.list_events;

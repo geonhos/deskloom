@@ -276,7 +276,7 @@ test("unsaved text survives switching memos and views, and a refetch", async () 
   failure = "io";
   await click("회의");
   expect(box("메모 본문").value).toBe("회의");
-  await click("메인");
+  await click("목표");
   await focusWindow();
   await click("메모");
   await click("장보기");
@@ -285,18 +285,18 @@ test("unsaved text survives switching memos and views, and a refetch", async () 
   expect(document.body.textContent).toContain("저장 안 함");
 });
 
-test("Cmd+1 to Cmd+4 switch between the views, in the order of the tabs", async () => {
+test("Cmd+1 to Cmd+3 switch between the views, in the order of the tabs, and Cmd+4 does nothing", async () => {
   await open();
   const current = () => document.querySelector('nav [aria-current="page"]')!.textContent;
   const shortcut = (key: string) =>
     act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: true })));
 
   const seen = [];
-  for (const key of ["2", "3", "4", "1", "5"]) {
+  for (const key of ["2", "3", "1", "4", "2"]) {
     await shortcut(key);
     seen.push(current());
   }
-  expect(seen).toEqual(["일정·할 일", "목표", "메모", "메인", "메인"]);
+  expect(seen).toEqual(["일정", "목표", "메모", "메모", "일정"]);
 });
 
 test("a save sends the version the user started from, not the refetched one", async () => {
@@ -987,8 +987,8 @@ test("Escape during a composition leaves the memo open", async () => {
 test("a quick write shows in the list of memos, and its text survives a switch of the screen", async () => {
   await start();
   await type("새 메모", "새로 적은 글");
+  await click("목표");
   await click("메모");
-  await click("메인");
   expect(box("새 메모").value).toBe("새로 적은 글");
   // The list on screen has it before it is read again.
   held.list = [];
@@ -999,9 +999,8 @@ test("a quick write shows in the list of memos, and its text survives a switch o
 
 test("a memo saved in the memo view is at the top of the list, and the box stays ready", async () => {
   await open();
-  // The tab does not take the focus into the box, which would open the keyboard of a phone.
-  expect(document.activeElement).not.toBe(box("새 메모"));
-  box("새 메모").focus();
+  // The app starts in the box.
+  expect(document.activeElement).toBe(box("새 메모"));
   await type("새 메모", "새로 적은 글");
   await press("새 메모");
 
@@ -1080,7 +1079,7 @@ test.each<[string, () => Promise<unknown>]>([
   ["the trash opens", () => click("휴지통")],
   [
     "a shortcut switches the view",
-    () => act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", metaKey: true }))),
+    () => act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "2", metaKey: true }))),
   ],
   ["the window loses focus", () => act(async () => void window.dispatchEvent(new Event("blur")))],
 ])("unsaved text is saved at once when %s", async (_, leave) => {
@@ -1973,7 +1972,7 @@ test("the today screen shows the todos of a tidy that ends while it is open", as
   await click("장보기");
   held.tidy = [];
   await click("AI 정리");
-  await click("메인");
+  await click("일정");
   const rows = () => [...document.querySelectorAll(".todo .title")].map((title) => title.textContent);
   expect(rows()).toEqual([]);
   await release(held.tidy);

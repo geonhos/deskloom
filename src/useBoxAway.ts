@@ -1,12 +1,27 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
+export type BoxHold = {
+  /** The box holds something that must stay in sight, such as a recording. */
+  isInUse: boolean;
+  /** What the box tells, for example why a recording ended. A new object each time. */
+  news?: unknown;
+};
+
 /**
  * Whether the memo box gives its room to what is open in `place`, which is "" if nothing is. An idle
  * box does. One that holds something, or that the user is in, stays until the user leaves it.
  */
-export function useBoxAway(slot: RefObject<HTMLElement | null>, place: string, isHeld: boolean) {
-  const [box, setBox] = useState({ place, isKept: false });
-  if (box.place !== place || (isHeld && !box.isKept)) setBox({ place, isKept: isHeld });
+export function useBoxAway(slot: RefObject<HTMLElement | null>, place: string, hold: BoxHold) {
+  const { isInUse, news } = hold;
+  const [box, setBox] = useState<{ place: string; isKept: boolean; seen?: unknown }>({
+    place,
+    isKept: false,
+  });
+  // What was told beside one memo does not stand beside the next.
+  const seen = box.place !== place && box.place !== "" ? news : box.seen;
+  const isHeld = isInUse || (news !== undefined && news !== seen);
+  if (box.place !== place) setBox({ place, isKept: isHeld, seen });
+  else if (isHeld && !box.isKept) setBox({ ...box, isKept: true });
   const held = useRef(isHeld);
   const wasIn = useRef(false);
   const keep = () => {
@@ -36,7 +51,8 @@ export function useBoxAway(slot: RefObject<HTMLElement | null>, place: string, i
       if (slot.current?.contains(target as Node)) {
         isLeft = false;
         keep();
-      } else if (wasIn.current) {
+        // The search and the other tabs hide the box only until the way back.
+      } else if (wasIn.current && !slot.current?.closest("[hidden]")) {
         wasIn.current = false;
         // Not under a pointer that is down: what moves before the click is not pressed.
         if (isPressed) isLeft = true;
@@ -58,5 +74,5 @@ export function useBoxAway(slot: RefObject<HTMLElement | null>, place: string, i
     };
   }, [slot]);
 
-  return place !== "" && !box.isKept && !isHeld;
+  return place !== "" && !box.isKept;
 }

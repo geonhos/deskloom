@@ -88,7 +88,7 @@ function Panel(props: TidyPanelProps) {
 
   useEffect(() => setTold(id), [id]);
 
-  // The home screen can start one too.
+  // The memo box can start one too.
   useEffect(
     () =>
       onRunStart((started, run) => {

@@ -143,7 +143,7 @@ export function useTidies(
   useEffect(
     () =>
       onRunStart((id, run) => {
-        if (run.from === "home") return;
+        if (run.from === "box") return;
         drop(id);
         close(id);
       }),
@@ -204,7 +204,7 @@ export function useTidies(
     const { revision } = memo;
     const call = tidyMemo(id, revision);
     const outcome = call.then(tidied, (error: unknown) => ({ error }));
-    startRun(id, { isTidy: true, from: "home", outcome });
+    startRun(id, { isTidy: true, from: "box", outcome });
     try {
       const { memo: changed, todos } = await call;
       onTidied({ from: revision, memo: changed });
@@ -272,7 +272,7 @@ export function useTidies(
       return undoTidy(id, from);
     });
     const outcome = call.then(undone, (error: unknown) => ({ error }));
-    startRun(id, { isTidy: false, from: "home", outcome });
+    startRun(id, { isTidy: false, from: "box", outcome });
     put({ ...result, isBusy: true });
     try {
       const { memo } = await call;

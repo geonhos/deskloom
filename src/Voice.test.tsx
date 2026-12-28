@@ -429,7 +429,7 @@ test("without any words nothing is saved, and the typed text stays", async () =>
 const LEFT = "다른 화면으로 이동해 녹음을 멈췄습니다.";
 
 test.each<[string, string, () => Promise<void>]>([
-  ["the agenda", LEFT, () => click("일정·할 일")],
+  ["the agenda", LEFT, () => click("일정")],
   ["the search", LEFT, () => press({ key: "f", metaKey: true })],
   ["another tab", LEFT, () => click("목표")],
   [
@@ -470,7 +470,7 @@ test("a missing model shows how far it is, goes on out of sight, and does not re
   await hear({ kind: "downloading", progress: 0.349 });
   expect(status()).toBe("한국어 음성 인식 모델을 받는 중34%");
   await click("목표");
-  await click("메인");
+  await click("메모");
   expect(calls).toEqual(["start_voice 1"]);
   await end("modelReady");
   expect(note()).toBe("한국어 음성 인식 모델을 받았습니다. ‘말하기’를 다시 누르십시오.");
@@ -547,6 +547,18 @@ async function openMemoView() {
   memos = [OLD_MEMO];
   await open();
   await click("메모");
+}
+
+/** As a browser does with what the style sheet hides. happy-dom loads no style sheet. */
+function hideAsBrowser() {
+  const isRendered = (element: Element) => !element.closest(".quick-slot.away");
+  HTMLElement.prototype.checkVisibility = function () {
+    return isRendered(this);
+  };
+  const { focus } = HTMLElement.prototype;
+  vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement, options) {
+    if (isRendered(this)) focus.call(this, options);
+  });
 }
 
 test("an idle box gives its room to an open memo and to the trash", async () => {
@@ -647,17 +659,67 @@ test("the question before the first tidy keeps the box, and leaves the focus in 
   expect([away(), document.activeElement]).toEqual([false, editor()]);
 });
 
+test.each<[string, () => Promise<void>, () => Promise<void>]>([
+  ["the search", () => press({ key: "f", metaKey: true }), () => press({ key: "Escape" }, window)],
+  ["another tab", () => press({ key: "3", metaKey: true }), () => press({ key: "1", metaKey: true })],
+])("a box in use beside an open memo is there again, with the focus, after %s", async (_, leave, comeBack) => {
+  hideAsBrowser();
+  await openMemoView();
+  await record();
+  await openMemo();
+  await end("failed");
+  await focus(box());
+  await type("abc");
+  await leave();
+  await comeBack();
+  expect([away(), box().value]).toEqual([false, "abc"]);
+  expect(document.activeElement).toBe(box());
+
+  await focus(editor());
+  expect(away()).toBe(true);
+});
+
+test.each<[string, () => Promise<void>, () => string | null | undefined]>([
+  [
+    "why a recording ended",
+    async () => {
+      await record();
+      await end("failed");
+    },
+    note,
+  ],
+  [
+    "why a save failed",
+    async () => {
+      failing = "create_memo";
+      await type("치과");
+      await click("저장");
+    },
+    () => document.querySelector(".quick ~ .error p")?.textContent,
+  ],
+])("%s keeps the box beside the next memo, but not beside every later one", async (_, arrange, told) => {
+  await openMemoView();
+  await arrange();
+  const text = told();
+  expect(text).toBeTruthy();
+  await openMemo();
+  expect(away()).toBe(false);
+  await click("닫기");
+  await openMemo();
+  expect(away()).toBe(true);
+  // It is still told where the box is.
+  await click("닫기");
+  expect([away(), told()]).toEqual([false, text]);
+});
+
 test("the way back to the trash takes a heading that is rendered", async () => {
-  // As a browser tells it for what the style sheet hides. happy-dom loads no style sheet.
-  HTMLElement.prototype.checkVisibility = function () {
-    return !this.closest(".quick-slot.away");
-  };
+  hideAsBrowser();
   await openMemoView();
   await click("휴지통");
   await act(async () => (document.activeElement as HTMLElement).blur());
   const hidden = document.querySelector("#view-memos .quick-slot")!;
   hidden.prepend(document.createElement("h2"));
-  await click("메인");
+  await click("목표");
   await click("메모");
   expect(document.activeElement!.textContent).toBe("휴지통");
 });

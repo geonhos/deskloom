@@ -116,7 +116,7 @@ const button = (name: string) =>
 /** The app starts at the summary. */
 async function open() {
   await act(async () => root.render(<App />));
-  await click(button("일정·할 일"));
+  await click(button("일정"));
 }
 
 /** The titles of the rows and what stands between them, from top to bottom. */
