@@ -3,28 +3,35 @@ import type { AddedTodo, Tidied, Undone } from "./tidy.ts";
 /** What an action led to. */
 export type Outcome = { done?: string; todos?: AddedTodo[]; error?: unknown };
 
-export type Run = { isTidy: boolean; outcome: Promise<Outcome> };
+/** `outcome` never fails. Those of the home screen tell it there. */
+export type Run = { isTidy: boolean; from: "panel" | "home"; outcome: Promise<Outcome> };
 
 type Listener = (id: string, run: Run) => void;
 
 /**
- * The action of each memo that runs, or that ended while its panel was not open. Shared by the panel
- * and the automatic tidy, so that a memo never has two at once.
+ * The action of each memo that runs now. Shared by the panel and the automatic tidy, so that a memo
+ * never has two at once.
  */
-const runs = new Map<string, Run>();
+const running = new Map<string, Run>();
+/** What the last action from the panel led to, until the panel of the memo has shown it. */
+const untold = new Map<string, Outcome>();
 const listeners = new Set<Listener>();
 
-export const runOf = (id: string) => runs.get(id);
+export const runOf = (id: string) => running.get(id);
 
 export function startRun(id: string, run: Run) {
-  runs.set(id, run);
+  running.set(id, run);
+  untold.delete(id);
+  void run.outcome.then((outcome) => {
+    running.delete(id);
+    if (run.from === "panel") untold.set(id, outcome);
+  });
   for (const listener of listeners) listener(id, run);
 }
 
-/** Leaves a later action of the memo alone. */
-export function endRun(id: string, run: Run) {
-  if (runs.get(id) === run) runs.delete(id);
-}
+export const untoldOf = (id: string) => untold.get(id);
+
+export const setTold = (id: string) => void untold.delete(id);
 
 /** Returns what stops it. */
 export function onRunStart(listener: Listener) {

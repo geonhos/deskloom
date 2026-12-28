@@ -11,7 +11,16 @@ import {
   tidyState,
   undoTidy,
 } from "./tidy.ts";
-import { endRun, onRunStart, runOf, startRun, tidied, undone, type Outcome } from "./tidyRuns.ts";
+import {
+  onRunStart,
+  runOf,
+  setTold,
+  startRun,
+  tidied,
+  undone,
+  untoldOf,
+  type Outcome,
+} from "./tidyRuns.ts";
 import type { AutoTidy } from "./useAutoTidy.ts";
 import { useLoad } from "./useLoad.ts";
 import "./tidy.css";
@@ -63,7 +72,7 @@ function Panel(props: TidyPanelProps) {
   const { id, revision, body } = memo;
   const { data, error, reload } = useLoad(() => tidyState(id), revision);
   const [run, setRun] = useState(() => runOf(id));
-  const [outcome, setOutcome] = useState<Outcome>();
+  const [outcome, setOutcome] = useState(() => untoldOf(id));
   const [isAsking, setIsAsking] = useState(false);
   const [takenBack, setTakenBack] = useState<Outcome & { stopCodes: string[] }>();
   const [isTakingBack, setIsTakingBack] = useState(false);
@@ -73,6 +82,8 @@ function Panel(props: TidyPanelProps) {
   /** What the user pressed last, if it can go away and take the focus with it. */
   const pressed = useRef<Element>(undefined);
   const question = useRef<HTMLDivElement>(null);
+
+  useEffect(() => setTold(id), [id]);
 
   // An automatic tidy starts by itself.
   useEffect(
@@ -93,7 +104,7 @@ function Panel(props: TidyPanelProps) {
     void run.outcome.then(async (outcome) => {
       if (isOpen) await reload();
       if (!isOpen) return;
-      endRun(id, run);
+      setTold(id);
       setRun(undefined);
       setOutcome(outcome);
     });
@@ -120,8 +131,10 @@ function Panel(props: TidyPanelProps) {
     isTidy: boolean,
     action: (revision: string) => Promise<{ memo: Memo; outcome: Outcome }>,
   ) {
-    if (runOf(id) || isTakingBack) return;
-    startRun(id, { isTidy, outcome: change(action).catch((error: unknown) => ({ error })) });
+    // The panel holds a run a little longer, until it has read the state again.
+    if (runOf(id) || run || isTakingBack) return;
+    const outcome = change(action).catch((error: unknown) => ({ error }));
+    startRun(id, { isTidy, from: "panel", outcome });
   }
 
   async function change(
@@ -144,7 +157,7 @@ function Panel(props: TidyPanelProps) {
         // So that the user can withdraw it at once.
         void reload();
       }
-      const answer = await tidyMemo(id, saved);
+      const answer = await tidyMemo(id, saved, false);
       return { memo: answer.memo, outcome: tidied(answer) };
     });
 

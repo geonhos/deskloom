@@ -854,42 +854,54 @@ mod tests {
 
     #[test]
     fn the_memo_is_not_sent_if_the_permission_ends_during_the_login_check() {
-        for (change, expected) in [
+        for (change, is_automatic, expected) in [
             (
                 r#"echo '{"aiConsent":false}' > "$folder/settings.json""#,
+                false,
                 AiError::NoConsent,
+            ),
+            (
+                r#"echo '{"aiConsent":true,"autoTidy":false}' > "$folder/settings.json""#,
+                true,
+                AiError::AutoTidyOff,
             ),
             (
                 r#"for memo in "$folder"/memos/*.md; do
                     printf -- '---\nexcludedFromAI: true\n---\na' > "$memo"
                 done"#,
+                false,
                 AiError::MemoChanged,
             ),
         ] {
             let print = format!("touch \"$folder/sent\"\n{REPLY}");
             let (folder, cli) = fake(&format!("{change}\n{LOGGED_IN}"), &print);
             let (gate, memo) = gate(&folder);
-            let call = gate.start(&memo).unwrap();
+            gate.set_auto_tidy(is_automatic).unwrap();
+            let call = gate.start(&memo, is_automatic).unwrap();
             assert_eq!(tidy_with(&cli, &memo, &call), Err(expected));
             assert!(!folder.path().join("sent").exists());
         }
     }
 
     #[test]
-    fn a_running_call_ends_when_the_user_withdraws_consent_or_excludes_the_memo() {
+    fn a_running_call_ends_when_the_user_takes_back_what_it_needs() {
         type End = fn(&AiGate, &Memo);
         let withdraw: End = |gate, _| gate.set_consent(false).unwrap();
         let exclude: End = |gate, memo| {
             gate.set_excluded(memo, true).unwrap();
         };
+        let turn_off: End = |gate, _| gate.set_auto_tidy(false).unwrap();
         let hang = "echo $$ > \"$folder/id\"; mv \"$folder/id\" \"$folder/own\"; sleep 600";
         for (status, print, end, expected) in [
             (LOGGED_IN, hang, withdraw, AiError::NoConsent),
             (LOGGED_IN, hang, exclude, AiError::ExcludedFromAi),
             (hang, REPLY, withdraw, AiError::NoConsent),
+            (LOGGED_IN, hang, turn_off, AiError::AutoTidyOff),
+            (hang, REPLY, turn_off, AiError::AutoTidyOff),
         ] {
             let (folder, cli) = fake(status, print);
             let (gate, memo) = gate(&folder);
+            gate.set_auto_tidy(true).unwrap();
             let own = folder.path().join("own");
             thread::scope(|scope| {
                 scope.spawn(|| {
@@ -899,7 +911,7 @@ mod tests {
                     end(&gate, &memo);
                     assert!(is_gone(&own), "it ends before the user is told");
                 });
-                let call = gate.start(&memo).unwrap();
+                let call = gate.start(&memo, true).unwrap();
                 assert_eq!(tidy_with(&cli, &memo, &call), Err(expected));
             });
         }

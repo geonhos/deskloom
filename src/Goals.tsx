@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { errorCode } from "./calendar.ts";
+import { ConfirmButton } from "./ConfirmButton.tsx";
 import { formatDueDay, localDay, mondayOf } from "./dates.ts";
 import type { FoundDates } from "./ExamDates.tsx";
 import { GoalDetail } from "./GoalDetail.tsx";
 import { GoalError } from "./GoalError.tsx";
 import { deleteGoal, listGoals, restoreGoal, type Goal } from "./goals.ts";
 import { ignoreHeldKey, mayMoveFocus } from "./keys.ts";
-import { NewGoal } from "./NewGoal.tsx";
+import { NewGoal, type FormWork } from "./NewGoal.tsx";
 import type { GoalSuggestion, Suggestion } from "./suggestions.ts";
 import { useLoad } from "./useLoad.ts";
 import "./home.css";
@@ -14,7 +15,7 @@ import "./goals.css";
 import "./exams.css";
 
 /** A form for a new goal, empty or filled in from a suggestion. */
-type Form = { key: number; suggestion?: GoalSuggestion };
+type Form = { key: number; suggestion?: GoalSuggestion; work?: FormWork };
 
 /** What is on screen. A goal is given by its id, and a form by its key. */
 type Screen = "home" | { id: string } | { form: number };
@@ -51,9 +52,24 @@ export function useGoalList(version: number, onSaved: () => void) {
 
 export type GoalListState = ReturnType<typeof useGoalList>;
 
+/** The forms that were opened, until their goal is saved or the user discards them. */
+export function useGoalForms() {
+  const [forms, setForms] = useState<Form[]>([]);
+  return {
+    forms,
+    setForms,
+    /** Whether the form of the suggestion with this id holds what the user would miss. */
+    hasUnsaved: (id: string) =>
+      forms.some(({ suggestion, work }) => suggestion?.id === id && work?.isUnsaved),
+    /** Its calls stop. */
+    discard: (id: string) => setForms((all) => all.filter((form) => form.suggestion?.id !== id)),
+  };
+}
+
 type GoalsProps = {
   version: number;
   list: GoalListState;
+  forms: ReturnType<typeof useGoalForms>;
   asked: AskedGoal | undefined;
   /** Each new one goes back from a goal to the home screen. */
   homeAsked: object | undefined;
@@ -76,8 +92,7 @@ export function Goals(props: GoalsProps) {
   const [screen, setScreen] = useState<Screen>("home");
   /** The goals that were opened, as they were then. Each stays mounted with its unsaved work. */
   const [opened, setOpened] = useState<Opened[]>([]);
-  /** The forms that were opened, until their goal is saved. */
-  const [forms, setForms] = useState<Form[]>([]);
+  const { forms, setForms, discard } = props.forms;
   const [lastDeleted, setDeleted] = useState<Deleted>();
   // Without a notice when undo has nothing left to restore.
   const deleted = lastDeleted?.revision === taken ? undefined : lastDeleted;
@@ -96,11 +111,13 @@ export function Goals(props: GoalsProps) {
 
   const openId = typeof screen === "object" && "id" in screen ? screen.id : undefined;
   const openForm = typeof screen === "object" && "form" in screen ? screen.form : undefined;
-  // Without its suggestion nobody could open a form again. Without the form, its calls stop.
+  const isListed = (suggestion: GoalSuggestion) => suggestions.some(({ id }) => id === suggestion.id);
+  // Without its suggestion, a form that nobody touched can go.
   const reachable = forms.filter(
-    ({ key, suggestion }) =>
-      !suggestion || key === openForm || suggestions.some(({ id }) => id === suggestion.id),
+    ({ key, suggestion, work }) => !suggestion || work || key === openForm || isListed(suggestion),
   );
+  /** Those that no suggestion opens any more. */
+  const alone = reachable.filter(({ suggestion, work }) => suggestion && work && !isListed(suggestion));
 
   /** Takes the focus back when the home screen is shown again. */
   const focusOnce = (key: string) => (node: HTMLButtonElement | null) => {
@@ -132,6 +149,9 @@ export function Goals(props: GoalsProps) {
     mount({ goal, isNew: false });
     setScreen({ id: goal.id });
   }
+
+  const setWork = (key: number, work?: FormWork) =>
+    setForms((all) => all.map((form) => (form.key === key ? { ...form, work } : form)));
 
   /** The form that is there already keeps its text, its calls and its plan. */
   function openNew(suggestion?: GoalSuggestion, from?: HTMLElement) {
@@ -264,7 +284,38 @@ export function Goals(props: GoalsProps) {
             </p>
           )}
           {!data && error === undefined && <p role="status">목표를 불러오는 중입니다.</p>}
-          {data?.goals.length === 0 && data.unreadable === 0 && <p>아직 목표가 없습니다.</p>}
+          {alone.length > 0 && (
+            <ul className="unsaved-goals" aria-label="작성 중인 목표">
+              {alone.map(({ key, suggestion, work }) => {
+                const title = work!.title.trim() || "이름 없는 목표";
+                return (
+                  <li key={key}>
+                    <button
+                      type="button"
+                      className="item"
+                      tabIndex={0}
+                      onKeyDown={ignoreHeldKey}
+                      onClick={(event) => openNew(suggestion, event.currentTarget)}
+                    >
+                      <span className="title">{title}</span>
+                      <span className="detail">작성 중인 목표</span>
+                    </button>
+                    <ConfirmButton
+                      label="버리기"
+                      name={`${title} 버리기`}
+                      onConfirm={() => {
+                        refocus.current = "new";
+                        discard(suggestion!.id);
+                      }}
+                    >
+                      작성 중인 목표를 버리시겠습니까? 되돌릴 수 없습니다.
+                    </ConfirmButton>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {data?.goals.length === 0 && data.unreadable === 0 && alone.length === 0 && <p>아직 목표가 없습니다.</p>}
           {goals.length > 0 && (
             <ul className="goal-list">
               {goals.map((goal) => (
@@ -293,6 +344,7 @@ export function Goals(props: GoalsProps) {
             version={version}
             suggestion={form.suggestion}
             isShown={openForm === form.key}
+            onWork={(work) => setWork(form.key, work)}
             onCreated={(goal, dates) => created(form, goal, dates)}
             onChange={onChange}
             onClose={() => close("new")}

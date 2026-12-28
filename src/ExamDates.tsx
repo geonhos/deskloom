@@ -61,9 +61,14 @@ const toResult = (answer: Answer, added: string[]): Result =>
         }),
       };
 
-/** A search for the dates of an exam and its result, which stays until another one replaces it. */
-export function useExamSearch(start?: FoundDates) {
+/**
+ * A search for the dates of an exam and its result, which stays until another one replaces it. It is
+ * for the title of the goal, unless there is a `name`.
+ */
+export function useExamSearch(start?: FoundDates, name?: string) {
   const call = useCall(cancelExamSearch);
+  /** What the user made of the name. */
+  const [typed, setTyped] = useState(name);
   const [result, setResult] = useState<Result | undefined>(start?.found);
   /** The dates of all searches that are in the calendar. */
   const [added, setAdded] = useState(start?.added ?? []);
@@ -143,6 +148,8 @@ export function useExamSearch(start?: FoundDates) {
 
   return {
     ...call,
+    typed,
+    setTyped,
     find,
     begin,
     cancel,
@@ -160,13 +167,18 @@ export function useExamSearch(start?: FoundDates) {
 }
 
 /** The last day of a new goal, which the day of an exam can become. */
-type GoalEnd = { day: string; isBusy: boolean; onChange: (day: string) => void };
+type GoalEnd = {
+  day: string;
+  isBusy: boolean;
+  /** Whether a change also asks Claude for the plan. */
+  asksForPlan: boolean;
+  onChange: (day: string) => void;
+};
 
 type ExamDatesProps = {
   exam: ReturnType<typeof useExamSearch>;
-  /** Of the goal. The search starts from it, unless `name` is there. */
+  /** Of the goal. */
   title: string;
-  name?: string;
   version: number;
   /** The calendar or the access to it can be different now. */
   onChange: () => void;
@@ -178,16 +190,14 @@ type ExamDatesProps = {
 /** Not a form, because it can be part of one. */
 export function ExamDates(props: ExamDatesProps) {
   const { exam, title, version, onChange, goalEnd, isSaving = false } = props;
-  const { isAsking, isAdding, note, error, result, found, focusRequest } = exam;
-  /** What the user made of the name. */
-  const [typed, setTyped] = useState(props.name);
+  const { isAsking, isAdding, note, error, result, found, focusRequest, setTyped } = exam;
   const [openError, setOpenError] = useState<unknown>();
   // Those of other goals stay mounted while they are hidden.
   const id = useId();
   const part = useRef<HTMLElement>(null);
   const findButton = useRef<HTMLButtonElement>(null);
   const resultStart = useRef<HTMLParagraphElement & HTMLHeadingElement>(null);
-  const name = typed ?? title;
+  const name = exam.typed ?? title;
   const isBusy = isAsking || isAdding || isSaving;
 
   useEffect(() => {
@@ -408,8 +418,11 @@ function DateRow(props: DateRowProps) {
 function UseAsEnd({ day, goalEnd }: { day: string; goalEnd: GoalEnd }) {
   const isUsed = goalEnd.day === day;
   const isDisabled = isUsed || goalEnd.isBusy;
-  let label = `${formatDate(day)}을 끝낼 날짜로 쓰기`;
-  if (goalEnd.day) label = `끝낼 날짜를 ${formatDate(goalEnd.day)}에서 ${formatDate(day)}로 바꾸기`;
+  const [set, change] = goalEnd.asksForPlan
+    ? ["로 정하고 계획 받기", "바꾸고 계획 받기"]
+    : ["을 끝낼 날짜로 쓰기", "바꾸기"];
+  let label = `${formatDate(day)}${set}`;
+  if (goalEnd.day) label = `끝낼 날짜를 ${formatDate(goalEnd.day)}에서 ${formatDate(day)}로 ${change}`;
   if (isUsed) label = `끝낼 날짜: ${formatDate(day)}`;
   return (
     <button

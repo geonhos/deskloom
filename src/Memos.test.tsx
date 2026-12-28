@@ -1676,7 +1676,7 @@ test("a save that succeeds takes the old error away, also when newer text waits"
   expect(editorText()).toContain("저장하는 중");
 });
 
-const tidyOf = (revision: string) => ["tidy_memo", { id: "a", revision }];
+const tidyOf = (revision: string) => ["tidy_memo", { id: "a", revision, automatic: false }];
 const undoOf = (revision: string) => ["undo_tidy", { id: "a", revision }];
 const panel = () => document.querySelector(".tidy");
 const heading = () => document.querySelector(".editor h2")!.textContent;

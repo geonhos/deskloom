@@ -12,6 +12,8 @@ type NewGoalProps = {
   /** What the form starts from. The first look at it also starts what it is for. */
   suggestion?: GoalSuggestion;
   isShown: boolean;
+  /** Tells what is here now, or nothing if it is as untouched as at the start. */
+  onWork: (work?: FormWork) => void;
   /** The dates of the exam go along, with those that are in the calendar already. */
   onCreated: (goal: Goal, dates?: FoundDates) => void;
   /** The calendar or the access to it can be different now. */
@@ -19,17 +21,22 @@ type NewGoalProps = {
   onClose: () => void;
 };
 
+/** What a form holds. Without `isUnsaved`, only a call that runs or failed. */
+export type FormWork = { title: string; isUnsaved: boolean };
+
 /** Stays mounted while hidden, so that the text, a running call and a plan survive. */
 export function NewGoal(props: NewGoalProps) {
-  const { version, suggestion, isShown, onCreated, onChange, onClose } = props;
-  const [fields, setFields] = useState(() => ({
+  const { version, suggestion, isShown, onWork, onCreated, onChange, onClose } = props;
+  const [start] = useState(() => ({
     ...NO_FIELDS,
     title: suggestion?.title ?? "",
     end: suggestion?.endDate ?? "",
   }));
+  const [fields, setFields] = useState(start);
   const proposal = useProposal();
   const { plan, isAsking } = proposal;
-  const exam = useExamSearch();
+  const examName = suggestion?.exam ?? undefined;
+  const exam = useExamSearch(undefined, examName);
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<unknown>();
   // A second click can arrive before the state above is rendered.
@@ -41,6 +48,21 @@ export function NewGoal(props: NewGoalProps) {
   useEffect(() => {
     if (isShown) titleInput.current?.focus();
   }, [isShown]);
+
+  const isEdited = JSON.stringify(fields) !== JSON.stringify(start) || exam.typed !== examName;
+  const isUnsaved = isEdited || plan !== undefined || exam.result !== undefined;
+  const isCalling = isAsking || exam.isAsking;
+  const hasWork =
+    isUnsaved || isCalling || proposal.error !== undefined || exam.error !== undefined;
+  useEffect(() => {
+    onWork(hasWork ? { title: fields.title, isUnsaved } : undefined);
+  }, [hasWork, isUnsaved, fields.title]);
+
+  /** Whether the press on the suggestion can still lead to the request for a plan. Only to one, and
+   * not after the user had anything to do with a plan. */
+  const [mayAsk, setMayAsk] = useState(suggestion !== undefined);
+  // Only what the suggestion said would be sent.
+  const isAsSuggested = fields.title === start.title && !fields.hours && !fields.notes;
 
   // The press on the suggestion asked for it. Only once, whatever the user does with it.
   const isStarted = useRef(false);
@@ -62,6 +84,7 @@ export function NewGoal(props: NewGoalProps) {
   function ask(sent = fields) {
     if (!canSend(sent) || inFlight.current) return;
     setSaveError(undefined);
+    setMayAsk(false);
     void proposal.ask(async (requestId) => proposeGoal(requestId, detailsOf(sent)));
   }
 
@@ -71,17 +94,19 @@ export function NewGoal(props: NewGoalProps) {
     proposal.askButton.current?.focus();
   }
 
-  /** With the date of the exam, a suggested goal has all that its plan needs. */
+  const isReady = canSend(fields);
+  // With the date of the exam, a suggested goal has all that its plan needs.
+  const asksForPlan = mayAsk && isAsSuggested && !isSaving && !exam.isAdding;
+
   function takeEnd(end: string) {
     const next = { ...fields, end };
     setFields(next);
-    if (suggestion && !plan && canSend(next)) askAndShow(next);
+    if (asksForPlan) askAndShow(next);
   }
-
-  const isReady = canSend(fields);
 
   function planByHand() {
     if (!isReady || isAsking) return;
+    setMayAsk(false);
     if (fields.end < today) proposal.setError({ code: "endPassed" });
     else proposal.startEmpty();
   }
@@ -123,13 +148,13 @@ export function NewGoal(props: NewGoalProps) {
         <ExamDates
           exam={exam}
           title={fields.title}
-          name={suggestion?.exam ?? undefined}
           version={version}
           onChange={onChange}
           isSaving={isSaving}
           goalEnd={{
             day: fields.end,
             isBusy: isAsking || isSaving,
+            asksForPlan,
             onChange: takeEnd,
           }}
         />

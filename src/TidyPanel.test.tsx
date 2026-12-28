@@ -142,7 +142,7 @@ test("the first tidy asks for consent, and sends nothing until the user agrees",
   await click("동의하고 정리");
   expect(calls).toEqual([
     ["set_ai_consent", { consent: true }],
-    ["tidy_memo", { id, revision: "saved" }],
+    ["tidy_memo", { id, revision: "saved", automatic: false }],
   ]);
   expect(shown()).toContain("정리했습니다.");
 });
@@ -242,7 +242,7 @@ test("an excluded memo cannot be tidied until it is included again", async () =>
   await act(async () => checkbox().click());
   expect(checkbox().checked).toBe(false);
   await click("정리");
-  expect(calls.at(-1)).toEqual(["tidy_memo", { id, revision: "saved" }]);
+  expect(calls.at(-1)).toEqual(["tidy_memo", { id, revision: "saved", automatic: false }]);
 });
 
 test("after the consent is withdrawn, the next tidy asks again", async () => {

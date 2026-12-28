@@ -3,7 +3,7 @@ import { AfterMemo } from "./AfterMemo.tsx";
 import { formatDay } from "./dates.ts";
 import type { Quick } from "./drafts.ts";
 import { Events } from "./Events.tsx";
-import { Goals, useGoalList, type AskedGoal } from "./Goals.tsx";
+import { Goals, useGoalForms, useGoalList, type AskedGoal } from "./Goals.tsx";
 import type { Memo } from "./memos.ts";
 import { QuickWrite } from "./QuickWrite.tsx";
 import { Todos } from "./Todos.tsx";
@@ -37,6 +37,7 @@ export function Home(props: HomeProps) {
   const { onChange, onGoalSaved, taken } = props;
   const fileVersion = version + changes;
   const goals = useGoalList(fileVersion, onGoalSaved);
+  const forms = useGoalForms();
   const suggested = useSuggestions(fileVersion, onChange);
   const [askedGoal, setAskedGoal] = useState<AskedGoal>();
   const memoBox = useRef<HTMLTextAreaElement>(null);
@@ -46,6 +47,7 @@ export function Home(props: HomeProps) {
     <Goals
       version={fileVersion}
       list={goals}
+      forms={forms}
       asked={askedGoal}
       homeAsked={asked}
       suggestions={suggested.suggestions}
@@ -67,6 +69,10 @@ export function Home(props: HomeProps) {
         auto={auto}
         state={suggested}
         onChange={onChange}
+        hasUnsaved={forms.hasUnsaved}
+        onDismiss={async (id) => {
+          if (await suggested.dismiss(id)) forms.discard(id);
+        }}
         onPlan={(suggestion, opener) => setAskedGoal({ suggestion, opener })}
         memoBox={memoBox}
       />

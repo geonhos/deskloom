@@ -38,9 +38,12 @@ export type Undone = {
 
 export const tidyState = (id: string) => invoke<TidyState>("tidy_state", { id });
 
-/** Sends the memo to the AI and applies the answer. Can take minutes. */
-export const tidyMemo = (id: string, revision: string) =>
-  invoke<Tidied>("tidy_memo", { id, revision });
+/**
+ * Sends the memo to the AI and applies the answer. Can take minutes. One that the user did not ask for
+ * is `automatic`, and fails with `autoTidyOff` once the user turns those off.
+ */
+export const tidyMemo = (id: string, revision: string, automatic: boolean) =>
+  invoke<Tidied>("tidy_memo", { id, revision, automatic });
 
 export const undoTidy = (id: string, revision: string) =>
   invoke<Undone>("undo_tidy", { id, revision });
@@ -62,7 +65,8 @@ export type AutoTidyState = {
 
 export const autoTidyState = () => invoke<AutoTidyState>("auto_tidy_state");
 
-/** Turning it on also gives the consent, whose withdrawal turns it off. */
+/** Turning it on also gives the consent, whose withdrawal turns it off. Turning it off also stops the
+ * automatic tidy that runs. */
 export const setAutoTidy = (on: boolean) => invoke<null>("set_auto_tidy", { on });
 
 const MESSAGES: Record<string, string> = {

@@ -12,7 +12,7 @@ import {
   type AutoTidyState,
 } from "./tidy.ts";
 import type { MemoChange } from "./TidyPanel.tsx";
-import { endRun, onRunStart, runOf, startRun, tidied, undone, type Run } from "./tidyRuns.ts";
+import { onRunStart, runOf, startRun, tidied, undone, type Outcome } from "./tidyRuns.ts";
 import { useLoad } from "./useLoad.ts";
 
 const STORAGE_KEY = "deskloom.autoTidy";
@@ -42,8 +42,8 @@ export type TidyResult = {
   title?: string;
   /** How many todos it added. */
   todos?: number;
-  /** What the undo did, once it is done. */
-  undone?: string;
+  /** What to say in place of that: what the undo did, or that the tidy was stopped. */
+  note?: string;
   error?: unknown;
   /** There is something to undo, also after a tidy that stopped halfway. */
   canUndo?: boolean;
@@ -56,6 +56,11 @@ export type TidyResult = {
 const TAKEN_OUT = ["noConsent", "excluded", "empty", "memoMissing", "duplicateId"];
 /** Another memo can go well all the same. */
 const OF_THE_MEMO = ["conflict", "unusableAnswer", "partlyApplied", "timeout", "alreadyRunning"];
+
+const TURNED_OFF =
+  "‘새 메모를 알아서 정리하기’를 꺼서 이 메모를 정리하지 않았습니다. 이미 보낸 내용은 취소할 수 없습니다.";
+
+const isTurnedOff = (error: unknown) => errorCode(error) === "autoTidyOff";
 
 const isOn = (state: AutoTidyState) => state.available && state.autoTidy === true;
 
@@ -75,13 +80,15 @@ export function useAutoTidy(version: number, onTidied: (change?: MemoChange) => 
   const line = useRef(waiting);
   /** The memo that was saved last, while the user was never asked. */
   const [asked, setAsked] = useState<Memo>();
+  const latestAsked = useRef(asked);
+  useEffect(() => {
+    latestAsked.current = asked;
+  });
   const [running, setRunning] = useState<Memo>();
   const [results, setResults] = useState<TidyResult[]>([]);
   const [lastSaved, setLastSaved] = useState<string>();
   const isWorking = useRef(false);
   const isMounted = useRef(false);
-  /** The action that this started. Others are the user's own, in the panel. */
-  const own = useRef<Run>(undefined);
 
   function setWaiting(change: (ids: string[]) => string[]) {
     line.current = change(line.current);
@@ -108,9 +115,10 @@ export function useAutoTidy(version: number, onTidied: (change?: MemoChange) => 
   useEffect(
     () =>
       onRunStart((id, run) => {
-        if (run === own.current) return;
+        if (run.from === "home") return;
         drop(id);
         close(id);
+        setAsked((memo) => (memo?.id === id ? undefined : memo));
       }),
     [],
   );
@@ -120,24 +128,23 @@ export function useAutoTidy(version: number, onTidied: (change?: MemoChange) => 
     if (state && !isOn(state) && line.current.length > 0) setWaiting(() => []);
   }, [state]);
 
-  function start(id: string, run: Run) {
-    own.current = run;
-    startRun(id, run);
-    return run;
-  }
-
-  /** Tidies those that wait, until one fails for a reason that the others would share. */
+  /**
+   * Tidies those that wait, until one fails for a reason that the others would share. Each turn takes
+   * one out of the line or is the last, so this always ends.
+   */
   async function work() {
     if (isWorking.current) return;
     isWorking.current = true;
     setResults((all) => all.filter((result) => !result.isBlocked));
     while (isMounted.current && line.current.length > 0) {
-      if (!(await tidyNext(line.current[0]))) break;
+      const id = line.current[0];
+      if (!(await tidyNext(id))) break;
+      drop(id);
     }
     isWorking.current = false;
   }
 
-  /** Returns whether to go on with the next one. */
+  /** Returns whether the memo has had its turn. Without that, it and all after it still wait. */
   async function tidyNext(id: string): Promise<boolean> {
     let memo: Memo | undefined;
     try {
@@ -151,28 +158,23 @@ export function useAutoTidy(version: number, onTidied: (change?: MemoChange) => 
         setWaiting(() => []);
         return false;
       }
-      if (!line.current.includes(id)) return true;
-      const other = runOf(id);
-      if (other) {
-        await other.outcome;
-        return true;
-      }
-      if (!memo || !before || before.excluded || before.canUndo) {
-        drop(id);
-        return true;
-      }
+      // The user took it over, or it needs no tidy.
+      if (!line.current.includes(id) || runOf(id)) return true;
+      if (!memo || !before || before.excluded || before.canUndo) return true;
     } catch (error) {
       return fail(id, memo, error);
     }
 
     const { revision } = memo;
-    const call = tidyMemo(id, revision);
-    const outcome = call.then(tidied, (error: unknown) => ({ error }));
-    const run = start(id, { isTidy: true, outcome });
+    const call = tidyMemo(id, revision, true);
+    const outcome = call.then(
+      tidied,
+      (error: unknown): Outcome => (isTurnedOff(error) ? { done: TURNED_OFF } : { error }),
+    );
+    startRun(id, { isTidy: true, from: "home", outcome });
     setRunning(memo);
     try {
       const { memo: changed, todos } = await call;
-      drop(id);
       onTidied({ from: revision, memo: changed });
       const title = titleOf(changed.title, changed.body);
       // The suggestions speak for themselves.
@@ -189,16 +191,18 @@ export function useAutoTidy(version: number, onTidied: (change?: MemoChange) => 
       onTidied(changed && { from: revision, memo: changed });
       return await fail(id, memo, error);
     } finally {
-      endRun(id, run);
       setRunning(undefined);
     }
   }
 
-  /** Returns whether to go on with the next one. */
+  /** Returns the same as `tidyNext`. */
   async function fail(id: string, memo: Memo | undefined, error: unknown): Promise<boolean> {
+    if (isTurnedOff(error)) {
+      put({ id, title: memo && titleOf(memo.title, memo.body), note: TURNED_OFF });
+      return true;
+    }
     const code = errorCode(error) ?? "";
     const isBlocked = !TAKEN_OUT.includes(code) && !OF_THE_MEMO.includes(code);
-    if (!isBlocked) drop(id);
     // A deleted memo fails as a changed one.
     const isGone =
       code === "conflict" &&
@@ -231,8 +235,10 @@ export function useAutoTidy(version: number, onTidied: (change?: MemoChange) => 
   /** The user's first answer. With a yes, it is also about the memo that led to the question. */
   async function answer(on: boolean) {
     await turn(on);
-    if (on && asked) {
-      setWaiting((ids) => [...ids, asked.id]);
+    // The user can have taken it over meanwhile.
+    const memo = latestAsked.current;
+    if (on && memo) {
+      setWaiting((ids) => [...ids, memo.id]);
       void work();
     }
     setAsked(undefined);
@@ -255,18 +261,17 @@ export function useAutoTidy(version: number, onTidied: (change?: MemoChange) => 
       return undoTidy(id, from);
     });
     const outcome = call.then(undone, (error: unknown) => ({ error }));
-    const run = start(id, { isTidy: false, outcome });
+    startRun(id, { isTidy: false, from: "home", outcome });
     put({ ...result, isBusy: true });
     try {
       const { memo } = await call;
       onTidied({ from, memo });
-      put({ id, title: result.title, undone: undone(await call).done });
+      put({ id, title: result.title, note: undone(await call).done });
     } catch (error) {
       const changed = memoOfFailure(error);
       onTidied(changed && { from, memo: changed });
       put({ ...result, error, isBusy: false });
     }
-    endRun(id, run);
   }
 
   return {

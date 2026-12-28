@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { ConfirmButton } from "./ConfirmButton.tsx";
 import { Connect } from "./Connect.tsx";
 import { formatDueDay } from "./dates.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
@@ -17,6 +18,10 @@ type AfterMemoProps = {
   state: SuggestionsState;
   /** The calendar or the access to it can be different now. */
   onChange: () => void;
+  /** Whether a goal that the user began from the suggestion with this id would be lost with it. */
+  hasUnsaved: (id: string) => boolean;
+  /** The user does not want the suggestion with this id. */
+  onDismiss: (id: string) => void;
   /** Gets the button that opens it too, for the way back. */
   onPlan: (suggestion: GoalSuggestion, opener: HTMLElement) => void;
   /** Gets the focus when what was pressed here goes away. */
@@ -24,7 +29,8 @@ type AfterMemoProps = {
 };
 
 /** What a memo leads to, right below the box it was written in. */
-export function AfterMemo({ auto, state, onChange, onPlan, memoBox }: AfterMemoProps) {
+export function AfterMemo(props: AfterMemoProps) {
+  const { auto, state, onChange, hasUnsaved, onDismiss, onPlan, memoBox } = props;
   const { suggestions, unreadable, error, reload, note } = state;
   const [isOpen, setIsOpen] = useState(false);
   const pressed = useRef<Element>(undefined);
@@ -32,7 +38,8 @@ export function AfterMemo({ auto, state, onChange, onPlan, memoBox }: AfterMemoP
   // After each render, because only that takes something away. A user who went elsewhere stays there.
   useEffect(() => {
     if (!pressed.current || pressed.current.isConnected) return;
-    pressed.current = undefined;
+    // The question before an action gives the focus back to its button, which can still go away.
+    pressed.current = document.activeElement?.closest(".after-memo button") ?? undefined;
     if (document.activeElement === document.body) memoBox.current?.focus({ preventScroll: true });
   });
 
@@ -68,6 +75,8 @@ export function AfterMemo({ auto, state, onChange, onPlan, memoBox }: AfterMemoP
               suggestion={suggestion}
               state={state}
               onChange={onChange}
+              isUnsaved={hasUnsaved(suggestion.id)}
+              onDismiss={onDismiss}
               onPlan={onPlan}
             />
           ))}
@@ -165,8 +174,8 @@ function TidyLines({ auto }: { auto: AutoTidy }) {
   );
 }
 
-function textOf({ todos, undone, error, isBlocked }: TidyResult, waiting: number): string {
-  if (undone) return undone;
+function textOf({ todos, note, error, isBlocked }: TidyResult, waiting: number): string {
+  if (note) return note;
   if (error !== undefined) {
     // The tidy itself went well, and only its undo did not.
     if (todos !== undefined) return tidyMessage(error);
@@ -177,9 +186,13 @@ function textOf({ todos, undone, error, isBlocked }: TidyResult, waiting: number
   return todos ? `할 일 ${todos}개를 추가했습니다.` : "추가할 것을 찾지 못했습니다.";
 }
 
-type CardProps = Pick<AfterMemoProps, "state" | "onChange" | "onPlan"> & { suggestion: Suggestion };
+type CardProps = Pick<AfterMemoProps, "state" | "onChange" | "onDismiss" | "onPlan"> & {
+  suggestion: Suggestion;
+  isUnsaved: boolean;
+};
 
-function Card({ suggestion, state, onChange, onPlan }: CardProps) {
+function Card(props: CardProps) {
+  const { suggestion, state, onChange, isUnsaved, onDismiss, onPlan } = props;
   const { id, title } = suggestion;
   const { isBusy, similar, access, error } = state.attempts.get(id) ?? {};
   const isSimilar = similar !== undefined;
@@ -195,15 +208,27 @@ function Card({ suggestion, state, onChange, onPlan }: CardProps) {
         )}
       </div>
       <div className="actions">
-        <button
-          type="button"
-          className="quiet"
-          aria-label={`${title} 넘기기`}
-          aria-disabled={isBusy}
-          onClick={() => void state.dismiss(id)}
-        >
-          넘기기
-        </button>
+        {isUnsaved ? (
+          <ConfirmButton
+            label="넘기기"
+            name={`${title} 넘기기`}
+            isQuiet
+            isBusy={isBusy}
+            onConfirm={() => onDismiss(id)}
+          >
+            작성 중인 목표도 함께 버립니다. 되돌릴 수 없습니다. 넘기시겠습니까?
+          </ConfirmButton>
+        ) : (
+          <button
+            type="button"
+            className="quiet"
+            aria-label={`${title} 넘기기`}
+            aria-disabled={isBusy}
+            onClick={() => onDismiss(id)}
+          >
+            넘기기
+          </button>
+        )}
         {suggestion.kind === "event" ? (
           <button
             type="button"
@@ -234,7 +259,10 @@ function Card({ suggestion, state, onChange, onPlan }: CardProps) {
 
 /** What is sent, and what for. */
 function aboutPlan({ endDate, exam }: GoalSuggestion): string {
-  if (endDate) return `${formatDueDay(endDate)}까지 · 목표 이름과 날짜를 Claude에 보냅니다.`;
-  if (exam) return "시험 이름을 Claude에 보내 웹에서 시험 날짜를 찾고, 계획도 받습니다.";
-  return "끝낼 날짜를 정하면 목표 이름과 함께 Claude에 보냅니다.";
+  const sent = "목표 이름, 끝낼 날짜, 오늘 날짜";
+  if (endDate) return `${formatDueDay(endDate)}까지 · ${sent}를 Claude에 보내 계획을 받습니다.`;
+  if (exam) {
+    return `시험 이름과 오늘 날짜를 Claude에 보내 웹에서 시험 날짜를 찾습니다. 날짜를 고르면 ${sent}도 보내 계획을 받습니다.`;
+  }
+  return `끝낼 날짜를 정하고 계획을 요청하면 ${sent}를 Claude에 보냅니다.`;
 }

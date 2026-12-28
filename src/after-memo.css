@@ -24,7 +24,7 @@
 }
 
 .after-memo .line .actions,
-.after-memo .card .actions {
+.after-memo .card > .actions {
   gap: 4px;
   margin: 0 0 0 auto;
 }
@@ -46,6 +46,15 @@
 .after-memo .card {
   padding: 8px 0;
   border-bottom: 1px solid var(--border-hairline);
+}
+
+/* The question goes below the other button, on a line of its own. */
+.after-memo .card > .actions:has(.confirm) {
+  flex: 1 0 100%;
+}
+
+.after-memo .card .confirm {
+  order: 1;
 }
 
 .after-memo .title {

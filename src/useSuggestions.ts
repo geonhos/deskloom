@@ -33,9 +33,11 @@ export function useSuggestions(version: number, onChange: () => void) {
   /** What became of the last one that is gone. */
   const [note, setNote] = useState<string>();
 
-  /** `action` resolves to why the suggestion stays, or to nothing if it has its answer. */
-  async function run(id: string, action: () => Promise<Attempt | undefined>) {
-    if (inFlight.current.has(id)) return;
+  /** `action` resolves to why the suggestion stays, or to nothing if it has its answer. Returns whether
+   * it is gone. */
+  async function run(id: string, action: () => Promise<Attempt | undefined>): Promise<boolean> {
+    if (inFlight.current.has(id)) return false;
+    let isGone = false;
     inFlight.current.add(id);
     const set = (attempt: Attempt) => setAttempts((all) => new Map(all).set(id, attempt));
     const similar = attempts.get(id)?.similar;
@@ -45,6 +47,7 @@ export function useSuggestions(version: number, onChange: () => void) {
       const attempt = await action();
       set(attempt ?? {});
       if (!attempt) {
+        isGone = true;
         update((list) => ({
           unreadable: list?.unreadable ?? 0,
           suggestions: (list?.suggestions ?? []).filter((other) => other.id !== id),
@@ -55,6 +58,7 @@ export function useSuggestions(version: number, onChange: () => void) {
     }
     inFlight.current.delete(id);
     void reload();
+    return isGone;
   }
 
   const dismiss = (id: string) => run(id, async () => void (await dismissSuggestion(id)));
