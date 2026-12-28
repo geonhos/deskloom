@@ -51,6 +51,57 @@ public struct EventDetails: Codable, Equatable, Sendable {
     /// Nil also for a detached occurrence, which has no rule of its own.
     public let recurrence: Recurrence?
     public let alerts: [Alert]
+    /// Nil if it can be changed here.
+    public let readOnly: ReadOnly?
+}
+
+/// Why an event cannot be changed.
+public enum ReadOnly: String, Codable, Sendable {
+    /// Its calendar takes no changes, as that of the birthdays.
+    case calendar
+    /// It has attendees, and a change can send them messages.
+    case attendees
+}
+
+/// How much of a series a change is for.
+public enum EventSpan: String, Decodable, Sendable {
+    /// Only the occurrence that was seen. Also for an event that does not recur.
+    case this
+    /// That occurrence and all later ones.
+    case future
+}
+
+/// What to change of an event. Nil leaves a part as it is, and an empty text takes it away.
+public struct EventChanges: Decodable, Sendable {
+    public let title: String?
+    public let time: EventTime?
+    public let calendarId: String?
+    public let location: String?
+    public let notes: String?
+
+    public init(
+        title: String? = nil, time: EventTime? = nil, calendarId: String? = nil, location: String? = nil,
+        notes: String? = nil
+    ) {
+        self.title = title
+        self.time = time
+        self.calendarId = calendarId
+        self.location = location
+        self.notes = notes
+    }
+}
+
+/// Asks to change an event if it still is as the user saw it.
+public struct EventEdit: Decodable, Sendable {
+    public let seen: EventDetails
+    public let span: EventSpan
+    public let changes: EventChanges
+}
+
+/// Asks to delete an event if it still is as the user saw it.
+public struct EventDeletion: Decodable, Sendable {
+    public let seen: EventDetails
+    public let span: EventSpan
 }
 
 /// How a series repeats. Lists that are empty limit nothing.
@@ -150,14 +201,19 @@ public struct NewEvent: Decodable, Sendable {
     public let time: EventTime
     /// The calendar the user chose, if any.
     public let calendarId: String?
+    public let location: String?
     public let notes: String?
     /// A web address.
     public let url: String?
 
-    public init(title: String, time: EventTime, calendarId: String? = nil, notes: String? = nil, url: String? = nil) {
+    public init(
+        title: String, time: EventTime, calendarId: String? = nil, location: String? = nil, notes: String? = nil,
+        url: String? = nil
+    ) {
         self.title = title
         self.time = time
         self.calendarId = calendarId
+        self.location = location
         self.notes = notes
         self.url = url
     }
@@ -212,7 +268,9 @@ public struct CalendarDay: Hashable, Sendable {
 
 public struct CalendarError: Error, Codable, Equatable, Sendable {
     public enum Code: String, Codable, Sendable {
-        case invalidRange, rangeTooLong, invalidInput, notAuthorized, noReminderList, noCalendar, conflict, timedOut
+        case invalidRange, rangeTooLong, invalidInput, notAuthorized, noReminderList, noCalendar, conflict, readOnly, seriesDays
+        case attendees
+        case timedOut
         case eventKit, `internal`
     }
 

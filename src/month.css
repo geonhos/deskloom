@@ -127,6 +127,32 @@
   font-size: 13px;
 }
 
+.read-only {
+  padding-bottom: 12px;
+  font-size: 13px;
+}
+
+/* The button that deletes, away from the other one. */
+.event-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 12px;
+}
+
+/* One thing at a time. */
+.event-actions:has(.confirm) > button {
+  display: none;
+}
+
+.edit h3 {
+  margin: 8px 0;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
 @media (max-width: 600px) {
   /* Seven targets of 44px, also where the margins of the page have to give way for them. */
   .month {
@@ -134,30 +160,28 @@
     margin-inline: min(0px, (100% - 308px) / 2);
   }
 
-  .month-head button {
-    min-width: 44px;
-    height: 44px;
-  }
-
-  .calendar .more button,
-  .event {
-    min-height: 44px;
-  }
-
-  .calendar .link {
-    margin: -11px 0;
-    padding: 11px 0;
+  .event-form .due-time select {
+    padding: 0 2px;
   }
 }
 
-@media (pointer: coarse) {
-  .month-head button {
+/* For a finger. */
+@media (max-width: 600px), (pointer: coarse) {
+  .month-head button,
+  .calendar .more button,
+  .event-form button,
+  .event-actions button {
     min-width: 44px;
     height: 44px;
   }
 
-  .event {
+  .event,
+  .event-form .check {
     min-height: 44px;
+  }
+
+  .event-form :is(input:not([type="checkbox"]), select) {
+    height: 44px;
   }
 
   .calendar .link {

@@ -25,6 +25,15 @@ pub trait CalendarProvider: Send + Sync {
     fn event_calendars(&self) -> Result<Vec<EventCalendar>, CalendarError>;
     /// Fails with [`ErrorCode::NoCalendar`] if the chosen calendar is gone, or if there is none.
     fn add_event(&self, event: &NewEvent) -> Result<Event, CalendarError>;
+    /// Fails with [`ErrorCode::Conflict`] and changes nothing if the occurrence is not exactly as it
+    /// was seen any more, and with [`ErrorCode::ReadOnly`] if it has a [`ReadOnly`]. An `external_id`
+    /// that changed does not matter. For [`EventSpan::Future`] it fails with [`ErrorCode::Attendees`] if
+    /// a later occurrence has attendees. Then a new start moves all later occurrences by as many days
+    /// and to the same clock time, and also the end of the series. Fails with [`ErrorCode::SeriesDays`]
+    /// if one of them could be lost or added in that way.
+    fn edit_event(&self, edit: &EventEdit) -> Result<(), CalendarError>;
+    /// Fails like [`Self::edit_event`]. Nothing brings the event back.
+    fn delete_event(&self, deletion: &EventDeletion) -> Result<(), CalendarError>;
     fn incomplete_reminders(&self) -> Result<Vec<Reminder>, CalendarError>;
     /// The lists that take new reminders. One of them is the default, unless there are none.
     fn reminder_lists(&self) -> Result<Vec<ReminderList>, CalendarError>;
@@ -146,6 +155,18 @@ pub struct EventDetails {
     /// `None` also for a changed occurrence, which has no rule of its own.
     pub recurrence: Option<Recurrence>,
     pub alerts: Vec<Alert>,
+    /// `None` if it can be changed here.
+    pub read_only: Option<ReadOnly>,
+}
+
+/// Why an event cannot be changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReadOnly {
+    /// Its calendar takes no changes, as that of the birthdays.
+    Calendar,
+    /// It has attendees, and a change can send them messages.
+    Attendees,
 }
 
 /// How a series repeats. Lists that are empty limit nothing.
@@ -191,6 +212,111 @@ pub enum Alert {
     },
     /// On arriving at or leaving a place.
     Place,
+}
+
+/// How much of a series a change is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EventSpan {
+    /// Only the occurrence that was seen. Also for an event that does not recur.
+    This,
+    /// That occurrence and all later ones.
+    Future,
+}
+
+/// What to change of an event. `None` leaves a part as it is, and an empty text takes it away.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventChanges {
+    pub title: Option<String>,
+    pub time: Option<EventTime>,
+    pub calendar_id: Option<String>,
+    pub location: Option<String>,
+    pub notes: Option<String>,
+}
+
+/// A validated change of the event that the user saw. A new title and a new time are as in
+/// [`NewEvent`], but the time zone can also be the one that the event has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EventEdit {
+    seen: EventDetails,
+    span: EventSpan,
+    changes: EventChanges,
+}
+
+impl EventEdit {
+    pub fn new(
+        seen: EventDetails,
+        span: EventSpan,
+        changes: EventChanges,
+    ) -> Result<Self, CalendarError> {
+        check_span(&seen, span)?;
+        let is_single = seen.event.is_recurring && span == EventSpan::This;
+        if is_single && changes.calendar_id.is_some() {
+            return Err(invalid(
+                "one occurrence cannot leave the calendar of its series",
+            ));
+        }
+        let zone = match &seen.event.time {
+            EventTime::Timed { time_zone, .. } => time_zone.as_deref(),
+            EventTime::AllDay { .. } => None,
+        };
+        let changes = EventChanges {
+            title: changes.title.as_deref().map(valid_title).transpose()?,
+            time: changes
+                .time
+                .map(|time| valid_time(time, zone))
+                .transpose()?,
+            ..changes
+        };
+        Ok(Self {
+            seen,
+            span,
+            changes,
+        })
+    }
+
+    pub fn seen(&self) -> &EventDetails {
+        &self.seen
+    }
+
+    pub fn span(&self) -> EventSpan {
+        self.span
+    }
+
+    pub fn changes(&self) -> &EventChanges {
+        &self.changes
+    }
+}
+
+/// A validated deletion of the event that the user saw.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EventDeletion {
+    seen: EventDetails,
+    span: EventSpan,
+}
+
+impl EventDeletion {
+    pub fn new(seen: EventDetails, span: EventSpan) -> Result<Self, CalendarError> {
+        check_span(&seen, span)?;
+        Ok(Self { seen, span })
+    }
+
+    pub fn seen(&self) -> &EventDetails {
+        &self.seen
+    }
+
+    pub fn span(&self) -> EventSpan {
+        self.span
+    }
+}
+
+/// A changed occurrence is no part of the later ones any more, and an event without a rule has none.
+fn check_span(seen: &EventDetails, span: EventSpan) -> Result<(), CalendarError> {
+    if span == EventSpan::Future && seen.recurrence.is_none() {
+        return Err(invalid("the event has no later occurrences"));
+    }
+    Ok(())
 }
 
 /// Tells the occurrences of a recurring event apart.
@@ -367,55 +493,18 @@ pub struct NewEvent {
     title: String,
     time: EventTime,
     calendar_id: Option<String>,
+    location: Option<String>,
     notes: Option<String>,
     url: Option<String>,
 }
 
 impl NewEvent {
     pub fn new(title: &str, time: EventTime) -> Result<Self, CalendarError> {
-        let invalid = |message: &str| CalendarError::new(ErrorCode::InvalidInput, message);
-        let title = title.trim();
-        if title.is_empty() {
-            return Err(invalid("the title must not be empty"));
-        }
-        let (time, years) = match time {
-            EventTime::Timed {
-                start,
-                end,
-                time_zone,
-            } => {
-                let (start, end) = (start.trunc_subsecs(0), end.trunc_subsecs(0));
-                if end <= start {
-                    return Err(invalid("the event must end after it starts"));
-                }
-                if !time_zone.as_deref().is_none_or(looks_like_iana) {
-                    return Err(invalid("not an IANA time zone name"));
-                }
-                let years = [start.year(), end.year()];
-                let time = EventTime::Timed {
-                    start,
-                    end,
-                    time_zone,
-                };
-                (time, years)
-            }
-            EventTime::AllDay {
-                first_day,
-                last_day,
-            } => {
-                if last_day < first_day {
-                    return Err(invalid("the last day must not be before the first"));
-                }
-                (time, [first_day.year(), last_day.year()])
-            }
-        };
-        if !years.iter().all(|year| (1..=9999).contains(year)) {
-            return Err(invalid("the years must be from 1 to 9999"));
-        }
         Ok(Self {
-            title: title.to_owned(),
-            time,
+            title: valid_title(title)?,
+            time: valid_time(time, None)?,
             calendar_id: None,
+            location: None,
             notes: None,
             url: None,
         })
@@ -427,6 +516,10 @@ impl NewEvent {
             calendar_id,
             ..self
         }
+    }
+
+    pub fn with_location(self, location: Option<String>) -> Self {
+        Self { location, ..self }
     }
 
     pub fn with_notes(self, notes: Option<String>) -> Self {
@@ -456,6 +549,10 @@ impl NewEvent {
         self.calendar_id.as_deref()
     }
 
+    pub fn location(&self) -> Option<&str> {
+        self.location.as_deref()
+    }
+
     pub fn notes(&self) -> Option<&str> {
         self.notes.as_deref()
     }
@@ -463,6 +560,58 @@ impl NewEvent {
     pub fn url(&self) -> Option<&str> {
         self.url.as_deref()
     }
+}
+
+fn invalid(message: &str) -> CalendarError {
+    CalendarError::new(ErrorCode::InvalidInput, message)
+}
+
+fn valid_title(title: &str) -> Result<String, CalendarError> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(invalid("the title must not be empty"));
+    }
+    Ok(title.to_owned())
+}
+
+/// `known_zone` is the name of a time zone that is accepted in any form.
+fn valid_time(time: EventTime, known_zone: Option<&str>) -> Result<EventTime, CalendarError> {
+    let (time, years) = match time {
+        EventTime::Timed {
+            start,
+            end,
+            time_zone,
+        } => {
+            let (start, end) = (start.trunc_subsecs(0), end.trunc_subsecs(0));
+            if end <= start {
+                return Err(invalid("the event must end after it starts"));
+            }
+            let is_valid = |name: &str| looks_like_iana(name) || known_zone == Some(name);
+            if !time_zone.as_deref().is_none_or(is_valid) {
+                return Err(invalid("not an IANA time zone name"));
+            }
+            let years = [start.year(), end.year()];
+            let time = EventTime::Timed {
+                start,
+                end,
+                time_zone,
+            };
+            (time, years)
+        }
+        EventTime::AllDay {
+            first_day,
+            last_day,
+        } => {
+            if last_day < first_day {
+                return Err(invalid("the last day must not be before the first"));
+            }
+            (time, [first_day.year(), last_day.year()])
+        }
+    };
+    if !years.iter().all(|year| (1..=9999).contains(year)) {
+        return Err(invalid("the years must be from 1 to 9999"));
+    }
+    Ok(time)
 }
 
 fn is_web_address(url: &str) -> bool {
@@ -590,6 +739,12 @@ pub enum ErrorCode {
     NoCalendar,
     /// The item is gone or is not as the user saw it.
     Conflict,
+    /// The event cannot be changed here. See [`ReadOnly`].
+    ReadOnly,
+    /// A later occurrence that the change would reach has attendees, or that cannot be known.
+    Attendees,
+    /// The rule of a series cannot follow it to its new time, as one for the last Friday of the month.
+    SeriesDays,
     TimedOut,
     EventKit,
     Internal,
@@ -745,6 +900,104 @@ mod tests {
             let error = NewEvent::new(title, time.clone()).unwrap_err();
             assert_eq!(error.code, ErrorCode::InvalidInput, "{title:?} {time:?}");
         }
+    }
+
+    fn seen(recurrence: Option<Recurrence>, zone: &str) -> EventDetails {
+        EventDetails {
+            event: Event {
+                id: "id".into(),
+                external_id: None,
+                title: "회의".into(),
+                calendar_name: "업무".into(),
+                time: EventTime::Timed {
+                    start: at("2026-03-10T01:00:00Z"),
+                    end: at("2026-03-10T02:00:00Z"),
+                    time_zone: Some(zone.into()),
+                },
+                occurrence_date: Moment::Instant(at("2026-03-10T01:00:00Z")),
+                is_detached: false,
+                is_recurring: recurrence.is_some(),
+                url: None,
+            },
+            calendar_id: "a".into(),
+            location: None,
+            notes: None,
+            link: None,
+            recurrence,
+            alerts: vec![],
+            read_only: None,
+        }
+    }
+
+    fn weekly() -> Option<Recurrence> {
+        Some(Recurrence {
+            every: Repeat::Weekly,
+            interval: 1,
+            weekdays: vec![],
+            month_days: vec![],
+            months: vec![],
+            has_more: false,
+            until: None,
+            count: None,
+        })
+    }
+
+    #[test]
+    fn a_change_is_checked_like_a_new_event_and_only_a_series_has_later_occurrences() {
+        let time = |zone: &str| EventChanges {
+            time: Some(EventTime::Timed {
+                start: at("2026-03-10T03:00:00Z"),
+                end: at("2026-03-10T04:00:00Z"),
+                time_zone: Some(zone.into()),
+            }),
+            ..Default::default()
+        };
+        let title = |title: &str| EventChanges {
+            title: Some(title.into()),
+            ..Default::default()
+        };
+        let calendar = EventChanges {
+            calendar_id: Some("b".into()),
+            ..Default::default()
+        };
+        let once = || seen(None, "GMT+0900");
+        let series = || seen(weekly(), "Asia/Seoul");
+        let detached = || {
+            let mut occurrence = seen(None, "Asia/Seoul");
+            occurrence.event.is_recurring = true;
+            occurrence.event.is_detached = true;
+            occurrence
+        };
+        use EventSpan::{Future, This};
+        let accepted = [
+            (once(), This, title("점검")),
+            // The zone that it has, although a new event could not have it.
+            (once(), This, time("GMT+0900")),
+            (once(), This, time("Asia/Seoul")),
+            (once(), This, calendar.clone()),
+            (series(), This, title("점검")),
+            (series(), Future, calendar.clone()),
+            (detached(), This, title("점검")),
+        ];
+        for (seen, span, changes) in accepted {
+            let edit = EventEdit::new(seen, span, changes.clone()).unwrap();
+            assert_eq!(edit.changes(), &changes);
+        }
+        let rejected = [
+            (once(), This, title(" ")),
+            (once(), This, time("PST")),
+            (once(), Future, title("점검")),
+            // It would leave its series.
+            (series(), This, calendar.clone()),
+            (detached(), This, calendar),
+            (detached(), Future, title("점검")),
+        ];
+        for (seen, span, changes) in rejected {
+            let error = EventEdit::new(seen, span, changes.clone()).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidInput, "{span:?} {changes:?}");
+        }
+        assert!(EventDeletion::new(series(), Future).is_ok());
+        assert!(EventDeletion::new(once(), Future).is_err());
     }
 
     #[test]

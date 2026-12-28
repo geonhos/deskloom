@@ -321,8 +321,8 @@ mod tests {
 
     use super::*;
     use crate::calendar::{
-        Access, AccessKind, CalendarError, ErrorCode, EventCalendar, EventDetails, Moment,
-        NewEvent, NewReminder, ReminderList,
+        Access, AccessKind, CalendarError, ErrorCode, EventCalendar, EventDeletion, EventDetails,
+        EventEdit, Moment, NewEvent, NewReminder, ReminderList,
     };
     use crate::fake::FakeCalendar;
 
@@ -566,6 +566,12 @@ mod tests {
             unreachable!()
         }
         fn add_event(&self, _: &NewEvent) -> Result<Event, CalendarError> {
+            unreachable!()
+        }
+        fn edit_event(&self, _: &EventEdit) -> Result<(), CalendarError> {
+            unreachable!()
+        }
+        fn delete_event(&self, _: &EventDeletion) -> Result<(), CalendarError> {
             unreachable!()
         }
         fn reminder_lists(&self) -> Result<Vec<ReminderList>, CalendarError> {

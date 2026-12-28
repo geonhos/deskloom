@@ -60,8 +60,11 @@ extension CalendarDay {
     func midnight(after days: Int, in local: TimeZone) -> Date {
         let calendar = Calendar.gregorian(in: local)
         // Noon exists on every day, midnight does not.
-        let noon = calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
-        return calendar.startOfDay(for: calendar.date(byAdding: .day, value: days, to: noon)!)
+        return calendar.startOfDay(for: calendar.date(byAdding: .day, value: days, to: noon(in: local))!)
+    }
+
+    func noon(in local: TimeZone) -> Date {
+        Calendar.gregorian(in: local).date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
     }
 }
 
@@ -134,10 +137,7 @@ extension NewEvent {
     func validated(local: TimeZone) throws -> (
         title: String, start: Date, end: Date, isAllDay: Bool, timeZone: TimeZone?, url: URL?
     ) {
-        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else {
-            throw CalendarError(.invalidInput, "the title must not be empty")
-        }
+        let title = try trimmedTitle(title)
         var link: URL?
         if let url {
             guard let parsed = URL(string: url), ["http", "https"].contains(parsed.scheme?.lowercased()),
@@ -147,19 +147,240 @@ extension NewEvent {
             }
             link = parsed
         }
-        switch time {
+        let time = try time.validated(local: local)
+        return (title, time.start, time.end, time.isAllDay, time.timeZone, link)
+    }
+}
+
+private func trimmedTitle(_ title: String) throws -> String {
+    let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !title.isEmpty else {
+        throw CalendarError(.invalidInput, "the title must not be empty")
+    }
+    return title
+}
+
+extension EventTime {
+    /// What to put into an EventKit event, or throws `invalidInput`. `known` is a time zone that is
+    /// accepted whatever its name is.
+    func validated(local: TimeZone, known: TimeZone? = nil) throws -> (
+        start: Date, end: Date, isAllDay: Bool, timeZone: TimeZone?
+    ) {
+        switch self {
         case .timed(let start, let end, let identifier):
             guard end > start else {
                 throw CalendarError(.invalidInput, "the event must end after it starts")
             }
-            return (title, start, end, false, try identifier.map(namedTimeZone), link)
+            let timeZone = try identifier.map { $0 == known?.identifier ? known! : try namedTimeZone($0) }
+            return (start, end, false, timeZone)
         case .allDay(let firstDay, let lastDay):
             let start = firstDay.midnight(after: 0, in: local)
             let end = lastDay.midnight(after: 1, in: local).addingTimeInterval(-1)
             guard end > start else {
                 throw CalendarError(.invalidInput, "the last day must not be before the first")
             }
-            return (title, start, end, true, nil, link)
+            return (start, end, true, nil)
+        }
+    }
+}
+
+extension EventDetails {
+    /// Whether this still is what the user saw. The external identifier does not count, because a
+    /// sync can set a new one. The address is in `link`. That it is read only has its own error.
+    func isUnchanged(since seen: EventDetails) -> Bool {
+        event.isSameOccurrence(as: seen.event) && event.title == seen.event.title
+            && event.calendarName == seen.event.calendarName && event.isDetached == seen.event.isDetached
+            && event.isRecurring == seen.event.isRecurring && calendarId == seen.calendarId
+            && location == seen.location && notes == seen.notes && link == seen.link
+            && recurrence == seen.recurrence && alerts == seen.alerts
+    }
+
+    /// Throws unless this still is what the user saw and can be changed.
+    func check(against seen: EventDetails) throws {
+        guard isUnchanged(since: seen) else {
+            throw CalendarError(.conflict, "the event changed since it was read")
+        }
+        if let readOnly {
+            throw CalendarError(.readOnly, "the event is read only because of its \(readOnly.rawValue)")
+        }
+    }
+
+    /// A detached occurrence is no part of the later ones, and an event without a rule has none.
+    func check(_ span: EventSpan) throws {
+        guard span == .this || recurrence != nil else {
+            throw CalendarError(.invalidInput, "the event has no later occurrences")
+        }
+    }
+}
+
+extension ReadOnly {
+    init?(calendarTakesEvents: Bool, hasAttendees: Bool) {
+        if !calendarTakesEvents {
+            self = .calendar
+        } else if hasAttendees {
+            self = .attendees
+        } else {
+            return nil
+        }
+    }
+}
+
+extension EventChanges {
+    /// Puts the changes into an event, but not its calendar, and saves nothing.
+    func apply(to event: EKEvent, span: EventSpan, local: TimeZone) throws {
+        if let title { event.title = try trimmedTitle(title) }
+        if let time {
+            let known = event.isAllDay ? nil : event.timeZone
+            let valid = try time.validated(local: local, known: known)
+            if span == .future {
+                let new = Timetable(
+                    start: valid.start, isAllDay: valid.isAllDay, timeZone: valid.timeZone, local: local)
+                try fitRule(of: event, to: new, local: local)
+            }
+            event.isAllDay = valid.isAllDay
+            event.startDate = valid.start
+            event.endDate = valid.end
+            event.timeZone = valid.timeZone
+        }
+        if let location { event.location = location.isEmpty ? nil : location }
+        if let notes { event.notes = notes.isEmpty ? nil : notes }
+    }
+
+    /// Makes the rule of a series fit its new time, which the event does not have yet. After that the
+    /// series has as many occurrences as before, each moved by the same number of days and to the new
+    /// clock time. Throws `seriesDays` if that is not certain.
+    private func fitRule(of event: EKEvent, to new: Timetable, local: TimeZone) throws {
+        let old = Timetable(event, local: local)
+        let rules = event.recurrenceRules ?? []
+        // A new length or title is no reason to touch the rule.
+        guard new != old, let rule = rules.first, let recurrence = Recurrence(rules, local: local) else { return }
+        let refusal = CalendarError(.seriesDays, "the rule cannot follow the series to its new time")
+        guard rules.count == 1 else { throw refusal }
+
+        let days = old.firstDay.days(until: new.firstDay)
+        if days != 0 {
+            // A series that is counted would begin to count again. Days that a rule names do not move
+            // along, but those that say no more than the start can be left out.
+            guard recurrence.count == nil, recurrence.namesOnlyStart(old.firstDay),
+                recurrence.movesEvenly(from: old.firstDay, by: days)
+            else { throw refusal }
+        }
+        var end = rule.recurrenceEnd
+        if let date = end?.endDate {
+            let lastDay = old.lastDay(by: date)
+            // The end means something else in another time zone, and for whole days.
+            guard old.isSameKind(as: new), old.firstDay.days(until: lastDay) >= 0 else { throw refusal }
+            end = EKRecurrenceEnd(end: new.end(of: lastDay.adding(days)))
+        }
+        if days != 0 && recurrence.namesDays {
+            event.recurrenceRules = [
+                EKRecurrenceRule(recurrenceWith: rule.frequency, interval: rule.interval, end: end)
+            ]
+        } else if end?.endDate != nil {
+            rule.recurrenceEnd = end
+            event.recurrenceRules = [rule]
+            // EventKit turns a rule for the 31st that leaves out the short months into one that does not.
+            guard Recurrence(event.recurrenceRules ?? [], local: local)?.monthDays == recurrence.monthDays
+            else { throw refusal }
+        }
+    }
+}
+
+/// When the occurrences of a series start: at a clock time in a time zone of its own, or with the
+/// days of the device. All days here are those of that time zone.
+struct Timetable: Equatable {
+    private let isAllDay: Bool
+    /// Nil for a floating series, which follows the clocks of the device.
+    private let named: TimeZone?
+    private let zone: TimeZone
+    let firstDay: CalendarDay
+    private let clock: DateComponents
+
+    init(start: Date, isAllDay: Bool, timeZone: TimeZone?, local: TimeZone) {
+        self.isAllDay = isAllDay
+        named = isAllDay ? nil : timeZone
+        zone = named ?? local
+        firstDay = CalendarDay(containing: start, in: zone)
+        // Without parts of a second, which do not come back from the screen.
+        clock =
+            isAllDay
+            ? DateComponents() : Calendar.gregorian(in: zone).dateComponents([.hour, .minute, .second], from: start)
+    }
+
+    func isSameKind(as other: Timetable) -> Bool {
+        isAllDay == other.isAllDay && named?.identifier == other.named?.identifier
+    }
+
+    /// The last day on which an occurrence starts by `end`.
+    func lastDay(by end: Date) -> CalendarDay {
+        let day = CalendarDay(containing: end, in: zone)
+        return start(on: day) <= end ? day : day.adding(-1)
+    }
+
+    func start(on day: CalendarDay) -> Date {
+        if isAllDay { return day.midnight(after: 0, in: zone) }
+        var parts = clock
+        (parts.year, parts.month, parts.day) = (day.year, day.month, day.day)
+        return Calendar.gregorian(in: zone).date(from: parts)!
+    }
+
+    /// An end for a series whose last occurrence is on this day.
+    func end(of day: CalendarDay) -> Date { day.lastStart(isAllDay: isAllDay, in: zone) }
+}
+
+extension Timetable {
+    init(_ event: EKEvent, local: TimeZone) {
+        self.init(start: event.startDate, isAllDay: event.isAllDay, timeZone: event.timeZone, local: local)
+    }
+}
+
+extension CalendarDay {
+    func adding(_ days: Int) -> CalendarDay {
+        CalendarDay(containing: midnight(after: days, in: .gmt), in: .gmt)
+    }
+
+    func days(until other: CalendarDay) -> Int {
+        let day: TimeInterval = 86_400
+        return Int((other.noon(in: .gmt).timeIntervalSince(noon(in: .gmt)) / day).rounded())
+    }
+
+    /// A moment that lets a series still take place on this day, but not on the next one.
+    func lastStart(isAllDay: Bool, in zone: TimeZone) -> Date {
+        // An all-day series can be saved with its last day in UTC, and noon is on the same day there in
+        // nearly every time zone.
+        isAllDay ? noon(in: zone) : midnight(after: 1, in: zone).addingTimeInterval(-1)
+    }
+}
+
+extension Recurrence {
+    var namesDays: Bool { hasMore || !weekdays.isEmpty || !monthDays.isEmpty || !months.isEmpty }
+
+    /// Whether the rule would mean the same without its days for an event that starts on this day.
+    func namesOnlyStart(_ start: CalendarDay) -> Bool {
+        let weekday = Calendar.gregorian(in: .gmt).component(.weekday, from: start.noon(in: .gmt)) - 1
+        let isSameDay = monthDays.isEmpty || monthDays == [start.day]
+        if hasMore { return false }
+        return switch every {
+        case .daily: !namesDays
+        case .weekly:
+            monthDays.isEmpty && months.isEmpty && (weekdays.isEmpty || weekdays == [Weekday(weekday: weekday, week: 0)])
+        case .monthly: weekdays.isEmpty && months.isEmpty && isSameDay
+        case .yearly: weekdays.isEmpty && (months.isEmpty || months == [start.month]) && isSameDay
+        }
+    }
+
+    /// Whether all occurrences move by as many days as the first one. The 31st is not in every month, and
+    /// the days from the 27th of February to the 6th of March are not as many in every year.
+    func movesEvenly(from start: CalendarDay, by days: Int) -> Bool {
+        switch every {
+        case .daily, .weekly: return true
+        case .monthly: return start.day <= 28 && (1...28).contains(start.day + days)
+        case .yearly:
+            // One of four years in a row is a leap year.
+            let moved = (2001...2004).map { year in
+                CalendarDay(String(format: "%04d-%02d-%02d", year, start.month, start.day))?.adding(days)
+            }
+            return moved.allSatisfy { $0 != nil && $0?.month == moved[0]?.month && $0?.day == moved[0]?.day }
         }
     }
 }

@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import { ignoreHeldKey } from "./keys.ts";
+import { Question, type Answer } from "./Question.tsx";
 
 type ConfirmButtonProps = {
   label: string;
@@ -10,6 +11,8 @@ type ConfirmButtonProps = {
   isBusy?: boolean;
   isQuiet?: boolean;
   onConfirm: () => void;
+  /** In place of the one answer that has the label and confirms. */
+  answers?: Answer[];
   /** The question. */
   children: ReactNode;
 };
@@ -20,6 +23,7 @@ type ConfirmButtonProps = {
  */
 export function ConfirmButton(props: ConfirmButtonProps) {
   const { label, name = label, seen = "", isBusy, isQuiet, onConfirm, children } = props;
+  const { answers = [{ label, run: onConfirm }] } = props;
   /** What the question is about, while there is one. */
   const [asked, setAsked] = useState<string>();
   const hadFocus = useRef(false);
@@ -55,7 +59,7 @@ export function ConfirmButton(props: ConfirmButtonProps) {
   }
 
   return (
-    <div
+    <Question
       ref={(node) => {
         hadFocus.current = false;
         // Also when a change of what it is about closes the question.
@@ -63,34 +67,18 @@ export function ConfirmButton(props: ConfirmButtonProps) {
           if (node?.contains(document.activeElement)) hadFocus.current = true;
         };
       }}
-      className="confirm"
-      role="group"
-      aria-label={`${name} 확인`}
-      onKeyDown={(event) => {
-        ignoreHeldKey(event);
-        if (event.key !== "Escape") return;
-        // Only the question closes, and not the row that it is in.
-        event.stopPropagation();
-        close();
-      }}
+      name={name}
+      isBusy={isBusy}
+      onCancel={close}
+      answers={answers.map(({ label, run }) => ({
+        label,
+        run: () => {
+          close();
+          run();
+        },
+      }))}
     >
-      <p>{children}</p>
-      <div className="actions">
-        <button type="button" autoFocus onClick={close}>
-          취소
-        </button>
-        <button
-          type="button"
-          aria-disabled={isBusy}
-          onClick={() => {
-            if (isBusy) return;
-            close();
-            onConfirm();
-          }}
-        >
-          {label}
-        </button>
-      </div>
-    </div>
+      {children}
+    </Question>
   );
 }
