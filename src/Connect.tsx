@@ -32,17 +32,17 @@ export function Connect({ kind, status, onAnswer }: ConnectProps) {
   }
 
   if (status === "restricted") {
-    return <p className="connect">이 Mac의 관리 설정 때문에 {app}에 연결할 수 없습니다.</p>;
+    return <p className={`connect ${kind}`}>이 Mac의 관리 설정 때문에 {app}에 연결할 수 없습니다.</p>;
   }
   if (status === "denied") {
     return (
-      <p className="connect">
+      <p className={`connect ${kind}`}>
         {app} 접근이 꺼져 있습니다. {settings}에서 전체 접근을 허용하십시오.
       </p>
     );
   }
   return (
-    <div className="connect">
+    <div className={`connect ${kind}`}>
       <p>
         {status === "writeOnly"
           ? `추가만 허용되어 내용을 볼 수 없습니다. 다시 연결하거나 ${settings}에서 전체 접근을 허용하십시오.`

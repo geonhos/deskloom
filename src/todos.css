@@ -1,11 +1,38 @@
-.add-todo {
-  grid-template-columns: minmax(0, 1fr) auto;
+.add-entry {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
 }
 
-.add-todo .options {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+.add-entry form {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+}
+
+.add-entry [hidden] {
+  display: none;
+}
+
+.add-entry .actions {
+  align-items: center;
+  margin: 0;
+}
+
+.add-entry .where {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+}
+
+/* The form asks for the access already. */
+.todos:has(.add-entry .connect) > .connect.events {
+  display: none;
+}
+
+@media (max-width: 599px) {
+  .add-entry select.where {
+    flex-basis: 100%;
+  }
 }
 
 .todo-form {

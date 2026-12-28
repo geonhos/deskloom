@@ -187,21 +187,11 @@ form {
 }
 
 .event-form > .actions {
-  grid-column: 2;
   margin: 0;
 }
 
 /* The question takes its own line. */
-.event-form > .confirm {
-  grid-column: 1 / -1;
-}
-
-/* Beside the button that adds there is room for it in one line. */
-.event-form > .more button {
-  white-space: nowrap;
-}
-
-.edit .event-form > .actions {
+.event-form > :is(.more, .actions, .confirm) {
   grid-column: 1 / -1;
 }
 
@@ -228,8 +218,7 @@ form {
 }
 
 .wide,
-form .error,
-form .added {
+form .error {
   grid-column: 1 / -1;
 }
 

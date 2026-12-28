@@ -221,12 +221,17 @@ test("a failed read says so, and does not say that there is nothing", async () =
   expect(titles()).toEqual(["회의"]);
 });
 
+async function openAdd() {
+  await act(async () => document.querySelector<HTMLElement>(".add-entry input")!.focus());
+  await click(button("시간 정하기"));
+}
+
 test("a new event is offered on the chosen day", async () => {
   await render();
   await click(button("3월 20일"));
-  await click(button("일정 추가"));
+  await openAdd();
 
-  expect([...document.querySelectorAll("input[type=date]")].map((input) => (input as HTMLInputElement).value)).toEqual([
+  expect([...document.querySelectorAll(".event-form input[type=date]")].map((input) => (input as HTMLInputElement).value)).toEqual([
     "2026-03-20",
     "2026-03-20",
   ]);
@@ -563,20 +568,21 @@ test.each([undefined, "eventKit"])("a running save cannot be left, and its answe
 
 test("a running add cannot be closed or be left for an edit, and its failure is shown", async () => {
   await render();
-  await click(button("일정 추가"));
-  const input = document.querySelector<HTMLInputElement>(".event-form input")!;
+  await openAdd();
+  const input = document.querySelector<HTMLInputElement>(".add-entry input")!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "점심");
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
   const end = holdUp("add_event");
-  await act(async () => document.querySelector<HTMLElement>(".event-form .primary")!.click());
-  await click(button("닫기"));
+  await act(async () => document.querySelector<HTMLElement>(".add-entry .primary")!.click());
+  await click(button("할 일로 넣기"));
   input.focus();
   await press("Escape");
   await click(row());
   expect(canEdit()).toBe(false);
-  expect(button("닫기")).toBeDefined();
+  expect(button("할 일로 넣기")).toBeDefined();
+  expect(input.readOnly).toBe(true);
 
   await end("eventKit");
   expect(alert()).toBeDefined();
@@ -633,6 +639,49 @@ test("an end at midnight is back when an all-day edit is taken back", async () =
   expect([field("끝 날짜").value, field("끝 시간").value]).toEqual(["2026-03-11", "00"]);
   await click(button("저장"));
   expect(sent("edit_event")).toEqual([]);
+});
+
+test("an end that was set while there was no start day stays in an edit", async () => {
+  await edit();
+  await fill("시작 날짜", "");
+  await fill("끝 날짜", "2026-03-22");
+  await fill("시작 날짜", "2026-03-20");
+  await click(button("저장"));
+
+  expect(sent("edit_event")).toMatchObject([
+    { changes: { time: { start: "2026-03-20T05:00:00.000Z", end: "2026-03-22T06:00:00.000Z" } } },
+  ]);
+});
+
+test("what is mistyped in the start day of an edit does not decide about the end", async () => {
+  await edit();
+  const visit = (name: string) => act(async () => field(name).focus());
+  await visit("시작 날짜");
+  await fill("시작 날짜", "");
+  await visit("끝 날짜");
+  await fill("끝 날짜", "2026-03-22");
+  await visit("시작 날짜");
+  for (const day of ["2026-03-02", "", "2026-03-02", "2026-03-20"]) await fill("시작 날짜", day);
+  await click(button("저장"));
+
+  expect(sent("edit_event")).toMatchObject([
+    { changes: { time: { start: "2026-03-20T05:00:00.000Z", end: "2026-03-22T06:00:00.000Z" } } },
+  ]);
+});
+
+test("a begun entry goes along when a saved edit leads to another day", async () => {
+  await edit();
+  const title = document.querySelector<HTMLInputElement>(".add-entry input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(title, "우유");
+    title.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click(button("시간 정하기"));
+  await fill("시작 날짜", "2026-03-20");
+  await click(button("저장"));
+
+  expect(chosen()).toContain("3월 20일");
+  expect(document.querySelector<HTMLInputElement>(".add-entry .event-form [type=date]")!.value).toBe("2026-03-20");
 });
 
 test("a journey to another time zone while the form is open is no change of the event", async () => {

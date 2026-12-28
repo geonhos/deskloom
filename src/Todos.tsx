@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { AddTodo } from "./AddTodo.tsx";
 import { errorCode, type TodayReminder } from "./calendar.ts";
 import { formatDueDay } from "./dates.ts";
 import { whenText } from "./dayList.ts";
@@ -60,7 +59,6 @@ type Deleting = { todo: Todo; isBusy?: boolean; error?: unknown };
 const isTyped = ({ todo, title, due }: Draft) => title !== todo.title || due !== (todo.due ?? "");
 
 type TodosProps = {
-  version: number;
   agenda: Agenda;
   /** The day of the list on screen. */
   day: string;
@@ -76,9 +74,9 @@ type TodosProps = {
   onOpenGoal: (id: string, opener: HTMLElement) => void;
 };
 
-/** The rows of the todos, the reminders and the tasks, what adds them, and what happened to them. */
+/** The rows of the todos, the reminders and the tasks, and what happened to them. */
 export function useTodoRows(props: TodosProps) {
-  const { version, agenda, day, today, onUnfold, onChange, taken, goals, onOpenGoal } = props;
+  const { agenda, day, today, onUnfold, onChange, taken, goals, onOpenGoal } = props;
   const { apple, tasks } = agenda;
   const { data, error, reload, update } = agenda.todos;
   const [openTasks, setOpenTasks] = useState(new Map<string, OpenTask>());
@@ -476,19 +474,6 @@ export function useTodoRows(props: TodosProps) {
 
   const parts = (
     <>
-      <AddTodo
-        version={version}
-        canRemind={apple.access === "fullAccess"}
-        titleInput={addInput}
-        day={day === today ? undefined : day}
-        onSubmit={dismiss}
-        onAdded={show}
-        onReminderAdded={(title, due) => {
-          showPlaceOf({ title, day: due, done: false });
-          if (!due) onUnfold();
-          void apple.reload();
-        }}
-      />
       {moved && (
         <p className="notice" role="status">
           ‘{moved.title}’ 할 일은 {moved.to} 목록에 있습니다.
@@ -546,5 +531,18 @@ export function useTodoRows(props: TodosProps) {
     </>
   );
 
-  return { parts, row, strays, leave, focusOn: (key: string) => setWanted({ key }) };
+  /** For the form that adds. */
+  const forAdd = {
+    canRemind: apple.access === "fullAccess",
+    titleInput: addInput,
+    onSubmit: dismiss,
+    onAdded: show,
+    onReminderAdded: (title: string, due: string) => {
+      showPlaceOf({ title, day: due, done: false });
+      if (!due) onUnfold();
+      void apple.reload();
+    },
+  };
+
+  return { parts, forAdd, row, strays, leave, focusOn: (key: string) => setWanted({ key }) };
 }

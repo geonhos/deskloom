@@ -275,7 +275,7 @@ test("removed words come back into the box, unsaved, until something else is wri
 test("Escape in another field does not end the recording", async () => {
   await open();
   await record("치과");
-  const other = document.querySelector<HTMLInputElement>("input[placeholder='할 일 추가']")!;
+  const other = document.querySelector<HTMLInputElement>("input[placeholder='할 일이나 일정 추가']")!;
   other.focus();
   await press({ key: "Escape" }, other);
   expect([box().value, status()]).toEqual(["치과", "녹음 중0:00"]);

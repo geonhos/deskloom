@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { AddEntry } from "./AddEntry.tsx";
 import { Connect } from "./Connect.tsx";
 import { formatDay, localDay, parseDay } from "./dates.ts";
 import { keyOf, listOf, nextOf, openOn, whenText, type Entry } from "./dayList.ts";
@@ -44,6 +45,8 @@ export function DayView(props: DayViewProps) {
   /** None is today, also after midnight. */
   const [chosen, setChosen] = useState<string>();
   const day = chosen ?? today;
+  /** The same for a new entry, which the clock does not move. A new object each time. */
+  const [entryDay, setEntryDay] = useState<{ day: string }>();
   const isToday = day === today;
   const month = useMonth(version, isConnected, day);
   const [isNextOpen, setIsNextOpen] = useState(false);
@@ -57,9 +60,8 @@ export function DayView(props: DayViewProps) {
   /** The event that was asked for, until its row is there. */
   const awaited = useRef<string>(undefined);
 
-  const events = useEventWrites({ version, isConnected, day, today, onShow: show, onReload: reloadEvents });
+  const events = useEventWrites({ version, isConnected, day, onShow: show, onReload: reloadEvents });
   const rows = useTodoRows({
-    version: fileVersion,
     agenda,
     day,
     today,
@@ -89,8 +91,12 @@ export function DayView(props: DayViewProps) {
     if (takesFocus) renderAgain({});
     awaited.current = undefined;
     setOpened(undefined);
-    if (next !== day) rows.leave();
-    setChosen(next === today ? undefined : next);
+    if (next !== day) {
+      rows.leave();
+      setEntryDay({ day: next });
+    }
+    // Midnight can have passed since `today` was drawn.
+    setChosen(next === localDay(new Date()) ? undefined : next);
   }
 
   function show({ event, day }: Asked) {
@@ -224,7 +230,6 @@ export function DayView(props: DayViewProps) {
       <header className="day-head">
         <h1 id="day-title">{dayName(day)}</h1>
         {isToday && <span className="today">오늘</span>}
-        {events.addToggle}
       </header>
       <Month
         month={month}
@@ -232,9 +237,22 @@ export function DayView(props: DayViewProps) {
         today={today}
         countOn={(day) => ({ events: month.eventsOn(day)?.length ?? 0, todos: openOn(day, agenda) })}
         chosenRef={chosenDay}
-        onChoose={choose}
+        onChoose={(day, takesFocus) => {
+          choose(day, takesFocus);
+          setEntryDay({ day });
+        }}
       />
       <section className="todos" aria-labelledby="day-title">
+        <AddEntry
+          version={fileVersion}
+          day={day}
+          chosen={entryDay}
+          today={today}
+          eventAccess={status}
+          onAccess={onChange}
+          {...rows.forAdd}
+          {...events.forAdd}
+        />
         {events.parts}
         {rows.parts}
         {eventsError !== undefined && (
@@ -295,7 +313,12 @@ function Month({ month, day, today, countOn, chosenRef, onChoose }: MonthProps) 
           {monthFormat.format(parseDay(day))}
         </h2>
         {day !== today && (
-          <button type="button" className="quiet" onKeyDown={ignoreHeldKey} onClick={() => onChoose(today, true)}>
+          <button
+            type="button"
+            className="quiet"
+            onKeyDown={ignoreHeldKey}
+            onClick={() => onChoose(localDay(new Date()), true)}
+          >
             오늘
           </button>
         )}

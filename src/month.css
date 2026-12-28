@@ -193,6 +193,7 @@
   .month-head button,
   .calendar .more button,
   .event-form button,
+  .add-entry button,
   .event-actions button {
     min-width: 44px;
     height: 44px;
@@ -203,7 +204,7 @@
     min-height: 44px;
   }
 
-  .event-form :is(input:not([type="checkbox"]), select) {
+  :is(.event-form, .add-entry) :is(input:not([type="checkbox"]), select) {
     height: 44px;
   }
 

@@ -289,7 +289,7 @@ test("each view keeps its focus and its scroll position", async () => {
   await open();
   const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   await shortcut("2");
-  const add = document.querySelector<HTMLInputElement>("[aria-label='새 할 일']")!;
+  const add = document.querySelector<HTMLInputElement>("[aria-label='새 할 일이나 일정']")!;
   add.focus();
   vi.stubGlobal("scrollY", 300);
   await shortcut("3");
