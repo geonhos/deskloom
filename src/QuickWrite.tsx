@@ -30,6 +30,8 @@ export function QuickWrite({ quick, onChange, isKept, onCreated, box }: QuickWri
   const inFlight = useRef(false);
   const part = useRef<HTMLDivElement>(null);
   useKeyboardInset(part);
+  // Not `autoFocus`, which runs before the box is in the page.
+  useEffect(() => box.current?.focus(), [box]);
   const voice = useVoice({
     text,
     isBusy,
@@ -94,7 +96,6 @@ export function QuickWrite({ quick, onChange, isKept, onCreated, box }: QuickWri
           placeholder="예: 금요일 3시 치과, 정보처리기사 따고 싶다"
           // It grows with the text, up to a point.
           rows={Math.min(Math.max(text.split("\n").length, 2), 12)}
-          autoFocus
           value={text}
           readOnly={isBusy || isSpeaking}
           onChange={(event) => {

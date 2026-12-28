@@ -1,0 +1,39 @@
+/* No boxes of their own, so that a recording can stick to the top of the page. */
+.quick-slot,
+.quick-host {
+  display: contents;
+}
+
+/* In the memo view the list and the editor need the room. */
+#view-memos .quick-host > * {
+  max-width: 640px;
+}
+
+/* Less room than elsewhere, so that the editor fits in a window of 960 by 680. */
+#view-memos > * > .title-bar,
+#view-memos .quick-host > :last-child,
+.quick-slot.in-trash .quick {
+  margin-bottom: 16px;
+}
+
+#view-memos .quick textarea {
+  max-height: calc(6lh + 16px);
+}
+
+/* The trash, and an open memo in a narrow window, have the room to themselves. A recording stays. */
+.quick-slot.in-trash .after-memo,
+.quick-slot.in-trash:not(:has(.voice-state)) {
+  display: none;
+}
+
+@media (max-width: 759px) {
+  .quick-slot.editing .quick {
+    margin-bottom: 16px;
+  }
+
+  /* Also what tells how a recording ended. */
+  .quick-slot.editing .after-memo,
+  .quick-slot.editing:not(:has(.voice-state, .quick ~ .notice)) {
+    display: none;
+  }
+}

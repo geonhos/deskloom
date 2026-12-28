@@ -153,7 +153,7 @@
 
 /* On a phone the buttons stand at the bottom, where the thumb is, and above the keyboard. */
 @media (pointer: coarse) and (max-width: 599px), (pointer: coarse) and (max-height: 500px) {
-  .screen:has(> .quick) {
+  :is(.screen, #view-memos):has(.quick) {
     padding-bottom: 80px;
   }
 

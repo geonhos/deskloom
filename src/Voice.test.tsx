@@ -388,6 +388,24 @@ test("the keys start and end a recording, and a second press during the start ca
   expect(calls.slice(4)).toEqual(["save 장보기"]);
 });
 
+test("a recording goes on in the memo view, also behind the trash and with a memo open", async () => {
+  memos = [{ id: "a", revision: "1", title: null, body: "옛 메모", updatedAt: "2026-03-01T00:00:00Z", duplicateId: false }];
+  await open();
+  await record("금요");
+  await click("메모");
+  await click("휴지통");
+  await say("금요일");
+  await click("메모로 돌아가기");
+  await act(async () => document.querySelector<HTMLButtonElement>(".memo-list button")!.click());
+  await say("금요일 치과");
+  expect([box().value, status(), calls]).toEqual(["금요일 치과", "녹음 중0:00", ["start_voice 1"]]);
+
+  await click("끝내기");
+  await end("finished");
+  await press({ key: "Enter", metaKey: true });
+  expect(calls).toEqual(["start_voice 1", "stop_voice 1", "save 금요일 치과"]);
+});
+
 test("without any words nothing is saved, and the typed text stays", async () => {
   await open();
   for (const spoken of [undefined, " . "]) {
@@ -404,7 +422,7 @@ test("without any words nothing is saved, and the typed text stays", async () =>
 const LEFT = "다른 화면으로 이동해 녹음을 멈췄습니다.";
 
 test.each<[string, string, () => Promise<void>]>([
-  ["the memo view", LEFT, () => click("메모")],
+  ["the agenda", LEFT, () => click("일정·할 일")],
   ["the search", LEFT, () => press({ key: "f", metaKey: true })],
   ["another tab", LEFT, () => click("목표")],
   [
@@ -434,7 +452,7 @@ test.each<[string, string, () => Promise<void>]>([
 test("a recording that was still starting does not go on out of sight", async () => {
   await open();
   await click("말하기");
-  await click("메모");
+  await click("목표");
   expect(calls).toEqual(["start_voice 1", "cancel_voice 1"]);
   expect(note()).toBe(LEFT);
 });
@@ -444,7 +462,7 @@ test("a missing model shows how far it is, goes on out of sight, and does not re
   await click("말하기");
   await hear({ kind: "downloading", progress: 0.349 });
   expect(status()).toBe("한국어 음성 인식 모델을 받는 중34%");
-  await click("메모");
+  await click("목표");
   await click("메인");
   expect(calls).toEqual(["start_voice 1"]);
   await end("modelReady");

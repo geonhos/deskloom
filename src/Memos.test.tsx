@@ -997,6 +997,31 @@ test("a quick write shows in the list of memos, and its text survives a switch o
   expect(findButton("새로 적은 글")).toBeDefined();
 });
 
+test("a memo saved in the memo view is at the top of the list, and the box stays ready", async () => {
+  await open();
+  // The tab does not take the focus into the box, which would open the keyboard of a phone.
+  expect(document.activeElement).not.toBe(box("새 메모"));
+  box("새 메모").focus();
+  await type("새 메모", "새로 적은 글");
+  await press("새 메모");
+
+  expect(document.querySelector(".memo-list .title")!.textContent).toBe("새로 적은 글");
+  expect(box("새 메모").value).toBe("");
+  expect(document.activeElement).toBe(box("새 메모"));
+});
+
+test("Cmd+Enter in the editor of a memo leaves the text of the box alone", async () => {
+  await open();
+  await type("새 메모", "아직 쓰는 중");
+  await click("장보기");
+  await type("메모 본문", "장보기\n달걀");
+  await press("메모 본문");
+  await press("메모 본문", { shiftKey: true });
+
+  expect(writes.map(([command]) => command)).toEqual(["save_memo"]);
+  expect(box("새 메모").value).toBe("아직 쓰는 중");
+});
+
 test("a memo that cannot be taken from the trash stays there, and the screen says why", async () => {
   trashed.set("trashed-c-1", memo("c", "옛 메모"));
   await open();
