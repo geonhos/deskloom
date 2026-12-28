@@ -24,11 +24,6 @@
   padding-bottom: 8px;
 }
 
-.goals .notes {
-  margin-top: 8px;
-  white-space: pre-wrap;
-}
-
 .ask {
   grid-column: 1 / -1;
   margin-top: 8px;
@@ -58,10 +53,6 @@
   margin-bottom: 8px;
 }
 
-.plan form {
-  display: block;
-}
-
 .plan .part {
   margin-top: 24px;
 }
@@ -83,26 +74,62 @@
   text-decoration: none;
 }
 
-.plan-task {
+/* The text of this button starts where the lines start. */
+.plan > .quiet {
+  margin: 8px 0 0 -12px;
+}
+
+/* Over the end of the list while there is more of it below. */
+.approve {
+  position: sticky;
+  bottom: 0;
+  margin-top: 16px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+}
+
+.approve .actions {
+  margin-top: 0;
+}
+
+/* What gets the focus must not end up behind the buttons. */
+.plan li > button,
+.plan li input,
+.plan li select,
+.plan > .quiet {
+  scroll-margin-bottom: 80px;
+}
+
+.sources li {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 176px auto;
-  gap: 8px;
   padding: 6px 0;
+}
+
+.sources .title {
+  overflow-wrap: anywhere;
+}
+
+.sources .detail {
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 /* The text of a task takes its own line. */
 @media (max-width: 599px) {
-  .plan-task {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
   .goals .todo-form {
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .plan-task input,
   .goals .todo-form label:first-child,
   .todo .todo-form label {
     grid-column: 1 / -1;
+  }
+}
+
+/* For a finger. */
+@media (pointer: coarse) {
+  :is(.goal-form, .plan, .exam, .ask, .card) :is(button, select, input:not([type="checkbox"])) {
+    min-height: 44px;
   }
 }

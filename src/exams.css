@@ -11,6 +11,10 @@
   margin-top: 32px;
 }
 
+.exam.more + .ask {
+  margin-top: 8px;
+}
+
 .exam > .error {
   margin: 8px 0;
 }

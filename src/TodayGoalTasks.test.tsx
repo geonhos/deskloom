@@ -31,8 +31,6 @@ const goal = (id: string, title: string, tasks: Goal["tasks"]): Goal => ({
   planToken: "1",
   title,
   end: "2026-04-30",
-  hoursPerWeek: null,
-  notes: null,
   tasks,
   // The goal view lists the tasks by these.
   weeks: [...new Set(tasks.map(({ week }) => week))].map((week) => ({ week, done: 0, total: 1 })),

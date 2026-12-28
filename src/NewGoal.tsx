@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { localDay, weeksUntil } from "./dates.ts";
 import { ExamDates, useExamSearch, type FoundDates } from "./ExamDates.tsx";
-import { detailsOf, GoalForm, isComplete, NO_FIELDS, type GoalFields } from "./GoalForm.tsx";
+import { GoalForm, isComplete } from "./GoalForm.tsx";
 import { AskForPlan, PlanEditor, useProposal } from "./GoalPlan.tsx";
-import { createGoal, proposeGoal, type Goal, type NewTask } from "./goals.ts";
+import { createGoal, proposeGoal, type Goal, type GoalDetails, type NewTask } from "./goals.ts";
 import { ignoreHeldKey } from "./keys.ts";
 import type { GoalSuggestion } from "./suggestions.ts";
 
@@ -27,8 +27,7 @@ export type FormWork = { title: string; isUnsaved: boolean };
 /** Stays mounted while hidden, so that the text, a running call and a plan survive. */
 export function NewGoal(props: NewGoalProps) {
   const { version, suggestion, isShown, onWork, onCreated, onChange, onClose } = props;
-  const [start] = useState(() => ({
-    ...NO_FIELDS,
+  const [start] = useState<GoalDetails>(() => ({
     title: suggestion?.title ?? "",
     end: suggestion?.endDate ?? "",
   }));
@@ -62,7 +61,7 @@ export function NewGoal(props: NewGoalProps) {
    * not after the user had anything to do with a plan. */
   const [mayAsk, setMayAsk] = useState(suggestion !== undefined);
   // Only what the suggestion said would be sent.
-  const isAsSuggested = fields.title === start.title && !fields.hours && !fields.notes;
+  const isAsSuggested = fields.title === start.title;
 
   // The press on the suggestion asked for it. Only once, whatever the user does with it.
   const isStarted = useRef(false);
@@ -79,17 +78,17 @@ export function NewGoal(props: NewGoalProps) {
     return () => window.clearTimeout(timer);
   }, [isShown]);
 
-  const canSend = (fields: GoalFields) => isComplete(fields) && !isSaving && !exam.isAdding;
+  const canSend = (fields: GoalDetails) => isComplete(fields) && !isSaving && !exam.isAdding;
 
   function ask(sent = fields) {
     if (!canSend(sent) || inFlight.current) return;
     setSaveError(undefined);
     setMayAsk(false);
-    void proposal.ask(async (requestId) => proposeGoal(requestId, detailsOf(sent)));
+    void proposal.ask((requestId) => proposeGoal(requestId, sent));
   }
 
   /** For a request without a press on its button, which gets the focus as if it were pressed. */
-  function askAndShow(sent: GoalFields) {
+  function askAndShow(sent: GoalDetails) {
     ask(sent);
     proposal.askButton.current?.focus();
   }
@@ -105,7 +104,7 @@ export function NewGoal(props: NewGoalProps) {
   }
 
   function planByHand() {
-    if (!isReady || isAsking) return;
+    if (!isReady) return;
     setMayAsk(false);
     if (fields.end < today) proposal.setError({ code: "endPassed" });
     else proposal.startEmpty();
@@ -118,7 +117,7 @@ export function NewGoal(props: NewGoalProps) {
     setIsSaving(true);
     setSaveError(undefined);
     try {
-      const goal = await createGoal(detailsOf(fields), tasks);
+      const goal = await createGoal(fields, tasks);
       onCreated(goal, { found: exam.found, added: exam.added });
     } catch (cause) {
       setSaveError(cause);
@@ -160,15 +159,17 @@ export function NewGoal(props: NewGoalProps) {
         />
         <AskForPlan
           proposal={proposal}
-          sent="목표, 끝낼 날짜, 쓸 수 있는 시간, 참고할 내용과 오늘 날짜"
+          kind="newGoal"
           label={plan?.weeks ? "다시 제안받기" : "계획 제안받기"}
           isPrimary={!plan}
           isDisabled={!isReady}
           onAsk={() => ask()}
         >
-          {!plan && !isAsking && (
+          {/* The only way on without Claude. */}
+          {proposal.hasEndedWithoutPlan && (
             <button
               type="button"
+              className="quiet"
               aria-disabled={!isReady}
               onKeyDown={ignoreHeldKey}
               onClick={planByHand}

@@ -23,6 +23,8 @@ let similar: Record<string, string>;
 /** When set, an event is saved, but the answer is this error. */
 let lostAnswer: { code?: string } | undefined;
 let access: AccessStatus;
+/** The id of the default calendar. */
+let defaultCalendar: string | undefined;
 /** When set, the access cannot be read. */
 let isAccessUnreadable: boolean;
 /** When set, the commands here answer only when the test runs what is pushed here. */
@@ -71,8 +73,6 @@ const goal = (id: string, title: string, end: string): Goal => ({
   planToken: `${id}-plan`,
   title,
   end,
-  hoursPerWeek: null,
-  notes: null,
   tasks: [],
   weeks: [],
 });
@@ -81,6 +81,7 @@ const found = (...entries: ExamEntry[]): ExamDates => ({ status: "found", exam: 
 
 function run(command: string, args: Record<string, unknown>): unknown {
   if (command === "find_exam_dates") return answer;
+  if (command === "propose_goal") return { weeks: [], tasks: [], sources: [], foundPages: true, done: [] };
   if (command === "request_calendar_access") return (access = "fullAccess");
   if (command === "create_goal") {
     const { title, end } = args.goal as Goal;
@@ -110,6 +111,7 @@ beforeEach(() => {
   similar = {};
   lostAnswer = undefined;
   access = "fullAccess";
+  defaultCalendar = "home";
   isAccessUnreadable = false;
   held = undefined;
   localStorage.clear();
@@ -120,9 +122,9 @@ beforeEach(() => {
       if (command === "list_event_calendars") {
         const account = "iCloud";
         return [
-          { id: "home", name: "개인", account, isDefault: true },
-          { id: "work", name: "업무", account, isDefault: false },
-        ];
+          { id: "home", name: "개인", account },
+          { id: "work", name: "업무", account },
+        ].map((calendar) => ({ ...calendar, isDefault: calendar.id === defaultCalendar }));
       }
       if (command === "list_events") return [];
       if (command === "list_today_reminders") return { access: "denied", reminders: [] };
@@ -197,25 +199,31 @@ async function openNew() {
   );
   await click("새 목표");
   await type(find<HTMLInputElement>(".goal-form input")[0], "면허 따기");
+  await showSearch();
+}
+
+/** The section starts as one button. */
+async function showSearch() {
+  expect(find(".exam button")).toHaveLength(1);
+  await click("시험 일정 찾기");
 }
 
 async function openSaved() {
   await act(async () => root.render(<App />));
   await act(async () => find<HTMLButtonElement>(".goal-list button")[0].click());
+  await showSearch();
 }
 
 async function search() {
   await openNew();
-  await act(async () => button("시험 일정 찾기").focus());
   await click("시험 일정 찾기");
 }
 
 test("a search sends the name, which the user can change, and says so", async () => {
   await openNew();
   expect(nameField().value).toBe("면허 따기");
-  expect(panel()).toContain(
-    "시험 이름과 오늘 날짜를 Claude에 보내고, Claude가 이 내용으로 웹을 검색합니다. 참고할 내용, 메모, 일정은 보내지 않습니다.",
-  );
+  expect(document.activeElement).toBe(button("시험 일정 찾기"));
+  expect(panel()).toContain("시험 이름과 오늘 날짜를 Claude에 보내 웹에서 찾습니다(최대 4분).");
   expect(calls).toEqual([]);
   await type(nameField(), "");
   await click("시험 일정 찾기");
@@ -258,10 +266,27 @@ test("each date shows when it is and where it comes from", async () => {
   expect(document.activeElement!.textContent).toBe("운전면허");
 });
 
+test("without a default calendar the user chooses one", async () => {
+  defaultCalendar = undefined;
+  await search();
+  const select = () => find<HTMLSelectElement>(".exam-calendar select")[0];
+  expect(select().selectedOptions[0].textContent).toBe("캘린더를 고르십시오");
+  await click("캘린더에 넣기");
+  expect(called("add_exam_event")).toEqual([]);
+
+  await type(select(), "work");
+  // A later default does not take the place of the choice.
+  defaultCalendar = "home";
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  expect(select().value).toBe("work");
+  await click("캘린더에 넣기");
+  expect(called("add_exam_event").map(({ calendarId }) => calendarId)).toEqual(["work", "work"]);
+});
+
 test("nothing is added before the press, and then only what is chosen", async () => {
   await search();
+  expect(find(".exam-calendar select")).toEqual([]);
   expect(["원서접수", "필기", "발표"].map((title) => box(title).checked)).toEqual([true, true, false]);
-  await type(find(".exam-calendar select")[0], "work");
   await tick("원서접수");
   await tick("발표");
   expect(called("add_exam_event")).toEqual([]);
@@ -276,7 +301,7 @@ test("nothing is added before the press, and then only what is chosen", async ()
         end: "2026-04-18T01:00:00Z",
         timeZone: "Asia/Seoul",
       },
-      calendarId: "work",
+      calendarId: null,
       notes: [
         "Claude가 웹에서 찾은 날짜라 틀릴 수 있습니다. 출처에서 확인하십시오.",
         "날짜: 4월 18일 (토) 09:00",
@@ -290,7 +315,7 @@ test("nothing is added before the press, and then only what is chosen", async ()
     {
       title: "운전면허 1회 합격자 발표",
       time: { kind: "allDay", firstDay: "2026-05-08", lastDay: "2026-05-08" },
-      calendarId: "work",
+      calendarId: null,
       notes: [
         "Claude가 웹에서 찾은 날짜라 틀릴 수 있습니다. 출처에서 확인하십시오.",
         "날짜: 5월 8일 (금)",
@@ -315,7 +340,7 @@ test("a period with times is an event for whole days whose title has the deadlin
   expect(event).toMatchObject({
     title: "운전면허 1회 원서접수 (3월 26일 18:00까지)",
     time: { kind: "allDay", firstDay: "2026-03-23", lastDay: "2026-03-26" },
-    calendarId: "home",
+    calendarId: null,
   });
   expect(event.notes).toContain("날짜: 3월 23일 (월) 10:00 – 3월 26일 (목) 18:00");
 });
@@ -443,7 +468,6 @@ test("a similar event leaves the date to the user, and the others are added", as
   failingTitle = "발표";
   await search();
   await tick("발표");
-  await type(find(".exam-calendar select")[0], "work");
   await click("캘린더에 넣기");
   expect(inCalendar).toEqual(["운전면허 1회 원서접수 (3월 26일 18:00까지)"]);
   expect(panel()).toContain("일정 1개를 캘린더에 넣었습니다.");
@@ -464,7 +488,7 @@ test("a similar event leaves the date to the user, and the others are added", as
     add.click();
   });
   const sent = called("add_exam_event").filter(({ otherTitles }) => otherTitles === null);
-  expect(sent).toMatchObject([{ title: "운전면허 1회 필기시험", calendarId: "work" }]);
+  expect(sent).toMatchObject([{ title: "운전면허 1회 필기시험", calendarId: null }]);
   expect(inCalendar.slice(1)).toEqual(["운전면허 1회 필기시험"]);
   expect(row("필기").textContent).toContain("캘린더에 넣었습니다.");
   expect(button("1회 필기시험 그래도 넣기")).toBeUndefined();
@@ -613,8 +637,8 @@ test("the dates go along when the goal is saved, with what is in the calendar", 
   await tick("원서접수");
   await click("캘린더에 넣기");
   await type(endField(), "2026-04-30");
-  await click("직접 계획하기");
-  await click("저장");
+  await click("계획 제안받기");
+  await click("승인");
   expect(find("h1")[0].textContent).toBe("면허 따기");
   await tick("원서접수");
   await click("캘린더에 넣기");
@@ -631,8 +655,8 @@ test("nothing is chosen, added or searched while the goal is being saved", async
   held = { commands: ["create_goal"], answers: [] };
   await search();
   await type(endField(), "2026-04-30");
-  await click("직접 계획하기");
-  await click("저장");
+  await click("계획 제안받기");
+  await click("승인");
   await tick("원서접수");
   await click("캘린더에 넣기");
   await click("시험 일정 찾기");
@@ -653,8 +677,8 @@ test("a search that nobody can see any more is stopped", async () => {
   held = { commands: ["find_exam_dates"], answers: [] };
   await search();
   await type(endField(), "2026-04-30");
-  await click("직접 계획하기");
-  await click("저장");
+  await click("계획 제안받기");
+  await click("승인");
   const [{ requestId }] = called("find_exam_dates");
   expect(called("cancel_exam_search")).toEqual([{ requestId }]);
 });

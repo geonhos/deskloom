@@ -139,6 +139,8 @@ function run(command: string, args: Record<string, unknown>): unknown {
       return {
         weeks: [{ start: "2026-03-09", end: "2026-03-15" }],
         tasks: [{ week: "2026-03-09", title: "교재 고르기" }],
+        sources: [],
+        foundPages: true,
         done: [],
       };
     case "create_goal": {
@@ -921,32 +923,34 @@ test("a goal whose suggestion is passed over stops its call to Claude", async ()
 });
 
 test.each<[string, object, string]>([
-  ["its end", { endDate: "2026-04-30" }, "4월 30일 (목)까지 · 목표 이름, 끝낼 날짜, 오늘 날짜를 Claude에 보내 계획을 받습니다."],
+  [
+    "its end",
+    { endDate: "2026-04-30" },
+    "기사 따기 · 4월 30일 (목)까지목표와 날짜를 Claude에 보내 웹에서 찾아 계획합니다",
+  ],
   [
     "its exam",
     { exam: "정보처리기사" },
-    "시험 이름과 오늘 날짜를 Claude에 보내 웹에서 시험 날짜를 찾습니다. 날짜를 고르면 목표 이름, 끝낼 날짜, 오늘 날짜도 보내 계획을 받습니다.",
+    "기사 따기시험 이름을 Claude에 보내 웹에서 날짜를 찾습니다",
   ],
-  ["neither", {}, "끝낼 날짜를 정하고 계획을 요청하면 목표 이름, 끝낼 날짜, 오늘 날짜를 Claude에 보냅니다."],
-])("the card of a goal with %s names all that is sent", async (_, more, text) => {
+  [
+    "neither",
+    {},
+    "기사 따기날짜를 정한 뒤 목표를 Claude에 보내 웹에서 찾아 계획합니다",
+  ],
+])("the card of a goal with %s says in one line what goes to Claude and to the web", async (_, more, text) => {
   suggestions = [goal(more)];
   await open();
-  expect(find(".card .detail")[0].textContent).toBe(text);
+  expect(find(".card-text")[0].textContent).toBe(text);
 });
 
-const notes = () => find("form[aria-label='새 목표'] textarea")[0];
-
-test.each<[string, () => [HTMLElement, string]]>([
-  ["the hours", () => [fields()[2], "5"]],
-  ["the notes", () => [notes(), "비밀"]],
-  ["another title", () => [fields()[0], "다른 목표"]],
-])("a plan is not asked for by itself after the user typed %s", async (_, typed) => {
+test("a plan is not asked for by itself after the user typed another title", async () => {
   suggestions = [goal({ exam: "정보처리기사" })];
   await open();
   await click("계획 받기");
   await settle();
   expect(button("4월 18일로 정하고 계획 받기")).toBeDefined();
-  await type(...typed());
+  await type(fields()[0], "다른 목표");
   await click("4월 18일을 끝낼 날짜로 쓰기");
   expect(fields()[1].value).toBe(LATER);
   expect(called("propose_goal")).toEqual([]);
@@ -989,7 +993,7 @@ test("a proposal stays reachable without its suggestion, until its goal is saved
   expect(unsaved()).toEqual(["기사 따기"]);
 
   await act(async () => find(".unsaved-goals .item")[0].click());
-  expect(find<HTMLInputElement>(".plan-task input")[0].value).toBe("교재 고르기");
+  expect(find(".plan-task")[0].textContent).toBe("교재 고르기");
   await click("오늘로 돌아가기");
   expect(document.activeElement).toBe(find(".unsaved-goals .item")[0]);
   await act(async () => find(".unsaved-goals .item")[0].click());
@@ -1021,7 +1025,7 @@ test("a form that the user filled in stays without its suggestion, and an untouc
     await settle();
   };
   await start(0);
-  await type(notes(), "주말에만");
+  await type(fields()[1], "2026-04-30");
   await click("오늘로 돌아가기");
   await start(1);
   await click("오늘로 돌아가기");

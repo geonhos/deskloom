@@ -2,14 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type RefObject } from "rea
 import { formatDueDay, localDay, weekOf, weeksUntil, type Week } from "./dates.ts";
 import { ExamDates, useExamSearch, type FoundDates } from "./ExamDates.tsx";
 import { GoalError } from "./GoalError.tsx";
-import {
-  detailsOf,
-  fieldsOf,
-  GoalForm,
-  hasOtherDetails,
-  isComplete,
-  type GoalFields,
-} from "./GoalForm.tsx";
+import { fieldsOf, GoalForm, hasOtherDetails, isComplete } from "./GoalForm.tsx";
 import {
   AskForPlan,
   PlanEditor,
@@ -26,6 +19,7 @@ import {
   proposeGoalAgain,
   setGoalTaskDone,
   type Goal,
+  type GoalDetails,
   type NewTask,
   type Task,
 } from "./goals.ts";
@@ -79,7 +73,7 @@ export function GoalDetail(props: GoalDetailProps) {
   const [approveError, setApproveError] = useState<unknown>();
   const [saved, setSaved] = useState(isNew ? "목표를 저장했습니다." : undefined);
   /** The open edit of the goal, and what it started from. */
-  const [edit, setEdit] = useState<{ start: GoalFields; fields: GoalFields }>();
+  const [edit, setEdit] = useState<{ start: GoalDetails; fields: GoalDetails }>();
   /** Goes up when a part that had the focus is gone. */
   const [focusRequest, setFocusRequest] = useState<{ target: "title" | "edit" | "add" }>();
   const title = useRef<HTMLHeadingElement>(null);
@@ -131,9 +125,7 @@ export function GoalDetail(props: GoalDetailProps) {
   async function saveEdit() {
     if (!edit || !isComplete(edit.fields)) return;
     const { fields } = edit;
-    if (await save(async ({ id, revision }) => editGoal(id, revision, detailsOf(fields)))) {
-      closeEdit();
-    }
+    if (await save(({ id, revision }) => editGoal(id, revision, fields))) closeEdit();
   }
 
   function closeEdit() {
@@ -244,11 +236,7 @@ export function GoalDetail(props: GoalDetailProps) {
         </GoalForm>
       ) : (
         <div className="about">
-          <p>
-            {formatDueDay(goal.end)}까지
-            {goal.hoursPerWeek !== null && ` · 일주일에 ${goal.hoursPerWeek}시간`}
-          </p>
-          {goal.notes && <p className="notes">{goal.notes}</p>}
+          <p>{formatDueDay(goal.end)}까지</p>
           {/* A change of the goal would make the plan one for an old version. */}
           {!plan && (
             <div className="actions">
@@ -320,7 +308,7 @@ export function GoalDetail(props: GoalDetailProps) {
       {!edit && (
         <AskForPlan
           proposal={proposal}
-          sent="이 목표의 내용, 할 일 제목과 오늘 날짜"
+          kind="savedGoal"
           label="다시 제안받기"
           isDisabled={isWriting}
           onAsk={ask}
