@@ -2,7 +2,6 @@ import AVFoundation
 import Speech
 
 #if os(macOS)
-    import AppKit
     import CoreAudio
 #else
     import UIKit
@@ -30,6 +29,7 @@ final class Microphone: AudioSource, @unchecked Sendable {
     private var onEnd: (@Sendable (EndReason) -> Void)?
     #if os(macOS)
         private var activity: (any NSObjectProtocol)?
+        private var outOfSight: OutOfSight?
     #endif
 
     func requestAccess() async -> Bool {
@@ -113,6 +113,7 @@ final class Microphone: AudioSource, @unchecked Sendable {
         isClosed = true
         for (center, observer) in observers { center.removeObserver(observer) }
         observers = []
+        stopObservingSystem()
         if let engine {
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
@@ -151,12 +152,6 @@ final class Microphone: AudioSource, @unchecked Sendable {
         observers.append((center, observer))
     }
 
-    private func observe(
-        _ center: NotificationCenter, _ name: Notification.Name, endsWith reason: EndReason
-    ) {
-        observe(center, name) { microphone, _ in microphone.queue.async { microphone.stop(reason) } }
-    }
-
     private func observe(_ engine: AVAudioEngine) {
         // Not in the callback itself, where stopping the engine can deadlock.
         observe(.default, .AVAudioEngineConfigurationChange, object: engine) { microphone, _ in
@@ -167,11 +162,14 @@ final class Microphone: AudioSource, @unchecked Sendable {
 
     #if os(macOS)
         private func observeSystem() {
-            let workspace = NSWorkspace.shared.notificationCenter
-            observe(workspace, NSWorkspace.willSleepNotification, endsWith: .asleep)
-            observe(workspace, NSWorkspace.screensDidSleepNotification, endsWith: .asleep)
-            // Another user took over the screen.
-            observe(workspace, NSWorkspace.sessionDidResignActiveNotification, endsWith: .background)
+            outOfSight = OutOfSight { [weak self] reason in
+                self?.queue.async { [weak self] in self?.stop(reason) }
+            }
+        }
+
+        private func stopObservingSystem() {
+            outOfSight?.stop()
+            outOfSight = nil
         }
 
         private func takeAudio() throws {}
@@ -221,6 +219,14 @@ final class Microphone: AudioSource, @unchecked Sendable {
                 }
             }
         }
+
+        private func observe(
+            _ center: NotificationCenter, _ name: Notification.Name, endsWith reason: EndReason
+        ) {
+            observe(center, name) { microphone, _ in microphone.queue.async { microphone.stop(reason) } }
+        }
+
+        private func stopObservingSystem() {}
 
         /// Fails during a call.
         private func takeAudio() throws {
