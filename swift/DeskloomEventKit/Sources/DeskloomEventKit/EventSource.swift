@@ -33,7 +33,8 @@ struct SeriesPlace {
 }
 
 extension SeriesPlace {
-    /// The identifier of a changed occurrence is that of its series with an addition, as far as seen.
+    /// The identifier of a changed occurrence is that of its series with an addition after a slash. That
+    /// is not documented, but if an identifier has a slash elsewhere, the worst is a needless refusal.
     private var seriesId: Substring { id.prefix { $0 != "/" } }
 
     func isInSeries(of other: SeriesPlace) -> Bool {

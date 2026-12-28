@@ -233,8 +233,9 @@ extension EventChanges {
             let known = event.isAllDay ? nil : event.timeZone
             let valid = try time.validated(local: local, known: known)
             if span == .future {
-                try fitRule(
-                    of: event, toStart: valid.start, isAllDay: valid.isAllDay, timeZone: valid.timeZone, local: local)
+                let new = Timetable(
+                    start: valid.start, isAllDay: valid.isAllDay, timeZone: valid.timeZone, local: local)
+                try fitRule(of: event, to: new, local: local)
             }
             event.isAllDay = valid.isAllDay
             event.startDate = valid.start
@@ -245,73 +246,141 @@ extension EventChanges {
         if let notes { event.notes = notes.isEmpty ? nil : notes }
     }
 
-    /// Lets the rule follow a series to its new time, which the event does not have yet.
-    private func fitRule(
-        of event: EKEvent, toStart start: Date, isAllDay: Bool, timeZone: TimeZone?, local: TimeZone
-    ) throws {
+    /// Makes the rule of a series fit its new time, which the event does not have yet. After that the
+    /// series has as many occurrences as before, each moved by the same number of days and to the new
+    /// clock time. Throws `seriesDays` if that is not certain.
+    private func fitRule(of event: EKEvent, to new: Timetable, local: TimeZone) throws {
+        let old = Timetable(event, local: local)
         let rules = event.recurrenceRules ?? []
-        guard let recurrence = Recurrence(rules, local: local), var rule = rules.first else { return }
-        // A rule names its days in the time zone of the event, and an all-day event is where the user is.
-        let oldZone = event.isAllDay ? local : event.timeZone ?? local
-        let newZone = isAllDay ? local : timeZone ?? local
-        let isSameDay = CalendarDay(containing: event.startDate, in: oldZone) == CalendarDay(containing: start, in: newZone)
-        if !isSameDay && recurrence.namesDays {
-            // If the days say no more than the start, as Tuesday for an event on a Tuesday, the rule means
-            // the same without them. Any others would not move along. A new rule would begin to count again.
-            guard recurrence.namesOnlyStart(event.startDate, in: .gregorian(in: oldZone)), recurrence.count == nil
-            else {
-                throw CalendarError(.seriesDays, "the rule names days other than that of its start")
-            }
-            rule = EKRecurrenceRule(recurrenceWith: rule.frequency, interval: rule.interval, end: rule.recurrenceEnd)
-            event.recurrenceRules = [rule]
+        // A new length or title is no reason to touch the rule.
+        guard new != old, let rule = rules.first, let recurrence = Recurrence(rules, local: local) else { return }
+        let refusal = CalendarError(.seriesDays, "the rule cannot follow the series to its new time")
+        guard rules.count == 1 else { throw refusal }
+
+        let days = old.firstDay.days(until: new.firstDay)
+        if days != 0 {
+            // A series that is counted would begin to count again. Days that a rule names do not move
+            // along, but those that say no more than the start can be left out.
+            guard recurrence.count == nil, recurrence.namesOnlyStart(old.firstDay),
+                recurrence.movesEvenly(from: old.firstDay, by: days)
+            else { throw refusal }
         }
-        if rules.count == 1, let end = rule.recurrenceEnd?.endDate {
-            // Another app can end a series with the start of its last occurrence, which can be later now.
-            let newEnd = event.lastDay(before: end, local: local).lastStart(isAllDay: isAllDay, in: local)
-            guard newEnd >= start else {
-                throw CalendarError(.invalidInput, "the series would end before it starts")
-            }
-            rule.recurrenceEnd = EKRecurrenceEnd(end: newEnd)
+        var end = rule.recurrenceEnd
+        if let date = end?.endDate {
+            let lastDay = old.lastDay(by: date)
+            // The end means something else in another time zone, and for whole days.
+            guard old.isSameKind(as: new), old.firstDay.days(until: lastDay) >= 0 else { throw refusal }
+            end = EKRecurrenceEnd(end: new.end(of: lastDay.adding(days)))
+        }
+        if days != 0 && recurrence.namesDays {
+            event.recurrenceRules = [
+                EKRecurrenceRule(recurrenceWith: rule.frequency, interval: rule.interval, end: end)
+            ]
+        } else if end?.endDate != nil {
+            rule.recurrenceEnd = end
             event.recurrenceRules = [rule]
+            // EventKit turns a rule for the 31st that leaves out the short months into one that does not.
+            guard Recurrence(event.recurrenceRules ?? [], local: local)?.monthDays == recurrence.monthDays
+            else { throw refusal }
         }
     }
 }
 
-extension EKEvent {
-    /// The last day here on which an occurrence at the time of this one starts by `end`.
-    fileprivate func lastDay(before end: Date, local: TimeZone) -> CalendarDay {
-        let calendar = Calendar.gregorian(in: local)
-        let clock = { calendar.dateComponents([.hour, .minute, .second], from: $0) }
-        let (start, last) = (clock(startDate), clock(end))
-        let isEarly = (last.hour!, last.minute!, last.second!) < (start.hour!, start.minute!, start.second!)
-        let day = CalendarDay(containing: end, in: local)
-        return isEarly ? CalendarDay(containing: day.midnight(after: -1, in: local), in: local) : day
+/// When the occurrences of a series start: at a clock time in a time zone of its own, or with the
+/// days of the device. All days here are those of that time zone.
+struct Timetable: Equatable {
+    private let isAllDay: Bool
+    /// Nil for a floating series, which follows the clocks of the device.
+    private let named: TimeZone?
+    private let zone: TimeZone
+    let firstDay: CalendarDay
+    private let clock: DateComponents
+
+    init(start: Date, isAllDay: Bool, timeZone: TimeZone?, local: TimeZone) {
+        self.isAllDay = isAllDay
+        named = isAllDay ? nil : timeZone
+        zone = named ?? local
+        firstDay = CalendarDay(containing: start, in: zone)
+        // Without parts of a second, which do not come back from the screen.
+        clock =
+            isAllDay
+            ? DateComponents() : Calendar.gregorian(in: zone).dateComponents([.hour, .minute, .second], from: start)
+    }
+
+    func isSameKind(as other: Timetable) -> Bool {
+        isAllDay == other.isAllDay && named?.identifier == other.named?.identifier
+    }
+
+    /// The last day on which an occurrence starts by `end`.
+    func lastDay(by end: Date) -> CalendarDay {
+        let day = CalendarDay(containing: end, in: zone)
+        return start(on: day) <= end ? day : day.adding(-1)
+    }
+
+    func start(on day: CalendarDay) -> Date {
+        if isAllDay { return day.midnight(after: 0, in: zone) }
+        var parts = clock
+        (parts.year, parts.month, parts.day) = (day.year, day.month, day.day)
+        return Calendar.gregorian(in: zone).date(from: parts)!
+    }
+
+    /// An end for a series whose last occurrence is on this day.
+    func end(of day: CalendarDay) -> Date { day.lastStart(isAllDay: isAllDay, in: zone) }
+}
+
+extension Timetable {
+    init(_ event: EKEvent, local: TimeZone) {
+        self.init(start: event.startDate, isAllDay: event.isAllDay, timeZone: event.timeZone, local: local)
     }
 }
 
 extension CalendarDay {
+    func adding(_ days: Int) -> CalendarDay {
+        CalendarDay(containing: midnight(after: days, in: .gmt), in: .gmt)
+    }
+
+    func days(until other: CalendarDay) -> Int {
+        let day: TimeInterval = 86_400
+        return Int((other.noon(in: .gmt).timeIntervalSince(noon(in: .gmt)) / day).rounded())
+    }
+
     /// A moment that lets a series still take place on this day, but not on the next one.
-    func lastStart(isAllDay: Bool, in local: TimeZone) -> Date {
+    func lastStart(isAllDay: Bool, in zone: TimeZone) -> Date {
         // An all-day series can be saved with its last day in UTC, and noon is on the same day there in
         // nearly every time zone.
-        isAllDay ? noon(in: local) : midnight(after: 1, in: local).addingTimeInterval(-1)
+        isAllDay ? noon(in: zone) : midnight(after: 1, in: zone).addingTimeInterval(-1)
     }
 }
 
 extension Recurrence {
     var namesDays: Bool { hasMore || !weekdays.isEmpty || !monthDays.isEmpty || !months.isEmpty }
 
-    /// Whether the rule would mean the same without its days for an event with this start.
-    func namesOnlyStart(_ start: Date, in calendar: Calendar) -> Bool {
-        let parts = calendar.dateComponents([.month, .day, .weekday], from: start)
-        let sameWeekday = [Weekday(weekday: parts.weekday! - 1, week: 0)]
-        let isSameDay = monthDays.isEmpty || monthDays == [parts.day!]
+    /// Whether the rule would mean the same without its days for an event that starts on this day.
+    func namesOnlyStart(_ start: CalendarDay) -> Bool {
+        let weekday = Calendar.gregorian(in: .gmt).component(.weekday, from: start.noon(in: .gmt)) - 1
+        let isSameDay = monthDays.isEmpty || monthDays == [start.day]
         if hasMore { return false }
         return switch every {
         case .daily: !namesDays
-        case .weekly: monthDays.isEmpty && months.isEmpty && (weekdays.isEmpty || weekdays == sameWeekday)
+        case .weekly:
+            monthDays.isEmpty && months.isEmpty && (weekdays.isEmpty || weekdays == [Weekday(weekday: weekday, week: 0)])
         case .monthly: weekdays.isEmpty && months.isEmpty && isSameDay
-        case .yearly: weekdays.isEmpty && (months.isEmpty || months == [parts.month!]) && isSameDay
+        case .yearly: weekdays.isEmpty && (months.isEmpty || months == [start.month]) && isSameDay
+        }
+    }
+
+    /// Whether all occurrences move by as many days as the first one. The 31st is not in every month, and
+    /// the days from the 27th of February to the 6th of March are not as many in every year.
+    func movesEvenly(from start: CalendarDay, by days: Int) -> Bool {
+        switch every {
+        case .daily, .weekly: return true
+        case .monthly: return start.day <= 28 && (1...28).contains(start.day + days)
+        case .yearly:
+            // One of four years in a row is a leap year.
+            let moved = (2001...2004).map { year in
+                CalendarDay(String(format: "%04d-%02d-%02d", year, start.month, start.day))?.adding(days)
+            }
+            return moved.allSatisfy { $0 != nil && $0?.month == moved[0]?.month && $0?.day == moved[0]?.day }
         }
     }
 }

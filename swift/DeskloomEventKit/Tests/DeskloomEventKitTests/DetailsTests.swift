@@ -265,10 +265,11 @@ func aBadChangeIsRejected(changes: EventChanges) {
     }
     // 10 March 2026 is a Tuesday.
     let end = EKRecurrenceEnd(end: at("2026-06-30T14:59:59Z"))
+    // The last one, on Tuesday, 30 June, moves along.
     let weekly = try move(series(.weekly, weekdays: [.init(.tuesday)], end: end), to: "2026-03-11")
     #expect(weekly?.weekdays == [])
     #expect(weekly?.interval == 2)
-    #expect(weekly?.until == CalendarDay("2026-06-30")!)
+    #expect(weekly?.until == CalendarDay("2026-07-01")!)
     #expect(try move(series(.monthly, days: [10]), to: "2026-03-11")?.monthDays == [])
     // The same day at another time, or only one occurrence.
     #expect(try move(series(.weekly, weekdays: [.init(.tuesday)]), to: "2026-03-10")?.weekdays.count == 1)
@@ -366,10 +367,23 @@ private func newYorkSeries(
     // There was none on that day, and there still is none.
     (day, moment) = try end("2026-06-30T00:00:00Z", later)
     #expect(day == CalendarDay("2026-06-29")!)
-    // It cannot end before it begins.
-    #expect {
-        let late = EventTime.timed(
-            start: at("2026-07-01T05:00:00Z"), end: at("2026-07-01T06:00:00Z"), timeZone: "Asia/Seoul")
-        _ = try end("2026-06-30T05:00:00Z", late)
-    } throws: { ($0 as? CalendarError)?.code == .invalidInput }
+    // The end moves by as many days as the start.
+    let after = EventTime.timed(
+        start: at("2026-07-01T05:00:00Z"), end: at("2026-07-01T06:00:00Z"), timeZone: "Asia/Seoul")
+    #expect(try end("2026-06-30T05:00:00Z", after).0 == CalendarDay("2026-10-21")!)
+}
+
+@Test func theLastDayOfASeriesIsThatOfItsLastOccurrenceHere() {
+    func until(_ end: String) -> CalendarDay? {
+        let event = newYorkSeries(.weekly)
+        event.recurrenceRules = [
+            EKRecurrenceRule(recurrenceWith: .weekly, interval: 1, end: EKRecurrenceEnd(end: at(end)))
+        ]
+        return details(of: event).recurrence?.until
+    }
+    // Monday, 7 December, at 21:00 in New York, in winter, is Tuesday at 11:00 in Seoul.
+    #expect(until("2026-12-08T02:00:00Z") == CalendarDay("2026-12-08")!)
+    #expect(until("2026-12-08T01:59:59Z") == CalendarDay("2026-12-07")!)
+    // In summer it is at 10:00.
+    #expect(until("2026-06-30T01:00:00Z") == CalendarDay("2026-06-30")!)
 }

@@ -369,7 +369,8 @@ extension EventDetails {
         location = event.location
         notes = event.notes
         link = event.url?.absoluteString
-        recurrence = Recurrence(event.recurrenceRules ?? [], local: local)
+        recurrence = Recurrence(
+            event.recurrenceRules ?? [], timetable: Timetable(event, local: local), local: local)
         // EventKit gives them in any order.
         alerts = (event.alarms ?? []).map(Alert.init).sorted()
         readOnly = ReadOnly(
@@ -378,8 +379,9 @@ extension EventDetails {
 }
 
 extension Recurrence {
-    /// Nil without a rule.
-    init?(_ rules: [EKRecurrenceRule], local: TimeZone) {
+    /// Nil without a rule. A rule can end on a day before the hour of the event, and only the timetable
+    /// tells that the last occurrence is on an earlier day.
+    init?(_ rules: [EKRecurrenceRule], timetable: Timetable? = nil, local: TimeZone) {
         guard let rule = rules.first else { return nil }
         var hasMore =
             rules.count > 1 || rule.daysOfTheYear?.isEmpty == false || rule.weeksOfTheYear?.isEmpty == false
@@ -400,7 +402,9 @@ extension Recurrence {
         }.sorted { ($0.week, $0.weekday) < ($1.week, $1.weekday) }
         monthDays = (rule.daysOfTheMonth ?? []).map(\.intValue).sorted()
         months = (rule.monthsOfTheYear ?? []).map(\.intValue).sorted()
-        until = rule.recurrenceEnd?.endDate.map { CalendarDay(containing: $0, in: local) }
+        until = rule.recurrenceEnd?.endDate.map { end in
+            CalendarDay(containing: timetable.map { $0.start(on: $0.lastDay(by: end)) } ?? end, in: local)
+        }
         count = rule.recurrenceEnd.flatMap { $0.occurrenceCount > 0 ? $0.occurrenceCount : nil }
     }
 }

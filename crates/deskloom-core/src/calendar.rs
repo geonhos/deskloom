@@ -28,8 +28,9 @@ pub trait CalendarProvider: Send + Sync {
     /// Fails with [`ErrorCode::Conflict`] and changes nothing if the occurrence is not exactly as it
     /// was seen any more, and with [`ErrorCode::ReadOnly`] if it has a [`ReadOnly`]. An `external_id`
     /// that changed does not matter. For [`EventSpan::Future`] it fails with [`ErrorCode::Attendees`] if
-    /// a later occurrence has attendees. Fails with [`ErrorCode::SeriesDays`] if [`EventSpan::Future`]
-    /// moves a series away from the days that its rule names, as the last Friday of the month.
+    /// a later occurrence has attendees. Then a new start moves all later occurrences by as many days
+    /// and to the same clock time, and also the end of the series. Fails with [`ErrorCode::SeriesDays`]
+    /// if one of them could be lost or added in that way.
     fn edit_event(&self, edit: &EventEdit) -> Result<(), CalendarError>;
     /// Fails like [`Self::edit_event`]. Nothing brings the event back.
     fn delete_event(&self, deletion: &EventDeletion) -> Result<(), CalendarError>;
@@ -742,7 +743,7 @@ pub enum ErrorCode {
     ReadOnly,
     /// A later occurrence that the change would reach has attendees, or that cannot be known.
     Attendees,
-    /// The rule of a series names its days, so the series cannot move to other days.
+    /// The rule of a series cannot follow it to its new time, as one for the last Friday of the month.
     SeriesDays,
     TimedOut,
     EventKit,
