@@ -7,21 +7,36 @@ export type BoxHold = {
   news?: unknown;
 };
 
+/** Less than that on the screen may be only on the way to something else. */
+const READ_MS = 1000;
+
+type Box = {
+  place: string;
+  isKept: boolean;
+  /** The news that was on the screen beside what is open now, or was open before. */
+  read?: unknown;
+  /** What `read` was when `place` opened. It holds the box no more. */
+  old?: unknown;
+};
+
 /**
  * Whether the memo box gives its room to what is open in `place`, which is "" if nothing is. An idle
- * box does. One that holds something, or that the user is in, stays until the user leaves it.
+ * box does. One that holds something, or that the user is in, stays until the user leaves it. News
+ * that was read beside one memo does not stand beside the next. `isShown` tells whether the screen of
+ * the box is the one that is shown.
  */
-export function useBoxAway(slot: RefObject<HTMLElement | null>, place: string, hold: BoxHold) {
-  const { isInUse, news } = hold;
-  const [box, setBox] = useState<{ place: string; isKept: boolean; seen?: unknown }>({
-    place,
-    isKept: false,
-  });
-  // What was told beside one memo does not stand beside the next.
-  const seen = box.place !== place && box.place !== "" ? news : box.seen;
-  const isHeld = isInUse || (news !== undefined && news !== seen);
-  if (box.place !== place) setBox({ place, isKept: isHeld, seen });
+export function useBoxAway(
+  slot: RefObject<HTMLElement | null>,
+  place: string,
+  { isInUse, news }: BoxHold,
+  isShown: boolean,
+) {
+  const [box, setBox] = useState<Box>({ place, isKept: false });
+  const old = box.place === place ? box.old : box.read;
+  const isHeld = isInUse || (news !== undefined && news !== old);
+  if (box.place !== place) setBox({ ...box, place, isKept: isHeld, old });
   else if (isHeld && !box.isKept) setBox({ ...box, isKept: true });
+  const isTold = news !== undefined && isShown && place !== "" && box.isKept;
   const held = useRef(isHeld);
   const wasIn = useRef(false);
   const keep = () => {
@@ -32,6 +47,12 @@ export function useBoxAway(slot: RefObject<HTMLElement | null>, place: string, h
   useLayoutEffect(() => {
     held.current = isHeld;
   });
+
+  useEffect(() => {
+    if (!isTold) return;
+    const timer = window.setTimeout(() => setBox((box) => ({ ...box, read: news })), READ_MS);
+    return () => window.clearTimeout(timer);
+  }, [isTold, news, place]);
 
   // Not from under the focus, for example when a restored memo opens while the user types.
   useLayoutEffect(() => {

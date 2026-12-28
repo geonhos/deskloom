@@ -73,6 +73,8 @@ type MemosProps = {
   /** The box for a new memo, with what comes of it. */
   box: ReactNode;
   boxHold: BoxHold;
+  /** This screen is shown, not another tab or the search. */
+  isShown: boolean;
   /** What today holds. */
   summary: ReactNode;
   version: number;
@@ -95,7 +97,7 @@ type MemosProps = {
 
 export function Memos(props: MemosProps) {
   const { version, memos: loaded, keptState, opened: asked, onChange, taken, onTaken } = props;
-  const { onUntidied, onDeleted, tidiedRef, box, boxHold, summary } = props;
+  const { onUntidied, onDeleted, tidiedRef, box, boxHold, isShown, summary } = props;
   const { data, error, reload, update: updateList } = loaded;
   const { kept, latest, setKept } = keptState;
   // What `data` is after the changes so far. A save can end between two renders.
@@ -628,7 +630,7 @@ export function Memos(props: MemosProps) {
   const openEditor = editor();
 
   const inPlaceOfBox = isTrashOpen ? "trash" : openEditor ? `memo ${selected}` : "";
-  const isBoxAway = useBoxAway(boxSlot, inPlaceOfBox, boxHold);
+  const isBoxAway = useBoxAway(boxSlot, inPlaceOfBox, boxHold, isShown);
   const slotClass = [
     "quick-slot",
     isTrashOpen && "in-trash",

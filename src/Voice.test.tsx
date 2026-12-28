@@ -17,8 +17,9 @@ let calls: string[];
 let started: { id: string; events: Channel<VoiceEvent> }[];
 /** The command that fails. */
 let failing: string | undefined;
-/** When set, a save waits until the test calls it. */
+/** When set, a save waits until the test calls one of them. */
 let release: (() => void) | undefined;
+let fail: (() => void) | undefined;
 let isHeld: boolean;
 let consent: boolean;
 /** A read that answers only after the promise. */
@@ -37,7 +38,10 @@ const READS: Record<string, () => unknown> = {
   ai_state: () => ({ available: true, consent }),
   tidy_state: () => ({ category: null, summary: null, excluded: false, canUndo: false, consent: true }),
   voice_supported: () => supported,
+  search_files: () => ({ memos: found(memos.map((memo) => ({ ...memo, snippet: memo.body, category: null }))), todos: found([]) }),
+  search_calendar: () => ({ events: found([]), reminders: found([]) }),
 };
+const found = (hits: object[]) => ({ hits, total: hits.length, unreadable: 0, failed: false });
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -65,7 +69,10 @@ beforeEach(() => {
       const number = started.findIndex(({ id }) => id === input.id) + 1;
       if (command.endsWith("_voice")) calls.push(`${command} ${number}`);
       if (command === "create_memo") {
-        if (isHeld) await new Promise<void>((resolve) => (release = resolve));
+        if (isHeld) await new Promise<void>((resolve, reject) => {
+          release = resolve;
+          fail = () => reject({ code: "io", message: "" });
+        });
         calls.push(`save ${input.body}`);
         const id = `memo-${memos.length}`;
         const updatedAt = new Date().toISOString();
@@ -122,11 +129,11 @@ const press = (keys: KeyboardEventInit, target: EventTarget = box()) =>
   );
 const pressVoiceKeys = () => press({ key: "ㅡ", metaKey: true, shiftKey: true });
 
-async function type(value: string) {
-  const { set } = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!;
+async function type(value: string, into: HTMLInputElement | HTMLTextAreaElement = box()) {
+  const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(into), "value")!;
   await act(async () => {
-    set!.call(box(), value);
-    box().dispatchEvent(new Event("input", { bubbles: true }));
+    set!.call(into, value);
+    into.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
 
@@ -542,6 +549,15 @@ const editor = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-
 const openMemo = () =>
   act(async () => document.querySelector<HTMLButtonElement>(".memo-list button")!.click());
 const focus = (element: HTMLElement) => act(async () => element.focus());
+/** Long enough for what is on the screen to be read. */
+const haveRead = () => act(async () => void vi.advanceTimersByTime(1000));
+/** Opens the second memo from the results of the search. */
+async function findOther() {
+  await press({ key: "f", metaKey: true });
+  await type("다른", document.querySelector<HTMLInputElement>("input[aria-label=검색어]")!);
+  await act(async () => void (await vi.advanceTimersByTimeAsync(250)));
+  await act(async () => [...document.querySelectorAll<HTMLElement>("[role=search] button")].find((hit) => hit.textContent!.includes("다른 메모"))!.click());
+}
 
 async function openMemoView() {
   memos = [OLD_MEMO];
@@ -704,12 +720,51 @@ test.each<[string, () => Promise<void>, () => string | null | undefined]>([
   expect(text).toBeTruthy();
   await openMemo();
   expect(away()).toBe(false);
+  await haveRead();
   await click("닫기");
   await openMemo();
   expect(away()).toBe(true);
   // It is still told where the box is.
   await click("닫기");
   expect([away(), told()]).toEqual([false, text]);
+});
+
+test.each<[string, string, () => Promise<void>]>(
+  Object.entries({
+    "the search": () => press({ key: "f", metaKey: true }),
+    "another tab": () => press({ key: "3", metaKey: true }),
+  }).flatMap(([name, leave]): [string, string, () => Promise<void>][] => [
+    ["a save that failed", name, leave],
+    ["a recording that was stopped", name, leave],
+  ]),
+)("%s behind %s is told beside the memo that is opened from there, and beside no later one", async (news, _, leave) => {
+  memos = [OLD_MEMO, { ...OLD_MEMO, id: "b", body: "다른 메모" }];
+  await open();
+  if (news === "a save that failed") {
+    await openMemo();
+    await type("치과");
+    isHeld = true;
+    await click("저장");
+    await leave();
+    await act(async () => fail!());
+  } else {
+    await record("금요일 치과");
+    await openMemo();
+    await leave();
+    await end("finished");
+  }
+  await haveRead();
+  await findOther();
+  expect(editor().value).toBe("다른 메모");
+  const told = () => (document.querySelector(".quick ~ .error") ?? document.querySelector(".quick + .notice"))?.textContent;
+  expect([away(), box().value]).toEqual([false, news === "a save that failed" ? "치과" : "금요일 치과"]);
+  expect(told()).toBeTruthy();
+
+  // Not in the first moment, which may only be on the way to something else.
+  await haveRead();
+  await click("닫기");
+  await openMemo();
+  expect(away()).toBe(true);
 });
 
 test("the way back to the trash takes a heading that is rendered", async () => {

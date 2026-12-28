@@ -210,6 +210,7 @@ export function App() {
             />
           }
           boxHold={boxHold}
+          isShown={!isSearching && view === "memos"}
           summary={
             <Summary
               events={events}
