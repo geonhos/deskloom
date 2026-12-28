@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AddEvent } from "./AddEvent.tsx";
 import type { CalendarEvent } from "./calendar.ts";
 import { Connect } from "./Connect.tsx";
-import { formatDay, formatEventTime } from "./dates.ts";
+import { formatDay, formatEventTime, localDay } from "./dates.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { ignoreHeldKey, isComposing } from "./keys.ts";
 import { isToday, type EventsState } from "./useEvents.ts";
@@ -72,7 +72,7 @@ export function Events({ version, state, asked, onChange }: EventsProps) {
   );
 }
 
-function EventList({ days, error, reload, asked }: EventsState & Pick<EventsProps, "asked">) {
+function EventList({ days, day, error, reload, asked }: EventsState & Pick<EventsProps, "asked">) {
   const [isWeekOpen, setIsWeekOpen] = useState(false);
   const weekButton = useRef<HTMLButtonElement>(null);
 
@@ -83,7 +83,8 @@ function EventList({ days, error, reload, asked }: EventsState & Pick<EventsProp
   }, [asked]);
 
   if (error !== undefined) return <ErrorNotice error={error} onRetry={reload} />;
-  if (!days) return <p role="status">일정을 불러오는 중입니다.</p>;
+  // After midnight the days are those from yesterday on until the new ones come.
+  if (!days || day !== localDay(new Date())) return <p role="status">일정을 불러오는 중입니다.</p>;
   if (days.length === 0) return <p>앞으로 7일 동안 일정이 없습니다.</p>;
 
   const today = days.find(isToday);

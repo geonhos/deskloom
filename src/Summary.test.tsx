@@ -123,6 +123,34 @@ test("an event that ends while the app stays open is not said to be left", async
   expect(lines("일정")).toEqual(["오늘 남은 일정이 없습니다."]);
 });
 
+test("after midnight nothing of yesterday is told as today's, until the new day is read", async () => {
+  const trip = { kind: "timed", start: "2026-03-09T09:00:00+09:00", end: "2026-03-12T18:00:00+09:00", timeZone: null };
+  answers.list_events = [{ ...timed("출장", "00:00", "00:00"), time: trip }];
+  answers.list_todos = { todos: [todo("서류", { due: "2026-03-11", later: true })], unreadable: 0 };
+  vi.setSystemTime(new Date(`${TODAY}T23:59:50+09:00`));
+  await open();
+  expect(lines("일정")).toEqual(["진행 중 출장", "오늘 남은 일정 1개"]);
+  expect(lines("할 일")).toEqual(["오늘 남은 할 일이 없습니다."]);
+
+  silent = ["list_events", "list_todos"];
+  await act(async () => void (await vi.advanceTimersByTimeAsync(31_000)));
+  expect(["일정", "할 일"].map(lines)).toEqual([[LOADING], [LOADING]]);
+  await click(row("일정"));
+  expect(find("[aria-labelledby='events-title']")[0].textContent).not.toContain("일정이 없습니다");
+  await shortcut("1");
+
+  silent = [];
+  failing = ["list_todos"];
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  expect(lines("일정")).toEqual(["진행 중 출장", "오늘 남은 일정 1개"]);
+  expect(lines("할 일")).toEqual([UNKNOWN]);
+
+  failing = [];
+  answers.list_todos = { todos: [todo("서류", { due: "2026-03-11" })], unreadable: 0 };
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  expect(lines("할 일")).toEqual(["서류", "오늘 남은 할 일 1개"]);
+});
+
 test("the row of the todos counts all kinds that are open today, and names the first", async () => {
   answers.list_todos = {
     todos: [todo("보고서", { due: "2026-03-08", overdue: true }), todo("책상"), todo("운동", { done: true }), todo("서류", { due: "2026-03-12", later: true })],
@@ -195,7 +223,13 @@ test.each<[string, () => void, string, string[]]>([
     "the reminders are not connected",
     () => (answers.list_today_reminders = { access: "notDetermined", reminders: [] }),
     "할 일",
-    ["오늘 남은 할 일이 없습니다.", "미리 알림 연결 안 됨"],
+    ["앱에는 오늘 남은 할 일이 없습니다.", "미리 알림 연결 안 됨"],
+  ],
+  [
+    "a goal file cannot be read and the others have nothing this week",
+    () => (answers.list_goals = { goals: [goal("b", "면허 따기", "2026-03-20", 0, 0)], unreadable: 1 }),
+    "목표",
+    ["면허 따기", "3월 20일까지 · 일부를 읽지 못함"],
   ],
 ])("while %s, the row claims no number that is not known", async (_, prepare, name, expected) => {
   prepare();

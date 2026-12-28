@@ -12,11 +12,11 @@ export function useEvents(version: number) {
   const access = useLoad(getAccess, version);
   const status = access.data?.events;
   const isConnected = status === "fullAccess";
-  const { data: days, error, reload } = useLoad(
+  const { data: days, day, error, reload } = useLoad(
     async () => (isConnected ? loadNextSevenDays() : undefined),
     `${version} ${isConnected}`,
   );
-  return { access, status, days, error, reload };
+  return { access, status, days, day, error, reload };
 }
 
 export type EventsState = ReturnType<typeof useEvents>;

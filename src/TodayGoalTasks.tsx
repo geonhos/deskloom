@@ -21,7 +21,7 @@ export function useTodayGoalTasks(
   onSaved: (goal: Goal) => void,
   onFailed: () => void,
 ) {
-  const { data, error, reload, update } = useLoad(listTodayGoalTasks, version);
+  const { data, day, error, reload, update } = useLoad(listTodayGoalTasks, version);
   /** The tasks that are being changed. */
   const [busy, setBusy] = useState(new Set<string>());
   // A second click can arrive before the state above is rendered.
@@ -61,6 +61,7 @@ export function useTodayGoalTasks(
   return {
     tasks: data?.tasks ?? [],
     unreadable: data?.unreadable ?? 0,
+    day,
     isLoading: !data && error === undefined,
     error,
     reload,
