@@ -934,19 +934,13 @@ test.each<[string, object, string]>([
   expect(find(".card .detail")[0].textContent).toBe(text);
 });
 
-const notes = () => find("form[aria-label='새 목표'] textarea")[0];
-
-test.each<[string, () => [HTMLElement, string]]>([
-  ["the hours", () => [fields()[2], "5"]],
-  ["the notes", () => [notes(), "비밀"]],
-  ["another title", () => [fields()[0], "다른 목표"]],
-])("a plan is not asked for by itself after the user typed %s", async (_, typed) => {
+test("a plan is not asked for by itself after the user typed another title", async () => {
   suggestions = [goal({ exam: "정보처리기사" })];
   await open();
   await click("계획 받기");
   await settle();
   expect(button("4월 18일로 정하고 계획 받기")).toBeDefined();
-  await type(...typed());
+  await type(fields()[0], "다른 목표");
   await click("4월 18일을 끝낼 날짜로 쓰기");
   expect(fields()[1].value).toBe(LATER);
   expect(called("propose_goal")).toEqual([]);
@@ -1021,7 +1015,7 @@ test("a form that the user filled in stays without its suggestion, and an untouc
     await settle();
   };
   await start(0);
-  await type(notes(), "주말에만");
+  await type(fields()[1], "2026-04-30");
   await click("오늘로 돌아가기");
   await start(1);
   await click("오늘로 돌아가기");

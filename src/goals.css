@@ -24,11 +24,6 @@
   padding-bottom: 8px;
 }
 
-.goals .notes {
-  margin-top: 8px;
-  white-space: pre-wrap;
-}
-
 .ask {
   grid-column: 1 / -1;
   margin-top: 8px;

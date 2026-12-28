@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { getAccess, listEventCalendars } from "./calendar.ts";
 import { Connect } from "./Connect.tsx";
 import { formatDate } from "./dates.ts";
@@ -72,7 +72,7 @@ export function useExamSearch(start?: FoundDates, name?: string) {
   const [result, setResult] = useState<Result | undefined>(start?.found);
   /** The dates of all searches that are in the calendar. */
   const [added, setAdded] = useState(start?.added ?? []);
-  /** The calendar that the user sees as chosen. */
+  /** The one that the user chose, or nothing for the default calendar. */
   const [calendarId, setCalendarId] = useState<string>();
   const [isAdding, setIsAdding] = useState(false);
   const [outcome, setOutcome] = useState<Outcome>();
@@ -246,8 +246,7 @@ export function ExamDates(props: ExamDatesProps) {
         </button>
       </div>
       <p>
-        시험 이름과 오늘 날짜를 Claude에 보내고, Claude가 이 내용으로 웹을 검색합니다. 참고할 내용, 메모, 일정은 보내지
-        않습니다.
+        시험 이름과 오늘 날짜를 Claude에 보내고, Claude가 이 내용으로 웹을 검색합니다. 메모와 일정은 보내지 않습니다.
       </p>
       {isAsking && (
         <div className="exam-wait">
@@ -522,23 +521,24 @@ function AddOutcome({ outcome, waiting }: AddOutcomeProps) {
 function CalendarChoice({ exam, version, isBusy, onChange }: AddProps) {
   const { data: calendars, error, reload } = useLoad(listEventCalendars, version);
   const { calendarId, setCalendarId } = exam;
-  const defaultId = calendars?.find(({ isDefault }) => isDefault)?.id;
-  // Stays as it is when the calendars change, so that an event never goes to one the user did not see.
-  useLayoutEffect(() => {
-    if (calendarId === undefined) setCalendarId(defaultId);
-  }, [calendarId, defaultId, setCalendarId]);
+  // Stays with what was chosen, also if there is a default calendar later.
+  const isOffered = calendarId !== undefined || !calendars?.some(({ isDefault }) => isDefault);
+  // Without any calendar, the error of the press says so.
+  const mustChoose = isOffered && calendarId === undefined && calendars?.length !== 0;
   const hasChosen = exam.found?.items.some(({ isChosen, inCalendar }) => isChosen && !inCalendar);
-  const canAdd = hasChosen && calendars && !isBusy;
+  const canAdd = hasChosen && calendars && !mustChoose && !isBusy;
   return (
     <>
       <div className="exam-calendar">
-        <ListSelect
-          label="캘린더"
-          gone="없어진 캘린더"
-          lists={calendars}
-          value={calendarId}
-          onChange={setCalendarId}
-        />
+        {isOffered && (
+          <ListSelect
+            label="캘린더"
+            gone={calendarId === undefined ? "캘린더를 고르십시오" : "없어진 캘린더"}
+            lists={calendars}
+            value={calendarId}
+            onChange={setCalendarId}
+          />
+        )}
         <button
           type="button"
           className="primary"

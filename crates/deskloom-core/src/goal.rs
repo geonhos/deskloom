@@ -31,23 +31,14 @@ pub struct GoalDetails {
     pub title: String,
     /// The last day.
     pub end: Day,
-    /// From 1 to 168.
-    pub hours_per_week: Option<u8>,
-    pub notes: Option<String>,
 }
 
 impl GoalDetails {
-    /// With a trimmed title and without blank notes.
+    /// With a trimmed title.
     pub(crate) fn checked(&self) -> Result<Self, GoalError> {
-        if self.hours_per_week.is_some_and(|hours| !is_hours(hours)) {
-            return Err(GoalError::InvalidHours);
-        }
-        let notes = self.notes.clone();
         Ok(Self {
             title: trimmed(&self.title)?,
             end: self.end,
-            hours_per_week: self.hours_per_week,
-            notes: notes.filter(|notes| !notes.trim().is_empty()),
         })
     }
 }
@@ -141,13 +132,7 @@ impl Goal {
             .iter()
             .map(|task| (id_text(task.id), task.week.to_string(), &task.title))
             .collect();
-        let seen = (
-            &details.title,
-            details.end.to_string(),
-            details.hours_per_week,
-            &details.notes,
-            tasks,
-        );
+        let seen = (&details.title, details.end.to_string(), tasks);
         let data = serde_json::to_vec(&seen).expect("strings and numbers are always valid JSON");
         storage::revision(file_name(self.id).as_ref(), &data)
     }
@@ -283,8 +268,6 @@ pub enum GoalError {
     AlreadyExists(Uuid),
     /// The title of the goal or of a task has nothing but white space.
     EmptyTitle,
-    /// The hours per week are not from 1 to 168.
-    InvalidHours,
     /// The week of a task is not given by its Monday.
     NotMonday(Day),
     /// The week of a task starts after the end date.
@@ -303,7 +286,6 @@ impl fmt::Display for GoalError {
             Self::TaskNotFound(id) => write!(f, "the goal has no task with id {id}"),
             Self::AlreadyExists(id) => write!(f, "there is a goal with id {id} already"),
             Self::EmptyTitle => f.write_str("the title is empty"),
-            Self::InvalidHours => f.write_str("the hours per week are not from 1 to 168"),
             Self::NotMonday(day) => write!(f, "{day} is not a Monday"),
             Self::WeekAfterEnd(week) => write!(f, "the week of {week} starts after the end date"),
             Self::EndPassed => f.write_str("the end date is before today"),
@@ -562,10 +544,6 @@ fn trimmed(title: &str) -> Result<String, GoalError> {
     }
 }
 
-fn is_hours(hours: u8) -> bool {
-    (1..=168).contains(&hours)
-}
-
 fn is_monday(day: Day) -> bool {
     day.0.weekday() == Weekday::Mon
 }
@@ -574,7 +552,8 @@ fn monday(date: NaiveDate) -> NaiveDate {
     date.week(Weekday::Mon).first_day()
 }
 
-/// Every key of the file and of each of its tasks, for those that this version does not know.
+/// Every key of the file and of each of its tasks, for those that this version does not know. A goal
+/// of an earlier version can have `hoursPerWeek` and `notes`, which stay in its file.
 #[derive(Default)]
 struct Unknown {
     goal: Fields,
@@ -618,18 +597,12 @@ fn parse_goal(fields: &Fields) -> Result<(Goal, BTreeMap<Uuid, Fields>), String>
         }
         tasks.push(task);
     }
-    let hours_per_week = optional(fields, "hoursPerWeek")?;
-    if hours_per_week.is_some_and(|hours| !is_hours(hours)) {
-        return Err("invalid hours per week".into());
-    }
     let goal = Goal {
         id: id(fields)?,
         created_at: time(&required::<String>(fields, "createdAt")?)?,
         details: GoalDetails {
             title: required(fields, "title")?,
             end: day(fields, "end")?,
-            hours_per_week,
-            notes: optional(fields, "notes")?,
         },
         tasks,
         disk_data: Vec::new(),
@@ -680,9 +653,7 @@ fn render(goal: &Goal, mut unknown: Unknown) -> Vec<u8> {
     let created_at = format_timestamp(goal.created_at);
     set(&mut fields, "createdAt", Some(created_at));
     set(&mut fields, "end", Some(details.end.to_string()));
-    set(&mut fields, "hoursPerWeek", details.hours_per_week);
     set(&mut fields, "id", Some(id_text(goal.id)));
-    set(&mut fields, "notes", details.notes.as_ref());
     set(&mut fields, "tasks", Some(tasks));
     set(&mut fields, "title", Some(&details.title));
     render_fields(&fields)
@@ -739,8 +710,6 @@ mod tests {
         GoalDetails {
             title: title.into(),
             end: day(end),
-            hours_per_week: None,
-            notes: None,
         }
     }
 
@@ -808,18 +777,11 @@ mod tests {
     fn an_approved_goal_is_saved_with_its_tasks_in_one_file() {
         let root = Root::new();
         assert_eq!(root.store.load().unwrap().items, []);
-        let entered = GoalDetails {
-            title: " 영어 시험 \n".into(),
-            hours_per_week: Some(5),
-            notes: Some("주말만\n가능".into()),
-            ..details("", "2026-03-31")
-        };
+        let entered = details(" 영어 시험 \n", "2026-03-31");
         let tasks = [task("2026-03-09", " 단어 "), task("2026-03-30", "복습")];
         let goal = root.store.create(&entered, &tasks, t0()).unwrap();
 
         assert_eq!(goal.details().title, "영어 시험");
-        assert_eq!(goal.details().hours_per_week, Some(5));
-        assert_eq!(goal.details().notes.as_deref(), Some("주말만\n가능"));
         assert_eq!(goal.created_at(), t0());
         assert_eq!(titles(&goal), ["단어", "복습"]);
         assert_eq!(root.only_goal(), goal);
@@ -830,9 +792,7 @@ mod tests {
             r#"{{
   "createdAt" : "2026-03-10T00:00:00.000Z",
   "end" : "2026-03-31",
-  "hoursPerWeek" : 5,
   "id" : "{id}",
-  "notes" : "주말만\n가능",
   "tasks" : [
     {{ "id" : "{first}", "title" : "단어", "week" : "2026-03-09" }},
     {{ "id" : "{second}", "title" : "복습", "week" : "2026-03-30" }}
@@ -848,10 +808,6 @@ mod tests {
     fn invalid_goals_and_tasks_are_refused_without_writing() {
         let root = Root::new();
         let seen = || root.only_goal().revision();
-        let hours = |hours| GoalDetails {
-            hours_per_week: Some(hours),
-            ..details("a", "2026-03-30")
-        };
         let good = details("a", "2026-03-30");
         let tuesday = GoalError::NotMonday(day("2026-03-10"));
         let late = GoalError::WeekAfterEnd(day("2026-04-06"));
@@ -861,8 +817,6 @@ mod tests {
                 vec![],
                 GoalError::EmptyTitle,
             ),
-            (hours(0), vec![], GoalError::InvalidHours),
-            (hours(169), vec![], GoalError::InvalidHours),
             (
                 good.clone(),
                 vec![task("2026-03-09", "a"), task("2026-03-09", "\n")],
@@ -878,7 +832,7 @@ mod tests {
 
         // The end date is a Monday, so its week is still allowed.
         let tasks = [task("2026-03-30", "a")];
-        root.store.create(&hours(168), &tasks, t0()).unwrap();
+        root.store.create(&good, &tasks, t0()).unwrap();
         let goal = root.only_goal();
         let (id, task_id) = (goal.id(), goal.tasks()[0].id());
         for (changed, expected) in [
@@ -902,8 +856,8 @@ mod tests {
             assert_eq!(approved, refused);
         }
         assert_eq!(
-            root.store.edit(id, &seen(), &hours(0)),
-            Err(GoalError::InvalidHours)
+            root.store.edit(id, &seen(), &details(" ", "2026-03-30")),
+            Err(GoalError::EmptyTitle)
         );
         assert_eq!(root.only_goal(), goal);
     }
@@ -1013,18 +967,7 @@ mod tests {
     #[test]
     fn a_change_of_any_detail_alone_makes_a_plan_conflict() {
         let old = details("a", "2026-03-31");
-        let changes = [
-            details("b", "2026-03-31"),
-            details("a", "2026-04-30"),
-            GoalDetails {
-                hours_per_week: Some(5),
-                ..old.clone()
-            },
-            GoalDetails {
-                notes: Some("주말만".into()),
-                ..old.clone()
-            },
-        ];
+        let changes = [details("b", "2026-03-31"), details("a", "2026-04-30")];
         for changed in changes {
             let root = Root::new();
             let goal = root.store.create(&old, &[], t0()).unwrap();
@@ -1074,10 +1017,7 @@ mod tests {
         assert_eq!(root.only_goal().tasks()[0].completed_at(), None);
 
         // The task is after the new end now. It stays, and can get another title.
-        let earlier = GoalDetails {
-            notes: Some(" \n".into()),
-            ..details("b", "2026-03-20")
-        };
+        let earlier = details("b", "2026-03-20");
         root.store.edit(id, &seen(), &earlier).unwrap();
         let renamed = task("2026-03-23", "eins");
         root.store.edit_task(id, &seen(), one, &renamed).unwrap();
@@ -1138,6 +1078,27 @@ mod tests {
     }
 
     #[test]
+    fn the_hours_and_notes_of_an_earlier_version_stay_in_the_file() {
+        let root = Root::new();
+        // Written by hand, so the hours can be impossible.
+        let old = r#""hoursPerWeek":0,"notes":"주말만\n가능","end""#;
+        let content = file("").replace("\"end\"", old);
+        let path = root.write(&format!("goals/{ID}.json"), &content);
+        let goal = root.only_goal();
+        assert_eq!(goal.details(), &details("a", "2026-03-31"));
+
+        let changed = details("b", "2026-04-30");
+        let edited = root.store.edit(uuid(ID), &goal.revision(), &changed);
+        let new = [task("2026-03-09", "one")];
+        let token = edited.unwrap().plan_token();
+        root.store.approve(uuid(ID), &token, &[], &new).unwrap();
+
+        assert_eq!(root.only_goal().details(), &changed);
+        assert!(text(&path).contains("\"hoursPerWeek\" : 0,"));
+        assert!(text(&path).contains(r#""notes" : "주말만\n가능","#));
+    }
+
+    #[test]
     fn unreadable_goals_are_reported_and_the_others_load() {
         let root = Root::new();
         root.write(&format!("goals/{ID}.json"), &file(""));
@@ -1150,12 +1111,8 @@ mod tests {
             ("b", file(&task_json(TASK_1, "2026-03-10"))),
             ("c", file(&twice.join(","))),
             ("d", file("").replace("2026-03-31", "2026-02-29")),
-            (
-                "e",
-                file("").replace("\"end\"", "\"hoursPerWeek\":0,\"end\""),
-            ),
             // A sync conflict copy.
-            ("f", file("")),
+            ("e", file("")),
         ] {
             root.write(&format!("goals/{name}.json"), &content);
         }
@@ -1164,7 +1121,7 @@ mod tests {
 
         assert_eq!(loaded.items.len(), 1);
         let codes: Vec<_> = loaded.failures.iter().map(|f| f.error.code).collect();
-        let mut expected = vec![StorageErrorCode::Io; 5];
+        let mut expected = vec![StorageErrorCode::Io; 4];
         expected.push(StorageErrorCode::OutsideRoot);
         assert_eq!(codes, expected);
     }

@@ -9,8 +9,6 @@ export type GoalDetails = {
   title: string;
   /** The last day, `YYYY-MM-DD`. */
   end: string;
-  hoursPerWeek: number | null;
-  notes: string | null;
 };
 
 export type NewTask = {
@@ -104,7 +102,6 @@ const MESSAGES: Record<string, string> = {
   ...AI_MESSAGES,
   invalidInput: "입력한 내용을 확인하십시오.",
   emptyTitle: "목표와 할 일의 내용을 적으십시오.",
-  invalidHours: "일주일에 쓸 수 있는 시간은 1부터 168까지의 정수로 적으십시오.",
   weekAfterEnd: "끝낼 날짜보다 뒤에 있는 주에는 할 일을 넣을 수 없습니다. 할 일을 옮기거나 날짜를 고치십시오.",
   endPassed: "끝낼 날짜가 지났습니다. 날짜를 고친 뒤 다시 시도하십시오.",
   tooManyWeeks: "계획은 53주까지 제안받을 수 있습니다. 끝낼 날짜를 앞당기십시오.",

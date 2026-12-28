@@ -441,22 +441,16 @@ fn find_trashed(store: &GoalStore, revision: &str) -> Result<TrashedGoal, GoalFa
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct GoalInput {
     title: String,
     end: String,
-    hours_per_week: Option<u64>,
-    notes: Option<String>,
 }
 
 impl GoalInput {
     fn details(self) -> Result<GoalDetails, GoalFailure> {
-        let hours = self.hours_per_week.map(u8::try_from).transpose();
         Ok(GoalDetails {
             title: self.title,
             end: parse_day(&self.end)?,
-            hours_per_week: hours.map_err(|_| GoalError::InvalidHours)?,
-            notes: self.notes,
         })
     }
 }
@@ -535,8 +529,6 @@ pub struct GoalView {
     plan_token: String,
     title: String,
     end: String,
-    hours_per_week: Option<u8>,
-    notes: Option<String>,
     tasks: Vec<TaskView>,
     /// Those that have tasks, earliest first.
     weeks: Vec<ProgressView>,
@@ -577,8 +569,6 @@ impl GoalView {
             plan_token: goal.plan_token(),
             title: details.title,
             end: details.end.to_string(),
-            hours_per_week: details.hours_per_week,
-            notes: details.notes,
             tasks: tasks.collect(),
             weeks: weeks.collect(),
         }
@@ -631,7 +621,6 @@ impl ProposedTask {
 pub(crate) enum GoalFailureCode {
     InvalidInput,
     EmptyTitle,
-    InvalidHours,
     NotMonday,
     WeekAfterEnd,
     EndPassed,
@@ -681,7 +670,6 @@ impl From<GoalError> for GoalFailure {
             GoalError::TaskNotFound(_) => GoalFailureCode::TaskNotFound,
             GoalError::AlreadyExists(_) => GoalFailureCode::AlreadyExists,
             GoalError::EmptyTitle => GoalFailureCode::EmptyTitle,
-            GoalError::InvalidHours => GoalFailureCode::InvalidHours,
             GoalError::NotMonday(_) => GoalFailureCode::NotMonday,
             GoalError::WeekAfterEnd(_) => GoalFailureCode::WeekAfterEnd,
             GoalError::EndPassed => GoalFailureCode::EndPassed,
@@ -911,7 +899,7 @@ mod tests {
     }
 
     fn goal() -> Value {
-        json!({ "title": "자격증 따기", "end": "2026-03-20", "hoursPerWeek": 5, "notes": "주말에만" })
+        json!({ "title": "자격증 따기", "end": "2026-03-20" })
     }
 
     fn task(week: &str, title: &str) -> Value {
@@ -954,8 +942,6 @@ mod tests {
         let created = root.create(proposal["tasks"].clone());
         assert_eq!(created["title"], "자격증 따기");
         assert_eq!(created["end"], "2026-03-20");
-        assert_eq!(created["hoursPerWeek"], 5);
-        assert_eq!(created["notes"], "주말에만");
         assert_eq!(created["tasks"][1]["title"], "기출 풀기");
         assert_eq!(created["tasks"][1]["done"], false);
         assert_eq!(root.goals(), json!([created]));
@@ -1227,13 +1213,11 @@ mod tests {
         let root = Root::new(|_, _| answer());
         let created = root.create(json!([task("2026-03-09", "책 사기")]));
         let changed = json!({
-            "goal": { "title": "면허 따기", "end": "2026-04-30", "hoursPerWeek": null, "notes": " " },
+            "goal": { "title": "면허 따기", "end": "2026-04-30" },
         });
         let edited = root.change("edit_goal", &created, changed).unwrap();
         assert_eq!(edited["title"], "면허 따기");
         assert_eq!(edited["end"], "2026-04-30");
-        assert_eq!(edited["hoursPerWeek"], json!(null));
-        assert_eq!(edited["notes"], json!(null));
         assert_eq!(edited["tasks"], created["tasks"]);
     }
 
@@ -1308,8 +1292,6 @@ mod tests {
         };
         for (goal, code) in [
             (with("title", json!(" ")), "emptyTitle"),
-            (with("hoursPerWeek", json!(0)), "invalidHours"),
-            (with("hoursPerWeek", json!(300)), "invalidHours"),
             (with("end", json!("2026-03-10")), "endPassed"),
             (with("end", json!("2028-03-10")), "tooManyWeeks"),
             (with("end", json!("곧")), "invalidInput"),

@@ -924,8 +924,6 @@ mod tests {
         let details = GoalDetails {
             title: "영어 시험".into(),
             end: Day::parse("2026-03-15").unwrap(),
-            hours_per_week: None,
-            notes: Some("주말만 가능".into()),
         };
         let today = "2026-03-10".parse().unwrap();
         let request = PlanRequest::new(&details, &[], today).unwrap();
@@ -962,7 +960,6 @@ mod tests {
         };
         let input: Value = serde_json::from_str(&recorded(&goal_folder, "stdin")).unwrap();
         assert_eq!(input["goal"], "영어 시험");
-        assert_eq!(input["notes"], "주말만 가능");
 
         let args = |folder, name| -> Vec<String> {
             let args = recorded(folder, name);
