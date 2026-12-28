@@ -1,5 +1,5 @@
 //! The commands that tidy memos. They need a managed [`Tidier`]. Nothing is sent unless the user asks
-//! for it or has turned the automatic tidy on.
+//! for it.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -48,20 +48,16 @@ pub async fn tidy_state(
     blocking(&tidier, move |tidier| tidier.state(&id)).await
 }
 
-/// Sends the memo to the AI and applies the answer, both only to the file that has `revision`. A call
-/// that the user did not ask for is `automatic`, and ends when the user turns those off.
+/// Sends the memo to the AI and applies the answer, both only to the file that has `revision`. Only for
+/// a request of the user.
 #[tauri::command]
 pub async fn tidy_memo(
     tidier: State<'_, Tidier>,
     id: Arg<String>,
     revision: Arg<String>,
-    automatic: Arg<bool>,
 ) -> Result<Tidied, TidyFailure> {
-    let (id, revision, automatic) = (id.0?, revision.0?, automatic.0?);
-    blocking(&tidier, move |tidier| {
-        tidier.tidy(&id, &revision, automatic)
-    })
-    .await
+    let (id, revision) = (id.0?, revision.0?);
+    blocking(&tidier, move |tidier| tidier.tidy(&id, &revision)).await
 }
 
 /// Undoes the newest tidy of the memo.
@@ -104,25 +100,16 @@ pub async fn set_ai_consent(
     .await
 }
 
-/// Whether memos can be and are tidied without a request for each.
+/// What a request needs that is not about one memo.
 #[tauri::command]
-pub async fn auto_tidy_state(tidier: State<'_, Tidier>) -> Result<AutoTidyState, TidyFailure> {
+pub async fn ai_state(tidier: State<'_, Tidier>) -> Result<AiState, TidyFailure> {
     blocking(&tidier, |tidier| {
-        Ok(AutoTidyState {
+        Ok(AiState {
             available: tidier.ask.is_some(),
             consent: tidier.gate.has_consent(),
-            auto_tidy: tidier.gate.auto_tidy(),
         })
     })
     .await
-}
-
-/// Turning it on also gives the consent of [`set_ai_consent`], whose withdrawal turns it off. Turning
-/// it off also stops every automatic tidy that runs, as a withdrawal does.
-#[tauri::command]
-pub async fn set_auto_tidy(tidier: State<'_, Tidier>, on: Arg<bool>) -> Result<(), TidyFailure> {
-    let on = on.0?;
-    blocking(&tidier, move |tidier| Ok(tidier.gate.set_auto_tidy(on)?)).await
 }
 
 #[derive(Clone)]
@@ -167,14 +154,14 @@ impl Tidier {
         })
     }
 
-    fn tidy(&self, id: &str, revision: &str, automatic: bool) -> Result<Tidied, TidyFailure> {
+    fn tidy(&self, id: &str, revision: &str) -> Result<Tidied, TidyFailure> {
         let ask = self.ask.as_ref().ok_or_else(|| {
             let message = "this device cannot run the AI CLI";
             TidyFailure::new(TidyFailureCode::NotAvailable, message)
         })?;
         let memos = self.memos.load()?.items;
         let memo = find_revision(&memos, id, revision)?;
-        let call = self.gate.start(memo, automatic).ok_or_else(|| {
+        let call = self.gate.start(memo).ok_or_else(|| {
             let message = "the memo is being tidied already";
             TidyFailure::new(TidyFailureCode::AlreadyRunning, message)
         })?;
@@ -294,13 +281,10 @@ pub struct TidyState {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AutoTidyState {
+pub struct AiState {
     /// Whether this device can run the AI at all.
     available: bool,
     consent: bool,
-    /// `None` if the user was never asked.
-    auto_tidy: Option<bool>,
 }
 
 /// The memo's category and summary after a tidy, and what it added.
@@ -334,7 +318,6 @@ enum TidyFailureCode {
     InvalidInput,
     NotAvailable,
     NoConsent,
-    AutoTidyOff,
     Excluded,
     Empty,
     CliNotInstalled,
@@ -398,7 +381,6 @@ impl From<AiError> for TidyFailure {
         let code = match &error {
             // A tidy is stopped by a withdrawal, not cancelled.
             AiError::NoConsent | AiError::Cancelled => TidyFailureCode::NoConsent,
-            AiError::AutoTidyOff => TidyFailureCode::AutoTidyOff,
             AiError::MemoChanged => TidyFailureCode::Conflict,
             AiError::ExcludedFromAi => TidyFailureCode::Excluded,
             AiError::EmptyMemo => TidyFailureCode::Empty,
@@ -582,19 +564,9 @@ mod tests {
             memos.iter().find(|memo| memo["id"] == "a").unwrap().clone()
         }
 
-        /// As if the user asked for it.
         fn call(&self, command: &str) -> Result<Value, Value> {
-            let args = json!({ "id": "a", "revision": self.revision(), "automatic": false });
+            let args = json!({ "id": "a", "revision": self.revision() });
             invoke(&self.window, command, args)
-        }
-
-        fn tidy_by_itself(&self) -> Result<Value, Value> {
-            let args = json!({ "id": "a", "revision": self.revision(), "automatic": true });
-            invoke(&self.window, "tidy_memo", args)
-        }
-
-        fn set_auto_tidy(&self, on: bool) {
-            invoke(&self.window, "set_auto_tidy", json!({ "on": on })).unwrap();
         }
 
         fn state(&self) -> Value {
@@ -699,7 +671,7 @@ mod tests {
         }
 
         let tidy = |id| {
-            let args = json!({ "id": id, "revision": read, "automatic": false });
+            let args = json!({ "id": id, "revision": read });
             invoke(&root.window, "tidy_memo", args).unwrap_err()["code"].clone()
         };
         assert_eq!(tidy("a"), "conflict");
@@ -804,7 +776,7 @@ mod tests {
                 return Ok(answer());
             }
             let memo = MemoStore::new(root).load().unwrap().items.remove(0);
-            let args = json!({ "id": "a", "revision": memo.revision(), "automatic": false });
+            let args = json!({ "id": "a", "revision": memo.revision() });
             let window = inner_window.get().unwrap();
             let answered = inner_second.set(invoke(window, "tidy_memo", args));
             answered.unwrap();
@@ -972,75 +944,25 @@ mod tests {
         let window = window(Tidier::with(folder.path(), None, || {
             "2026-03-11T08:00:00+09:00".parse().unwrap()
         }));
-        let args = json!({ "id": "a", "revision": "r", "automatic": false });
+        let args = json!({ "id": "a", "revision": "r" });
         let error = invoke(&window, "tidy_memo", args).unwrap_err();
         assert_eq!(error["code"], "notAvailable");
-        let state = invoke(&window, "auto_tidy_state", json!({})).unwrap();
-        assert_eq!(state["available"], false);
+        let state = invoke(&window, "ai_state", json!({})).unwrap();
+        assert_eq!(state, json!({ "available": false, "consent": false }));
     }
 
     #[test]
-    fn automatic_tidies_are_off_until_the_user_wants_them_and_end_with_the_consent() {
+    fn the_old_setting_for_automatic_tidies_allows_nothing() {
         let root = Root::new(|_| Ok(answer()));
-        // From before there were automatic tidies.
-        root.write("settings.json", r#"{"aiConsent":true}"#);
-        let state = || invoke(&root.window, "auto_tidy_state", json!({})).unwrap();
-        let expected = |consent: bool, auto_tidy: Value| json!({ "available": true, "consent": consent, "autoTidy": auto_tidy });
-        assert_eq!(state(), expected(true, json!(null)));
-        root.set_consent(false);
-        for on in [true, false, true] {
-            root.set_auto_tidy(on);
-            assert_eq!(state(), expected(true, json!(on)));
-        }
-        root.set_consent(false);
-        assert_eq!(state(), expected(false, json!(false)));
+        let state = || invoke(&root.window, "ai_state", json!({})).unwrap();
+        root.write("settings.json", r#"{"aiConsent":false,"autoTidy":true}"#);
+        assert_eq!(state(), json!({ "available": true, "consent": false }));
         assert_eq!(root.call("tidy_memo").unwrap_err()["code"], "noConsent");
-    }
-
-    #[test]
-    fn a_memo_is_sent_without_a_request_only_while_automatic_tidies_are_on() {
-        let root = Root::new(|_| Ok(answer()));
-        // From before there were automatic tidies.
-        root.write("settings.json", r#"{"aiConsent":true}"#);
-        let refused = || assert_eq!(root.tidy_by_itself().unwrap_err()["code"], "autoTidyOff");
-        refused();
-        root.set_auto_tidy(true);
-        root.set_auto_tidy(false);
-        refused();
         assert_eq!(*root.asked.lock().unwrap(), []);
-        // The button needs only the consent.
-        root.call("tidy_memo").unwrap();
-        root.call("undo_tidy").unwrap();
-        root.set_auto_tidy(true);
-        root.tidy_by_itself().unwrap();
-        assert_eq!(root.asked.lock().unwrap().len(), 2);
-    }
 
-    #[test]
-    fn an_automatic_answer_is_not_applied_after_automatic_tidies_are_turned_off() {
-        for (automatic, code) in [(true, Some("autoTidyOff")), (false, None)] {
-            let window = Arc::new(OnceLock::<WebviewWindow<MockRuntime>>::new());
-            let inner_window = window.clone();
-            let root = Root::new(move |_| {
-                for on in [false, true] {
-                    let window = inner_window.get().unwrap();
-                    invoke(window, "set_auto_tidy", json!({ "on": on })).unwrap();
-                }
-                Ok(answer())
-            });
-            root.set_auto_tidy(true);
-            assert!(window.set(root.window.clone()).is_ok());
-            let tidied = match automatic {
-                true => root.tidy_by_itself(),
-                false => root.call("tidy_memo"),
-            };
-            assert_eq!(
-                tidied.err().map(|failure| failure["code"].clone()),
-                code.map(Value::from)
-            );
-            assert_eq!(root.read("memos/a.md") == MEMO, automatic);
-            assert_eq!(root.has("tidy"), !automatic);
-        }
+        root.write("settings.json", r#"{"aiConsent":true,"autoTidy":false}"#);
+        assert_eq!(state(), json!({ "available": true, "consent": true }));
+        root.call("tidy_memo").unwrap();
     }
 
     #[test]
@@ -1048,20 +970,13 @@ mod tests {
         let root = Root::with_consent(|_| Ok(answer()));
         for (command, args) in [
             ("tidy_state", json!({})),
-            ("tidy_memo", json!({ "id": "a", "automatic": false })),
-            // It must never pass as a request of the user.
-            ("tidy_memo", json!({ "id": "a", "revision": "r" })),
-            (
-                "tidy_memo",
-                json!({ "id": "a", "revision": "r", "automatic": null }),
-            ),
+            ("tidy_memo", json!({ "id": "a" })),
             ("undo_tidy", json!({ "id": 1, "revision": "r" })),
             (
                 "set_excluded_from_ai",
                 json!({ "id": "a", "revision": "r", "excluded": null }),
             ),
             ("set_ai_consent", json!({ "consent": "true" })),
-            ("set_auto_tidy", json!({ "on": null })),
         ] {
             let error = invoke(&root.window, command, args).unwrap_err();
             assert_eq!(error["code"], "invalidInput", "{command}: {error}");

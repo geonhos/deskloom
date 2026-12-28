@@ -34,7 +34,7 @@ export function VoiceControls({ voice, isDisabled, onCancel }: VoiceControlsProp
         onClick={press}
       >
         {!phase && <MicrophoneIcon />}
-        {isWaiting ? "취소" : phase ? "끝내고 저장" : "말하기"}
+        {isWaiting ? "취소" : phase ? "끝내기" : "말하기"}
       </button>
       {session && (
         <div className="voice-state">

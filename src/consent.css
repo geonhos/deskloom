@@ -1,0 +1,12 @@
+.consent {
+  margin-top: 16px;
+}
+
+.consent:focus-visible {
+  border-radius: 1px;
+  outline-offset: 8px;
+}
+
+.consent p + p {
+  margin-top: 8px;
+}

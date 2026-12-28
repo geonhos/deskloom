@@ -1,0 +1,265 @@
+import { useEffect, useRef, useState } from "react";
+import { errorCode } from "./calendar.ts";
+import { listMemos, titleOf, type Memo } from "./memos.ts";
+import { listSuggestions } from "./suggestions.ts";
+import { memoOfFailure, tidyMemo, tidyState, undoTidy } from "./tidy.ts";
+import type { MemoChange } from "./TidyPanel.tsx";
+import { onRunStart, runOf, startRun, tidied, undone } from "./tidyRuns.ts";
+
+const STORAGE_KEY = "deskloom.tidies";
+/** Of the automatic tidies in older versions. The user did not ask for what waits there. */
+const OLD_STORAGE_KEY = "deskloom.autoTidy";
+
+/** The ids of the memos whose tidy the user asked for and that did not have it, oldest first. */
+function loadUnfinished(): string[] {
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY);
+    localStorage.removeItem(OLD_STORAGE_KEY);
+    const ids: unknown = JSON.parse(stored ?? "[]");
+    return Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function storeUnfinished(ids: string[]) {
+  try {
+    if (ids.length === 0) localStorage.removeItem(STORAGE_KEY);
+    else localStorage.setItem(STORAGE_KEY, JSON.stringify(ids));
+  } catch {
+    // Then nothing tells about them after a restart.
+  }
+}
+
+type Unfinished = {
+  /** Their turn comes by itself. The first one can be running. */
+  waiting: string[];
+  /** These go on only when the user asks. */
+  stopped: string[];
+  /** What stopped them, if not the end of the app. It is not about one memo. */
+  error?: unknown;
+};
+
+/** What came of the tidy of a memo. */
+export type TidyResult = {
+  id: string;
+  title?: string;
+  /** How many todos it added. */
+  todos?: number;
+  /** What to say in place of that: what the undo did, or that the consent is gone. */
+  note?: string;
+  error?: unknown;
+  /** There is something to undo, also after a tidy that stopped halfway. */
+  canUndo?: boolean;
+  isBusy?: boolean;
+};
+
+/** The user took the memo out, or it is gone. Nothing to tell. */
+const TAKEN_OUT = ["excluded", "empty", "memoMissing", "duplicateId"];
+/** Another memo can go well all the same. */
+const OF_THE_MEMO = ["conflict", "unusableAnswer", "partlyApplied", "timeout", "alreadyRunning"];
+
+const onlyOne = (memos: Memo[], id: string) => {
+  const sameId = memos.filter((memo) => memo.id === id);
+  return sameId.length === 1 ? sameId[0] : undefined;
+};
+
+/** The memo, unless it is gone, tidied already or not for the AI. */
+async function untidied(id: string): Promise<Memo | undefined> {
+  const memo = onlyOne((await listMemos()).memos, id);
+  const state = memo && (await tidyState(id));
+  return state && !state.excluded && !state.canUndo ? memo : undefined;
+}
+
+/**
+ * Tidies the memos of the box for which the user asked for it, one after the other. Nothing else
+ * starts one, so after a restart what is left waits for the user. `onTidied` is like `onChanged` of
+ * the tidy panel, and can be called from an old render.
+ */
+export function useTidies(onTidied: (change?: MemoChange) => void) {
+  const [unfinished, renderUnfinished] = useState<Unfinished>(() => ({
+    waiting: [],
+    stopped: loadUnfinished(),
+  }));
+  // What `unfinished` is after the changes so far.
+  const latest = useRef(unfinished);
+  const [running, setRunning] = useState<Memo>();
+  const [results, setResults] = useState<TidyResult[]>([]);
+  const [lastSaved, setLastSaved] = useState<string>();
+  const isWorking = useRef(false);
+  const isMounted = useRef(false);
+
+  function change(next: Unfinished) {
+    latest.current = next;
+    storeUnfinished([...next.stopped, ...next.waiting]);
+    renderUnfinished(next);
+  }
+
+  function drop(id: string) {
+    const { waiting, stopped, error } = latest.current;
+    const others = (ids: string[]) => ids.filter((other) => other !== id);
+    change({ waiting: others(waiting), stopped: others(stopped), error });
+  }
+
+  const close = (id: string) => setResults((all) => all.filter((result) => result.id !== id));
+
+  const put = (result: TidyResult) =>
+    setResults((all) => [...all.filter((other) => other.id !== result.id), result]);
+
+  useEffect(() => {
+    isMounted.current = true;
+    // A tidy can have ended right before the app did.
+    for (const id of latest.current.stopped) {
+      untidied(id).then(
+        (memo) => {
+          if (!memo) drop(id);
+        },
+        () => {},
+      );
+    }
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
+
+  // A user who tidies, undoes or excludes a memo in the panel has taken it over.
+  useEffect(
+    () =>
+      onRunStart((id, run) => {
+        if (run.from === "home") return;
+        drop(id);
+        close(id);
+      }),
+    [],
+  );
+
+  /** Gives the memos their turn after those that wait already. */
+  async function start(ids: string[]) {
+    const { waiting, stopped, error } = latest.current;
+    change({
+      waiting: [...waiting, ...ids],
+      stopped: stopped.filter((id) => !ids.includes(id)),
+      error,
+    });
+    if (isWorking.current) return;
+    isWorking.current = true;
+    while (latest.current.waiting.length > 0) {
+      const id = latest.current.waiting[0];
+      await tidyNext(id);
+      if (!isMounted.current) return;
+      const { waiting, stopped, error } = latest.current;
+      change({ waiting: waiting.filter((other) => other !== id), stopped, error });
+    }
+    isWorking.current = false;
+  }
+
+  async function tidyNext(id: string) {
+    let memo: Memo | undefined;
+    try {
+      memo = await untidied(id);
+    } catch (error) {
+      return fail(id, memo, error);
+    }
+    // The user can have taken it over meanwhile.
+    if (!memo || !isMounted.current || !latest.current.waiting.includes(id) || runOf(id)) return;
+
+    const { revision } = memo;
+    const call = tidyMemo(id, revision);
+    const outcome = call.then(tidied, (error: unknown) => ({ error }));
+    startRun(id, { isTidy: true, from: "home", outcome });
+    setRunning(memo);
+    try {
+      const { memo: changed, todos } = await call;
+      onTidied({ from: revision, memo: changed });
+      const title = titleOf(changed.title, changed.body);
+      // The suggestions speak for themselves.
+      const isSuggesting =
+        todos.length === 0 &&
+        (await listSuggestions().then(
+          ({ suggestions }) => suggestions.some(({ memoId }) => memoId === id),
+          () => false,
+        ));
+      if (!isSuggesting) put({ id, title, todos: todos.length, canUndo: todos.length > 0 });
+    } catch (error) {
+      const changed = memoOfFailure(error);
+      onTidied(changed && { from: revision, memo: changed });
+      await fail(id, memo, error);
+    } finally {
+      setRunning(undefined);
+    }
+  }
+
+  async function fail(id: string, memo: Memo | undefined, error: unknown) {
+    const code = errorCode(error) ?? "";
+    const { waiting, stopped } = latest.current;
+    if (code === "noConsent") {
+      // A later consent is not about those that wait.
+      change({ ...latest.current, waiting: [] });
+      const count = waiting.length > 1 ? `메모 ${waiting.length}개를` : "이 메모를";
+      const note = `AI 전송에 동의하지 않은 상태라 ${count} 정리하지 않았습니다. 메모는 저장되어 있습니다.`;
+      return put({ id, note });
+    }
+    if (TAKEN_OUT.includes(code)) return;
+    if (!OF_THE_MEMO.includes(code)) {
+      return change({ waiting: [], stopped: [...stopped, ...waiting], error });
+    }
+    // A deleted memo fails as a changed one.
+    const isGone =
+      code === "conflict" &&
+      (await listMemos().then(({ memos }) => !onlyOne(memos, id), () => false));
+    if (isGone) return;
+    const title = memo && titleOf(memo.title, memo.body);
+    put({ id, title, error, canUndo: code === "partlyApplied" });
+  }
+
+  /** A memo of the box was saved. */
+  function saved(memo: Memo, wantsTidy: boolean) {
+    setLastSaved(memo.id);
+    setResults([]);
+    if (wantsTidy) void start([memo.id]);
+  }
+
+  function retry({ id }: TidyResult) {
+    close(id);
+    if (!latest.current.waiting.includes(id)) void start([id]);
+  }
+
+  async function undo(result: TidyResult) {
+    const { id } = result;
+    if (runOf(id)) return;
+    let from = "";
+    const call = listMemos().then(({ memos }) => {
+      const memo = onlyOne(memos, id);
+      if (!memo) throw { code: "memoMissing" };
+      from = memo.revision;
+      return undoTidy(id, from);
+    });
+    const outcome = call.then(undone, (error: unknown) => ({ error }));
+    startRun(id, { isTidy: false, from: "home", outcome });
+    put({ ...result, isBusy: true });
+    try {
+      const { memo } = await call;
+      onTidied({ from, memo });
+      put({ id, title: result.title, note: undone(await call).done });
+    } catch (error) {
+      const changed = memoOfFailure(error);
+      onTidied(changed && { from, memo: changed });
+      put({ ...result, error, isBusy: false });
+    }
+  }
+
+  return {
+    ...unfinished,
+    running,
+    results,
+    lastSaved,
+    saved,
+    retry,
+    retryStopped: () => void start(latest.current.stopped),
+    closeStopped: () => change({ ...latest.current, stopped: [] }),
+    undo,
+    close,
+  };
+}
+
+export type Tidies = ReturnType<typeof useTidies>;

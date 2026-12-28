@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { act, StrictMode, type ComponentProps } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Memo } from "./memos.ts";
@@ -35,8 +35,6 @@ let failure: { command: string; code: string; memo?: Memo } | undefined;
 let held: (() => void)[] | undefined;
 /** The same for an exclusion and a change of the consent. */
 let heldBack: (() => void)[] | undefined;
-/** The setting for new memos, as the app holds it. */
-let auto: ComponentProps<typeof TidyPanel>["auto"];
 /** The save before an action. */
 let save: () => Promise<Memo | undefined>;
 
@@ -61,7 +59,6 @@ beforeEach(() => {
   held = undefined;
   heldBack = undefined;
   save = async () => text(id, "saved");
-  auto = { state: undefined, turn: async () => {}, refresh: async () => undefined };
   mockIPC(async (command, args) => {
     if (command !== "tidy_state") calls.push([command, args]);
     if (command === "tidy_memo" && held) await new Promise<void>((resolve) => held!.push(resolve));
@@ -105,7 +102,6 @@ const open = (memo = text(id, "read")) =>
         <TidyPanel
           memo={memo}
           beforeTidy={() => save()}
-          auto={auto}
           onChanged={(change) => {
             onChange();
             changes.push(change);
@@ -130,19 +126,19 @@ const alerts = () =>
 test("the first tidy asks for consent, and sends nothing until the user agrees", async () => {
   state.consent = false;
   await open();
-  await click("정리");
+  await click("AI 정리");
   expect(shown()).toContain("Anthropic에 보냅니다");
   expect(shown()).toContain("API는 사용하지 않습니다");
   await click("취소");
   expect(shown()).not.toContain("Anthropic");
-  expect(document.activeElement).toBe(findButton("정리"));
+  expect(document.activeElement).toBe(findButton("AI 정리"));
   expect(calls).toEqual([]);
 
-  await click("정리");
+  await click("AI 정리");
   await click("동의하고 정리");
   expect(calls).toEqual([
     ["set_ai_consent", { consent: true }],
-    ["tidy_memo", { id, revision: "saved", automatic: false }],
+    ["tidy_memo", { id, revision: "saved" }],
   ]);
   expect(shown()).toContain("정리했습니다.");
 });
@@ -151,7 +147,7 @@ test("nothing is sent if the consent cannot be stored", async () => {
   state.consent = false;
   failure = { command: "set_ai_consent", code: "io" };
   await open();
-  await click("정리");
+  await click("AI 정리");
   await click("동의하고 정리");
   expect(calls.map(([command]) => command)).toEqual(["set_ai_consent"]);
   expect(alerts()).toEqual([
@@ -162,7 +158,7 @@ test("nothing is sent if the consent cannot be stored", async () => {
 test("a tidy shows what it did, and can be undone", async () => {
   await open();
   expect(findButton("정리 되돌리기")).toBeUndefined();
-  await click("정리");
+  await click("AI 정리");
   expect(changes).toEqual([{ from: "saved", memo: text(id, "tidied") }]);
   const terms = [...document.querySelectorAll("dd")].map((term) => term.textContent);
   expect(terms).toEqual(["건강", "내일 치과에 간다."]);
@@ -182,17 +178,17 @@ test("a tidy shows what it did, and can be undone", async () => {
 test("nothing happens if the text could not be saved first", async () => {
   save = async () => undefined;
   await open();
-  await click("정리");
+  await click("AI 정리");
   expect(calls).toEqual([]);
   expect(changes).toEqual([]);
   expect(alerts()).toEqual([]);
-  expect(findButton("정리")!.getAttribute("aria-disabled")).not.toBe("true");
+  expect(findButton("AI 정리")!.getAttribute("aria-disabled")).not.toBe("true");
 });
 
 test("a second press while a tidy runs sends nothing", async () => {
   held = [];
   await open();
-  await click("정리");
+  await click("AI 정리");
   expect(shown()).toContain("Claude가 정리하는 중입니다.");
   await click("정리하는 중");
   expect(calls).toHaveLength(1);
@@ -206,10 +202,10 @@ test.each([
 ])("a result shows only on its own memo, also if the user returns %s", async (_, returnsFirst) => {
   held = [];
   await open();
-  await click("정리");
+  await click("AI 정리");
   await open(text("other", "other-1", "회의"));
   expect(shown()).not.toContain("정리하는 중");
-  expect(findButton("정리")).toBeDefined();
+  expect(findButton("AI 정리")).toBeDefined();
 
   if (returnsFirst) {
     await open();
@@ -235,14 +231,14 @@ test("an excluded memo cannot be tidied until it is included again", async () =>
   expect(calls).toEqual([["set_excluded_from_ai", { id, revision: "saved", excluded: true }]]);
   expect(changes).toEqual([{ from: "saved", memo: text(id, "marked") }]);
   expect(checkbox().checked).toBe(true);
-  await click("정리");
-  expect(findButton("정리")!.getAttribute("aria-disabled")).toBe("true");
+  await click("AI 정리");
+  expect(findButton("AI 정리")!.getAttribute("aria-disabled")).toBe("true");
   expect(calls).toHaveLength(1);
 
   await act(async () => checkbox().click());
   expect(checkbox().checked).toBe(false);
-  await click("정리");
-  expect(calls.at(-1)).toEqual(["tidy_memo", { id, revision: "saved", automatic: false }]);
+  await click("AI 정리");
+  expect(calls.at(-1)).toEqual(["tidy_memo", { id, revision: "saved" }]);
 });
 
 test("after the consent is withdrawn, the next tidy asks again", async () => {
@@ -251,7 +247,7 @@ test("after the consent is withdrawn, the next tidy asks again", async () => {
   expect(calls).toEqual([["set_ai_consent", { consent: false }]]);
   expect(shown()).toContain("동의를 철회했습니다.");
   expect(findButton("AI 전송 동의 철회")).toBeUndefined();
-  await click("정리");
+  await click("AI 정리");
   expect(findButton("동의하고 정리")).toBeDefined();
   expect(calls).toHaveLength(1);
 });
@@ -260,7 +256,7 @@ test("the consent can be withdrawn during the first tidy, which then shows no re
   state.consent = false;
   held = [];
   await open();
-  await click("정리");
+  await click("AI 정리");
   await click("동의하고 정리");
   expect(shown()).toContain("Claude가 정리하는 중입니다.");
   await click("AI 전송 동의 철회");
@@ -272,7 +268,7 @@ test("the consent can be withdrawn during the first tidy, which then shows no re
   expect(shown()).toContain("동의를 철회했습니다.");
   expect(alerts()).toEqual([]);
   expect(shown()).not.toContain("정리했습니다.");
-  expect(findButton("정리")!.getAttribute("aria-disabled")).not.toBe("true");
+  expect(findButton("AI 정리")!.getAttribute("aria-disabled")).not.toBe("true");
 });
 
 test.each(["excluded", "conflict"])(
@@ -280,7 +276,7 @@ test.each(["excluded", "conflict"])(
   async (code) => {
     held = [];
     await open();
-    await click("정리");
+    await click("AI 정리");
     await act(async () => checkbox().click());
     expect(calls.at(-1)).toEqual(["set_excluded_from_ai", { id, revision: "saved", excluded: true }]);
     expect(changes).toEqual([{ from: "saved", memo: text(id, "marked") }]);
@@ -303,7 +299,7 @@ test.each<[string, string, string, () => Promise<unknown>]>([
   held = [];
   heldBack = [];
   await open();
-  await click("정리");
+  await click("AI 정리");
   await takeBack();
   failure = { command: "tidy_memo", code };
   await act(async () => held!.shift()!());
@@ -312,7 +308,7 @@ test.each<[string, string, string, () => Promise<unknown>]>([
   // Nothing else starts until the answer.
   const before = calls.length;
   await act(async () => checkbox().click());
-  await click("정리");
+  await click("AI 정리");
   expect(calls).toHaveLength(before);
   await act(async () => heldBack!.shift()!());
   expect(shown()).toContain(notice);
@@ -323,7 +319,7 @@ test.each<[string, string, string, () => Promise<unknown>]>([
 test("a second click on the exclusion does nothing when the tidy ends during its save", async () => {
   held = [];
   await open();
-  await click("정리");
+  await click("AI 정리");
   let finish!: (memo: Memo) => void;
   const saving = new Promise<Memo>((resolve) => (finish = resolve));
   save = () => saving;
@@ -338,7 +334,7 @@ test("a second click on the exclusion does nothing when the tidy ends during its
 test("a tidy that fails by itself says so after an exclusion was cancelled", async () => {
   held = [];
   await open();
-  await click("정리");
+  await click("AI 정리");
   save = async () => undefined;
   await act(async () => checkbox().click());
   failure = { command: "tidy_memo", code: "conflict" };
@@ -349,7 +345,7 @@ test("a tidy that fails by itself says so after an exclusion was cancelled", asy
 test("an exclusion that fails, which is told, or is cancelled does not stop the tidy", async () => {
   held = [];
   await open();
-  await click("정리");
+  await click("AI 정리");
   save = async () => undefined;
   await act(async () => checkbox().click());
   expect(calls).toHaveLength(1);
@@ -379,7 +375,7 @@ test("a withdrawal that fails is told, and can be tried again", async () => {
 });
 
 test.each([
-  ["tidy_memo", "partlyApplied", "정리"],
+  ["tidy_memo", "partlyApplied", "AI 정리"],
   ["undo_tidy", "io", "정리 되돌리기"],
 ])("a failed %s that changed the file hands over the memo before it shows the error", async (command, code, label) => {
   state.canUndo = true;
@@ -400,7 +396,7 @@ test.each([
   for (const goesElsewhere of [false, true]) {
     state = { ...EMPTY, consent, canUndo: true };
     await open(text(id, `read-${goesElsewhere}`));
-    if (!consent) await click("정리");
+    if (!consent) await click("AI 정리");
     const button = findButton(label)!;
     button.focus();
     await act(async () => {
@@ -408,14 +404,14 @@ test.each([
       if (goesElsewhere) editor.focus();
     });
     expect(findButton(label)).toBeUndefined();
-    expect(document.activeElement).toBe(goesElsewhere ? editor : findButton("정리"));
+    expect(document.activeElement).toBe(goesElsewhere ? editor : findButton("AI 정리"));
   }
 });
 
 test("a blank memo cannot be tidied", async () => {
   await open(text(id, "read", " \n"));
-  await click("정리");
-  expect(findButton("정리")!.getAttribute("aria-disabled")).toBe("true");
+  await click("AI 정리");
+  expect(findButton("AI 정리")!.getAttribute("aria-disabled")).toBe("true");
   expect(calls).toEqual([]);
 });
 
@@ -460,37 +456,8 @@ test.each([
 ])("the failure %s is told, and the memos are read again", async (code, message) => {
   failure = { command: "tidy_memo", code };
   await open();
-  await click("정리");
+  await click("AI 정리");
   expect(alerts()).toEqual([expect.stringContaining(message)]);
   expect(shown()).not.toContain("정리했습니다.");
   expect(changes).toEqual([undefined]);
-});
-
-test("the switch for new memos says what is sent, and why it could not be changed", async () => {
-  const turns: boolean[] = [];
-  auto = {
-    ...auto,
-    state: { available: true, consent: false, autoTidy: false },
-    turn: async (on) => {
-      turns.push(on);
-      throw { code: "io", message: "" };
-    },
-  };
-  await open();
-  expect(shown()).toContain("‘오늘’에서 메모를 저장할 때마다 메모의 글, 분류 이름, 오늘 날짜를");
-  const box = [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].at(-1)!;
-  await act(async () => box.click());
-
-  expect(turns).toEqual([true]);
-  expect(box.checked).toBe(false);
-  expect(alerts()).toEqual([
-    "파일을 읽거나 쓰지 못했습니다. 저장 공간과 폴더 권한을 확인한 뒤 다시 시도하십시오.",
-  ]);
-  expect(calls).toEqual([]);
-});
-
-test("where Claude cannot run there is no switch for new memos", async () => {
-  auto = { ...auto, state: { available: false, consent: false, autoTidy: null } };
-  await open();
-  expect(document.querySelectorAll("input[type=checkbox]")).toHaveLength(1);
 });

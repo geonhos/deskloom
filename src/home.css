@@ -89,10 +89,20 @@
   font-variant-numeric: tabular-nums;
 }
 
-.quick .voice:first-child:last-child,
-.quick .voice:has(+ .detail),
+.quick .voice:not(:has(+ .voice-state)),
 .quick .voice-state {
   margin-right: auto;
+}
+
+.quick .detail {
+  margin-right: 4px;
+}
+
+.keys::after {
+  margin-left: 8px;
+  font-size: 12px;
+  opacity: 0.75;
+  content: attr(data-keys);
 }
 
 .voice-state:has([role="timer"])::before {
@@ -124,19 +134,35 @@
     padding: 0 16px;
   }
 
-  .quick .actions .detail {
-    display: none;
+  .keys::after {
+    content: none;
+  }
+}
+
+/* The two buttons and the voice need the width. */
+@media (max-width: 599px) {
+  .keys::after {
+    content: none;
+  }
+
+  .voice-state:has(progress) {
+    flex: 1 0 100%;
+    order: -1;
+  }
+
+  .voice:has(+ .voice-state progress) {
+    margin-right: auto;
   }
 }
 
 /* On a phone the buttons stand at the bottom, where the thumb is, and above the keyboard. */
 @media (pointer: coarse) and (max-width: 599px), (pointer: coarse) and (max-height: 500px) {
   .home > div:has(> .quick) {
-    padding-bottom: 88px;
+    padding-bottom: 112px;
   }
 
   .quick {
-    scroll-margin-bottom: calc(var(--keyboard, 0px) + 72px);
+    scroll-margin-bottom: calc(var(--keyboard, 0px) + 96px);
   }
 
   .quick.recording {
@@ -172,12 +198,25 @@
     font-size: 16px;
   }
 
+  .quick .actions .detail {
+    margin: 0 auto;
+  }
+
   .quick .actions .voice-state {
     flex: 1 0 100%;
     order: -1;
     justify-content: center;
     margin: 0;
     font-size: 15px;
+  }
+}
+
+/* On a line of its own, so that the buttons keep their places. */
+@media (pointer: coarse) and (max-width: 599px) {
+  .quick .actions .detail {
+    flex: 1 0 100%;
+    order: -1;
+    text-align: center;
   }
 }
 

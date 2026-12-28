@@ -65,8 +65,6 @@ const MAX_SUGGESTION_TITLE: usize = 200;
 pub enum AiError {
     /// The user did not agree that memos are sent, or no longer does.
     NoConsent,
-    /// The user did not ask for this call, and does not or no longer want automatic ones.
-    AutoTidyOff,
     /// The user cancelled the call.
     Cancelled,
     /// The memo's file changed after the memo was loaded, or cannot be read.
@@ -94,7 +92,6 @@ impl fmt::Display for AiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoConsent => f.write_str("the user did not agree to send memos"),
-            Self::AutoTidyOff => f.write_str("the automatic tidy is off"),
             Self::Cancelled => f.write_str("the user cancelled the call"),
             Self::MemoChanged => f.write_str("the memo changed since it was read"),
             Self::ExcludedFromAi => f.write_str("the memo is excluded from AI"),

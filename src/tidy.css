@@ -23,8 +23,7 @@
   margin: 0;
 }
 
-.tidy .added,
-.tidy .consent {
+.tidy .added {
   margin-top: 16px;
 }
 
@@ -36,15 +35,6 @@
   margin-top: 0;
 }
 
-.tidy .consent:focus-visible {
-  border-radius: 1px;
-  outline-offset: 8px;
-}
-
-.tidy .consent p + p {
-  margin-top: 8px;
-}
-
 .tidy .options {
   display: flex;
   flex-wrap: wrap;
@@ -53,14 +43,6 @@
   gap: 8px;
   min-height: 32px;
   margin-top: 16px;
-}
-
-.tidy .auto {
-  margin-top: 8px;
-}
-
-.tidy .auto .detail {
-  margin: 4px 0 0 24px;
 }
 
 .tidy label {

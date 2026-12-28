@@ -7,8 +7,8 @@ import { Goals, useGoalForms, useGoalList, type AskedGoal } from "./Goals.tsx";
 import type { Memo } from "./memos.ts";
 import { QuickWrite } from "./QuickWrite.tsx";
 import { Todos } from "./Todos.tsx";
-import type { AutoTidy } from "./useAutoTidy.ts";
 import { useSuggestions } from "./useSuggestions.ts";
+import type { Tidies } from "./useTidies.ts";
 
 /** What search asked to show: the todo or reminder with a key, or the events. */
 export type Wanted = { key: string } | "events";
@@ -20,8 +20,10 @@ type HomeProps = {
   changes: number;
   quick: Quick;
   onQuickChange: (quick: Quick) => void;
-  onMemoCreated: (memo: Memo) => void;
-  auto: AutoTidy;
+  /** The text of the box is stored, and survives the end of the app. */
+  isKept: boolean;
+  onMemoCreated: (memo: Memo, wantsTidy: boolean) => void;
+  tidies: Tidies;
   /** A new object each time. */
   asked: { wanted: Wanted } | undefined;
   /** The trash, the calendar or the access to it can be different now. */
@@ -33,7 +35,7 @@ type HomeProps = {
 };
 
 export function Home(props: HomeProps) {
-  const { version, changes, quick, onQuickChange, onMemoCreated, auto, asked } = props;
+  const { version, changes, quick, onQuickChange, isKept, onMemoCreated, tidies, asked } = props;
   const { onChange, onGoalSaved, taken } = props;
   const fileVersion = version + changes;
   const goals = useGoalList(fileVersion, onGoalSaved);
@@ -59,14 +61,15 @@ export function Home(props: HomeProps) {
       <QuickWrite
         quick={quick}
         onChange={onQuickChange}
-        onCreated={(memo) => {
+        isKept={isKept}
+        onCreated={(memo, wantsTidy) => {
           suggested.clearNote();
-          onMemoCreated(memo);
+          onMemoCreated(memo, wantsTidy);
         }}
         box={memoBox}
       />
       <AfterMemo
-        auto={auto}
+        tidies={tidies}
         state={suggested}
         onChange={onChange}
         hasUnsaved={forms.hasUnsaved}

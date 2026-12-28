@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type SyntheticEvent } from "react";
 import { errorCode } from "./calendar.ts";
+import { Consent } from "./Consent.tsx";
 import { formatDue } from "./dates.ts";
 import type { Memo } from "./memos.ts";
 import {
@@ -21,7 +22,6 @@ import {
   untoldOf,
   type Outcome,
 } from "./tidyRuns.ts";
-import type { AutoTidy } from "./useAutoTidy.ts";
 import { useLoad } from "./useLoad.ts";
 import "./tidy.css";
 
@@ -54,7 +54,6 @@ type TidyPanelProps = {
    * Without a `change`, the parent must read the memos again and leave the drafts alone.
    */
   onChanged: (change?: MemoChange) => void;
-  auto: Pick<AutoTidy, "state" | "turn" | "refresh">;
 };
 
 const WITHDRAWN =
@@ -68,7 +67,7 @@ export function TidyPanel(props: TidyPanelProps) {
 }
 
 function Panel(props: TidyPanelProps) {
-  const { memo, beforeTidy, onChanged, auto } = props;
+  const { memo, beforeTidy, onChanged } = props;
   const { id, revision, body } = memo;
   const { data, error, reload } = useLoad(() => tidyState(id), revision);
   const [run, setRun] = useState(() => runOf(id));
@@ -76,26 +75,24 @@ function Panel(props: TidyPanelProps) {
   const [isAsking, setIsAsking] = useState(false);
   const [takenBack, setTakenBack] = useState<Outcome & { stopCodes: string[] }>();
   const [isTakingBack, setIsTakingBack] = useState(false);
-  const isTurning = useRef(false);
-  const [turnError, setTurnError] = useState<unknown>();
   const tidyButton = useRef<HTMLButtonElement>(null);
   /** What the user pressed last, if it can go away and take the focus with it. */
   const pressed = useRef<Element>(undefined);
-  const question = useRef<HTMLDivElement>(null);
 
   useEffect(() => setTold(id), [id]);
 
-  // An automatic tidy starts by itself.
+  // The home screen can start one too.
   useEffect(
     () =>
       onRunStart((started, run) => {
-        if (started !== id) return;
+        // The consent can be new.
+        if (started !== id) return void reload();
         setRun(run);
         setOutcome(undefined);
         setTakenBack(undefined);
         setIsAsking(false);
       }),
-    [id],
+    [id, reload],
   );
 
   useEffect(() => {
@@ -112,11 +109,6 @@ function Panel(props: TidyPanelProps) {
       isOpen = false;
     };
   }, [run, id, reload]);
-
-  // Not one of its buttons, so that a key that is still held down does not answer.
-  useEffect(() => {
-    if (isAsking) question.current?.focus();
-  }, [isAsking]);
 
   // After each render, because only that takes something away. A user who went elsewhere stays there.
   useEffect(() => {
@@ -157,7 +149,7 @@ function Panel(props: TidyPanelProps) {
         // So that the user can withdraw it at once.
         void reload();
       }
-      const answer = await tidyMemo(id, saved, false);
+      const answer = await tidyMemo(id, saved);
       return { memo: answer.memo, outcome: tidied(answer) };
     });
 
@@ -180,19 +172,8 @@ function Panel(props: TidyPanelProps) {
   const withdraw = () =>
     takeBack(["noConsent"], async () => {
       await setAiConsent(false);
-      void auto.refresh();
       return { done: WITHDRAWN };
     });
-
-  async function turnAuto(on: boolean) {
-    if (isTurning.current) return;
-    isTurning.current = true;
-    setTurnError(undefined);
-    await auto.turn(on).catch(setTurnError);
-    isTurning.current = false;
-    // The consent can be new.
-    void reload();
-  }
 
   /** Takes back what a tidy needs, also while one runs. That stops it, with one of `stopCodes`. */
   async function takeBack(stopCodes: string[], action: () => Promise<Outcome>) {
@@ -225,7 +206,7 @@ function Panel(props: TidyPanelProps) {
   const canTidy = data !== undefined && !data.excluded && body.trim() !== "";
   // The notice about what stopped a tidy already says so.
   const isStopped = takenBack?.stopCodes.includes(errorCode(outcome?.error) ?? "");
-  const failure = error ?? takenBack?.error ?? turnError ?? (isStopped ? undefined : outcome?.error);
+  const failure = error ?? takenBack?.error ?? (isStopped ? undefined : outcome?.error);
 
   return (
     <section className="tidy" aria-label="메모 정리">
@@ -301,42 +282,10 @@ function Panel(props: TidyPanelProps) {
               aria-disabled={isBusy || !canTidy}
               onClick={press}
             >
-              {run?.isTidy ? "정리하는 중" : "정리"}
+              {run?.isTidy ? "정리하는 중" : "AI 정리"}
             </button>
           </div>
-          {isAsking && (
-            <div
-              ref={question}
-              className="consent"
-              role="group"
-              aria-labelledby="consent-title"
-              aria-describedby="consent-text"
-              tabIndex={-1}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") cancel(event);
-              }}
-            >
-              <h3 id="consent-title">메모를 Claude에 보내시겠습니까?</h3>
-              <div id="consent-text">
-                <p>
-                  메모의 글, 사용 중인 분류 이름, 오늘 날짜를 이 Mac에 설치된 본인의 Claude Code로
-                  Anthropic에 보냅니다. Claude 구독을 사용하며 API는 사용하지 않습니다.
-                </p>
-                <p>
-                  한 번 동의하면 다음부터는 묻지 않고, 정리를 누를 때만 보냅니다. 동의는 언제든지 철회할
-                  수 있고, 메모마다 ‘AI에 보내지 않기’를 선택할 수 있습니다.
-                </p>
-              </div>
-              <div className="actions">
-                <button type="button" onClick={cancel}>
-                  취소
-                </button>
-                <button type="button" className="primary" onClick={passFocus(() => tidy(true))}>
-                  동의하고 정리
-                </button>
-              </div>
-            </div>
-          )}
+          {isAsking && <Consent onAgree={passFocus(() => tidy(true))} onCancel={cancel} />}
           <div className="options">
             <label>
               <input
@@ -353,22 +302,6 @@ function Panel(props: TidyPanelProps) {
               </button>
             )}
           </div>
-          {auto.state?.available && (
-            <div className="auto">
-              <label>
-                <input
-                  type="checkbox"
-                  checked={auto.state.autoTidy === true}
-                  onChange={(event) => void turnAuto(event.target.checked)}
-                />
-                새 메모를 알아서 정리하기
-              </label>
-              <p className="detail">
-                켜면 ‘오늘’에서 메모를 저장할 때마다 메모의 글, 분류 이름, 오늘 날짜를 본인의 Claude 구독으로
-                보냅니다.
-              </p>
-            </div>
-          )}
         </>
       )}
     </section>

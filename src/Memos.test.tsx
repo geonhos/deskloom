@@ -55,7 +55,7 @@ beforeEach(() => {
   mockIPC(
     (command, args) => {
       if (command === "calendar_access") return { events: "denied", reminders: "denied" };
-      if (command === "auto_tidy_state") return { available: false, consent: false, autoTidy: null };
+      if (command === "ai_state") return { available: false, consent: false };
       if (command === "voice_supported") return false;
       if (command === "list_suggestions") return { suggestions: [], unreadable: 0 };
       if (command === "list_goals") return { goals: [], unreadable: 0 };
@@ -1677,7 +1677,7 @@ test("a save that succeeds takes the old error away, also when newer text waits"
   expect(editorText()).toContain("저장하는 중");
 });
 
-const tidyOf = (revision: string) => ["tidy_memo", { id: "a", revision, automatic: false }];
+const tidyOf = (revision: string) => ["tidy_memo", { id: "a", revision }];
 const undoOf = (revision: string) => ["undo_tidy", { id: "a", revision }];
 const panel = () => document.querySelector(".tidy");
 const heading = () => document.querySelector(".editor h2")!.textContent;
@@ -1691,7 +1691,7 @@ test("a tidy saves the unsaved text first, and the new title shows until the und
   await open();
   await click("장보기");
   await type("메모 본문", "장보기\n우유, 달걀");
-  await click("정리");
+  await click("AI 정리");
   expect(writes).toEqual([saveOf("a-1", "장보기\n우유, 달걀"), tidyOf("a-2")]);
   expect(panel()!.textContent).toContain("추가한 할 일우유 사기");
   expect(heading()).toBe("정리한 제목");
@@ -1709,13 +1709,13 @@ test("the first tidy asks for consent, and sends nothing before the user agrees"
   await open();
   await click("장보기");
   await type("메모 본문", "내 글");
-  await click("정리");
+  await click("AI 정리");
   expect(panel()!.textContent).toContain("메모를 Claude에 보내시겠습니까?");
   await click("취소");
   // The question took the focus from the text box, which saves the text on this Mac only.
   expect(writes).toEqual([saveOf("a-1", "내 글")]);
 
-  await click("정리");
+  await click("AI 정리");
   await click("동의하고 정리");
   expect(writes.slice(1)).toEqual([["set_ai_consent", { consent: true }], tidyOf("a-2")]);
 });
@@ -1725,7 +1725,7 @@ test("a memo is excluded with its newest text, is not sent, and can still be edi
   await click("장보기");
   await type("메모 본문", "비밀");
   await act(async () => panel()!.querySelector("input")!.click());
-  await click("정리");
+  await click("AI 정리");
   expect(writes).toEqual([
     saveOf("a-1", "비밀"),
     ["set_excluded_from_ai", { id: "a", revision: "a-2", excluded: true }],
@@ -1742,7 +1742,7 @@ test("a tidy is not sent when the save before it fails, and the editor says why"
   await click("장보기");
   await type("메모 본문", "내 글");
   failure = "io";
-  await click("정리");
+  await click("AI 정리");
   expect(writes).toEqual([saveOf("a-1", "내 글")]);
   expect(editorText()).toContain("파일을 읽거나 쓰지 못했습니다.");
   expect(editorText()).toContain(NOT_SENT);
@@ -1759,7 +1759,7 @@ test("a tidy is not sent when the memo changed elsewhere, and the editor says wh
   await click("장보기");
   await type("메모 본문", "내 글");
   stored.memos[0] = memo("a", "남의 글", { revision: "a-9" });
-  await click("정리");
+  await click("AI 정리");
 
   expect(writes).toEqual([saveOf("a-1", "내 글")]);
   expect(editorText()).toContain(CONFLICT);
@@ -1786,7 +1786,7 @@ test("text typed during the save before a tidy is saved and sent too", async () 
   await click("장보기");
   await type("메모 본문", "하나");
   held.write = [];
-  await click("정리");
+  await click("AI 정리");
   expect(box("메모 본문").readOnly).toBe(false);
   await type("메모 본문", "하나 둘");
   await release(held.write);
@@ -1800,7 +1800,7 @@ test("text saved during a tidy is safe, and only the tidy says that the memo cha
   await open();
   await click("장보기");
   held.tidy = [];
-  await click("정리");
+  await click("AI 정리");
   expect(box("메모 본문").readOnly).toBe(false);
   await type("메모 본문", "더 쓴 글");
   await wait(1000);
@@ -1819,7 +1819,7 @@ test("text that is not saved yet when a tidy ends is saved to the tidied memo", 
   await open();
   await click("장보기");
   held.tidy = [];
-  await click("정리");
+  await click("AI 정리");
   await type("메모 본문", "더 쓴 글");
   await release(held.tidy);
   await release(held.tidy);
@@ -1835,7 +1835,7 @@ test("the late answer of a tidy does not bring back a version before the last sa
   await open();
   await click("장보기");
   held.tidy = [];
-  await click("정리");
+  await click("AI 정리");
   await release(held.tidy);
   await type("메모 본문", "더 쓴 글");
   await wait(1000);
@@ -1853,7 +1853,7 @@ test("a save that a tidy made fail is done when the answer of the tidy arrives",
   await open();
   await click("장보기");
   held.tidy = [];
-  await click("정리");
+  await click("AI 정리");
   await release(held.tidy);
   failure = "list";
   await type("메모 본문", "더 쓴 글");
@@ -1870,7 +1870,7 @@ test("a save that a tidy makes fail after its answer goes on from the tidied mem
   await open();
   await click("장보기");
   held.tidy = [];
-  await click("정리");
+  await click("AI 정리");
   await release(held.tidy);
   failure = "list";
   held.list = [];
@@ -1888,7 +1888,7 @@ test("a tidy that ends while another memo is open changes only its own memo", as
   await open();
   await click("장보기");
   held.tidy = [];
-  await click("정리");
+  await click("AI 정리");
   await click("회의");
   await type("메모 본문", "회의 준비");
   await release(held.tidy);
@@ -1941,7 +1941,7 @@ test("the today screen shows the todos of a tidy that ends while it is open", as
   await open();
   await click("장보기");
   held.tidy = [];
-  await click("정리");
+  await click("AI 정리");
   await click("오늘");
   const rows = () => [...document.querySelectorAll(".todo .title")].map((title) => title.textContent);
   expect(rows()).toEqual([]);
@@ -1954,7 +1954,7 @@ test("a tidy that fails says why, and the memo stays as it is", async () => {
   await open();
   await click("장보기");
   failure = "usageLimit";
-  await click("정리");
+  await click("AI 정리");
   expect(panel()!.textContent).toContain("Claude 구독의 사용 한도에 도달했습니다.");
   expect(editorText()).toContain("저장됨");
   expect(heading()).toBe("장보기");
@@ -1964,7 +1964,7 @@ test("the new title shows when the list cannot be read after a tidy", async () =
   await open();
   await click("장보기");
   held.tidy = [];
-  await click("정리");
+  await click("AI 정리");
   failure = "list";
   await release(held.tidy);
   await release(held.tidy);
@@ -1976,7 +1976,7 @@ test("the late answer of a tidy leaves text alone that started from a later vers
   await open();
   await click("장보기");
   held.tidy = [];
-  await click("정리");
+  await click("AI 정리");
   await release(held.tidy);
   await type("메모 본문", "더 쓴 글");
   await wait(1000);
@@ -1992,7 +1992,7 @@ test("a tidy that failed because of another program shows what the file holds no
   await open();
   await click("장보기");
   held.tidy = [];
-  await click("정리");
+  await click("AI 정리");
   stored.memos[0] = memo("a", "남의 글", { revision: "a-9" });
   await release(held.tidy);
   expect(panel()!.textContent).toContain("그사이 메모가 바뀌어 반영하지 않았습니다.");
@@ -2004,7 +2004,7 @@ async function failSaveByTidy() {
   await open();
   await click("장보기");
   held.tidy = [];
-  await click("정리");
+  await click("AI 정리");
   await release(held.tidy);
   failure = "list";
   held.list = [];
@@ -2050,7 +2050,7 @@ test.each([
   await click("장보기");
   held.tidy = [];
   held.exclude = [];
-  await click("정리");
+  await click("AI 정리");
   await type("메모 본문", "하나");
   await act(async () => panel()!.querySelector("input")!.click());
   expect(writes).toEqual([tidyOf("a-1"), saveOf("a-1", "하나"), excludeOf("a-2")]);
@@ -2077,7 +2077,7 @@ test("a memo can be excluded while the text is saved for its tidy", async () => 
   await type("메모 본문", "하나");
   held.write = [];
   held.tidy = [];
-  await click("정리");
+  await click("AI 정리");
   await act(async () => panel()!.querySelector("input")!.click());
   await release(held.write);
   expect(writes).toEqual([saveOf("a-1", "하나"), tidyOf("a-2"), excludeOf("a-2")]);

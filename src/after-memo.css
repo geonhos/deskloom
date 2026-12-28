@@ -29,16 +29,6 @@
   margin: 0 0 0 auto;
 }
 
-.after-memo .question {
-  margin-top: 16px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--border-hairline);
-}
-
-.after-memo .question p {
-  margin-top: 4px;
-}
-
 .after-memo ul {
   margin-top: 8px;
 }
