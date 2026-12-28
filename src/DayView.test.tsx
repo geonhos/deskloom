@@ -138,13 +138,14 @@ const list = () =>
   });
 const heading = () => document.querySelector(".day-head")!.textContent;
 const status = () => [...document.querySelectorAll(".todos [role=status]")].map(({ textContent }) => textContent);
-const addTodo = () => document.querySelector<HTMLFormElement>(".add-todo")!;
+const addForm = () => document.querySelector<HTMLFormElement>("#add-todo")!;
+const newTitle = () => document.querySelector<HTMLInputElement>(".add-entry input")!;
 const editor = () => document.querySelector<HTMLFormElement>("[aria-label='할 일 수정']")!;
 
 test("today has all of its things in one list, with what is late first", async () => {
   await render();
   expect(document.querySelectorAll("h1")).toHaveLength(1);
-  expect(heading()).toBe("3월 10일 화요일오늘일정 추가");
+  expect(heading()).toBe("3월 10일 화요일오늘");
   expect(list()).toEqual([
     "기한 지남",
     "3월 8일 □ 보고서",
@@ -166,7 +167,7 @@ test("today has all of its things in one list, with what is late first", async (
 test("another day shows its own things under its own name, and one press leads back", async () => {
   await render();
   await click(cell("3월 12일"));
-  expect(heading()).toBe("3월 12일 목요일일정 추가");
+  expect(heading()).toBe("3월 12일 목요일");
   expect(list()).toEqual([
     "3월 10일 –\n3월 12일 출장",
     "09:30 □ 세탁소",
@@ -195,10 +196,9 @@ test("the calendar counts what is open on a day, and not what is done", async ()
 test("a todo is added to the day on screen, and one for another day says where it went", async () => {
   await render();
   await click(cell("3월 12일"));
-  const [title] = addTodo().querySelectorAll("input");
-  await type(title, "여권");
-  expect(addTodo().querySelector<HTMLInputElement>("[type=date]")!.value).toBe("2026-03-12");
-  await submit(addTodo());
+  await type(newTitle(), "여권");
+  expect(addForm().querySelector<HTMLInputElement>("[type=date]")!.value).toBe("2026-03-12");
+  await submit(addForm());
   expect(writes).toEqual([["add_todo", { title: "여권", due: "2026-03-12" }]]);
   expect(list()).toContain("□ 여권");
   expect(status()).toEqual([]);
@@ -215,17 +215,18 @@ test("a todo is added to the day on screen, and one for another day says where i
 
 test("a reminder without a day that is added on another day says where it went", async () => {
   answers.list_reminder_lists = [{ id: "l", name: "집", account: "iCloud", isDefault: true }];
+  answers.list_event_calendars = [];
   await render();
   await click(cell("3월 12일"));
-  const [title] = addTodo().querySelectorAll("input");
-  await type(title, "약국");
-  const place = addTodo().querySelector("select")!;
+  await type(newTitle(), "약국");
+  await click(button("시간 정하기"));
+  const place = document.querySelector<HTMLSelectElement>("[aria-label='넣을 곳']")!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(place, "reminder");
     place.dispatchEvent(new Event("change", { bubbles: true }));
   });
-  await type(addTodo().querySelector<HTMLInputElement>("[type=date]")!, "");
-  await submit(addTodo());
+  await type(addForm().querySelector<HTMLInputElement>("[type=date]")!, "");
+  await submit(addForm());
 
   expect(writes).toMatchObject([["add_reminder", { title: "약국", due: null }]]);
   expect(status()).toEqual(["‘약국’ 할 일은 오늘 목록에 있습니다."]);
@@ -275,7 +276,6 @@ test.each<[string, string, string]>([
 test("without access to the calendar the days and the todos are there", async () => {
   answers.calendar_access = { events: "notDetermined", reminders: "fullAccess" };
   await render();
-  expect(button("일정 추가")).toBeUndefined();
   expect(button("캘린더 연결")).toBeDefined();
   await click(cell("3월 12일"));
   expect(list()).toEqual(["09:30 □ 세탁소", "□ 서류"]);

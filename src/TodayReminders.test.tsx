@@ -497,7 +497,7 @@ test("a question that closes does not take the focus from elsewhere", async () =
   await askToDelete("우유");
   // Drawn again while the question still has the focus.
   await act(async () => void window.dispatchEvent(new Event("focus")));
-  const field = document.querySelector<HTMLElement>(".todos form input")!;
+  const field = document.querySelector<HTMLElement>(".add-entry input")!;
   field.focus();
 
   reminders = [{ ...reminders[0], title: "우유 두 팩" }];

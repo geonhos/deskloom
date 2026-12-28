@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { AddEntry } from "./AddEntry.tsx";
 import { Connect } from "./Connect.tsx";
 import { formatDay, localDay, parseDay } from "./dates.ts";
 import { keyOf, listOf, nextOf, openOn, whenText, type Entry } from "./dayList.ts";
@@ -57,9 +58,8 @@ export function DayView(props: DayViewProps) {
   /** The event that was asked for, until its row is there. */
   const awaited = useRef<string>(undefined);
 
-  const events = useEventWrites({ version, isConnected, day, today, onShow: show, onReload: reloadEvents });
+  const events = useEventWrites({ version, isConnected, day, onShow: show, onReload: reloadEvents });
   const rows = useTodoRows({
-    version: fileVersion,
     agenda,
     day,
     today,
@@ -224,7 +224,6 @@ export function DayView(props: DayViewProps) {
       <header className="day-head">
         <h1 id="day-title">{dayName(day)}</h1>
         {isToday && <span className="today">오늘</span>}
-        {events.addToggle}
       </header>
       <Month
         month={month}
@@ -235,6 +234,15 @@ export function DayView(props: DayViewProps) {
         onChoose={choose}
       />
       <section className="todos" aria-labelledby="day-title">
+        <AddEntry
+          version={fileVersion}
+          day={day}
+          today={today}
+          eventAccess={status}
+          onAccess={onChange}
+          {...rows.forAdd}
+          {...events.forAdd}
+        />
         {events.parts}
         {rows.parts}
         {eventsError !== undefined && (

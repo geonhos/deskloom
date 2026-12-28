@@ -322,7 +322,7 @@ test("a task is deleted only after the question", async () => {
 
   expect(calls).toEqual([["delete_goal_task", { id: "a", revision: "1", taskId: "t2" }]]);
   expect(row("1장 읽기")).toBeUndefined();
-  expect(document.activeElement).toBe(find("[aria-label='새 할 일']")[0]);
+  expect(document.activeElement).toBe(find("[aria-label='새 할 일이나 일정']")[0]);
 });
 
 test("without a task the view says that it is empty, but not while goal tasks load", async () => {

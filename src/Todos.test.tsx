@@ -186,8 +186,8 @@ const text = () => document.body.textContent;
 const focusWindow = () => act(async () => void window.dispatchEvent(new Event("focus")));
 const release = () => act(async () => held!.shift()!());
 const CHANGED = "이 할 일이 다른 곳에서 바뀌었으며";
-const newTitle = () => field("할 일 추가", "새 할 일");
-const newDue = () => field("할 일 추가", "마감일 (선택)");
+const newTitle = () => document.querySelector<HTMLInputElement>("[aria-label='새 할 일이나 일정']")!;
+const newDue = () => document.querySelector<HTMLInputElement>("#add-todo [type=date]")!;
 
 test("the list shows overdue and done todos", async () => {
   await open();
@@ -318,7 +318,7 @@ test("an open edit stays on screen when its todo moves below, though that part i
 
 test("the due date of a new todo is offered only while the field is in use or has text", async () => {
   await open();
-  const isOffered = () => newDue() !== undefined;
+  const isOffered = () => newDue() !== null;
   expect(isOffered()).toBe(false);
   await act(async () => newTitle().focus());
   expect(isOffered()).toBe(true);

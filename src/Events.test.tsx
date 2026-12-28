@@ -221,12 +221,17 @@ test("a failed read says so, and does not say that there is nothing", async () =
   expect(titles()).toEqual(["회의"]);
 });
 
+async function openAdd() {
+  await act(async () => document.querySelector<HTMLElement>(".add-entry input")!.focus());
+  await click(button("시간 정하기"));
+}
+
 test("a new event is offered on the chosen day", async () => {
   await render();
   await click(button("3월 20일"));
-  await click(button("일정 추가"));
+  await openAdd();
 
-  expect([...document.querySelectorAll("input[type=date]")].map((input) => (input as HTMLInputElement).value)).toEqual([
+  expect([...document.querySelectorAll(".event-form input[type=date]")].map((input) => (input as HTMLInputElement).value)).toEqual([
     "2026-03-20",
     "2026-03-20",
   ]);
@@ -563,20 +568,21 @@ test.each([undefined, "eventKit"])("a running save cannot be left, and its answe
 
 test("a running add cannot be closed or be left for an edit, and its failure is shown", async () => {
   await render();
-  await click(button("일정 추가"));
-  const input = document.querySelector<HTMLInputElement>(".event-form input")!;
+  await openAdd();
+  const input = document.querySelector<HTMLInputElement>(".add-entry input")!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "점심");
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
   const end = holdUp("add_event");
-  await act(async () => document.querySelector<HTMLElement>(".event-form .primary")!.click());
-  await click(button("닫기"));
+  await act(async () => document.querySelector<HTMLElement>(".add-entry .primary")!.click());
+  await click(button("할 일로 넣기"));
   input.focus();
   await press("Escape");
   await click(row());
   expect(canEdit()).toBe(false);
-  expect(button("닫기")).toBeDefined();
+  expect(button("할 일로 넣기")).toBeDefined();
+  expect(input.readOnly).toBe(true);
 
   await end("eventKit");
   expect(alert()).toBeDefined();

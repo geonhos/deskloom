@@ -6,7 +6,7 @@ import {
   type EventDetails as Details,
   type EventSpan,
 } from "./calendar.ts";
-import { formatEventTime } from "./dates.ts";
+import { formatDueDay, formatEventTime } from "./dates.ts";
 import { errorMessage } from "./ErrorNotice.tsx";
 import { EventDetails } from "./EventDetails.tsx";
 import { EventForm, type Write } from "./EventForm.tsx";
@@ -24,7 +24,6 @@ type EventWritesProps = {
   isConnected: boolean;
   /** The day of the list on screen. */
   day: string;
-  today: string;
   /** Goes there. */
   onShow: (next: Asked) => void;
   onReload: () => void;
@@ -32,11 +31,7 @@ type EventWritesProps = {
 
 /** What adds, changes and deletes events, and what happened to them. */
 export function useEventWrites(props: EventWritesProps) {
-  const { version, isConnected, day, today, onShow, onReload } = props;
-  const [isAdding, setIsAdding] = useState(false);
-  // Mounted on the first press, and then kept with its text.
-  const [hasOpenedForm, setHasOpenedForm] = useState(false);
-  const addButton = useRef<HTMLButtonElement>(null);
+  const { version, isConnected, day, onShow, onReload } = props;
   /** It stays while other days are looked at. */
   const [edit, setEdit] = useState<Edit>();
   const editCount = useRef(0);
@@ -75,6 +70,8 @@ export function useEventWrites(props: EventWritesProps) {
     if (inFlight.current) return undefined;
     inFlight.current = true;
     stepsAtWrite.current = steps.current;
+    setDone(undefined);
+    setUndeleted(undefined);
     setIsWriting(true);
     return send().finally(() => {
       inFlight.current = false;
@@ -91,8 +88,6 @@ export function useEventWrites(props: EventWritesProps) {
   async function remove(seen: Details, span: EventSpan) {
     const written = write(() => deleteEvent(seen, span));
     if (!written) return false;
-    setDone(undefined);
-    setUndeleted(undefined);
     try {
       await written;
       // It had no changes, or there would have been no delete.
@@ -108,58 +103,14 @@ export function useEventWrites(props: EventWritesProps) {
     }
   }
 
-  function close() {
-    if (isWriting) return;
-    setIsAdding(false);
-    addButton.current?.focus();
-  }
-
   function cancelEdit() {
     if (isWriting) return;
     if (edit) onShow({ event: edit.seen.event });
     setEdit(undefined);
   }
 
-  const addToggle = isConnected && !edit && (
-    <button
-      ref={addButton}
-      type="button"
-      className="quiet"
-      aria-expanded={isAdding}
-      aria-disabled={isWriting}
-      onKeyDown={ignoreHeldKey}
-      onClick={() => {
-        if (isWriting) return;
-        if (isAdding) return close();
-        setHasOpenedForm(true);
-        setIsAdding(true);
-        touch();
-      }}
-    >
-      {isAdding ? "닫기" : "일정 추가"}
-    </button>
-  );
-
   const parts = (
     <>
-      {hasOpenedForm && (
-        <div
-          // Also kept while the access is lost.
-          hidden={!isConnected || !isAdding || edit !== undefined}
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && !isComposing(event)) close();
-          }}
-        >
-          <EventForm
-            version={version}
-            isShown={isAdding}
-            day={day === today ? undefined : day}
-            isWriting={isWriting}
-            write={write}
-            onSaved={onReload}
-          />
-        </div>
-      )}
       {edit && (
         <div
           ref={editPart}
@@ -173,7 +124,6 @@ export function useEventWrites(props: EventWritesProps) {
           <EventForm
             key={edit.id}
             version={version}
-            isShown
             edited={edit.seen}
             isWriting={isWriting}
             write={write}
@@ -221,7 +171,17 @@ export function useEventWrites(props: EventWritesProps) {
     onDelete: remove,
   };
 
-  return { addToggle, parts, forDetails, touch };
+  /** For the form that adds. */
+  const forAdd = {
+    isWriting,
+    write,
+    onEventAdded: (title: string, day: string) => {
+      setDone(`${formatDueDay(day)}에 ‘${title}’ 일정을 추가했습니다.`);
+      onReload();
+    },
+  };
+
+  return { parts, forDetails, forAdd, touch };
 }
 
 /** The row that was pressed can be far below it. */
