@@ -12,14 +12,19 @@ export function useKeyboardInset(part: RefObject<HTMLElement | null>) {
     function update() {
       // A zoomed page shows less of itself without a keyboard.
       const { height, offsetTop, scale } = viewport!;
-      const next = scale > 1 ? 0 : Math.max(0, Math.round(window.innerHeight - height - offsetTop));
+      // Not `innerHeight`, which iOS shrinks by `offsetTop` on a page that is too short to scroll.
+      const whole = document.documentElement.clientHeight;
+      const next = scale > 1 ? 0 : Math.max(0, Math.round(whole - height - offsetTop));
       if (next === covered) return;
       const isOpening = next > covered;
       covered = next;
       document.documentElement.style.setProperty("--keyboard", `${covered}px`);
-      if (isOpening && part.current?.contains(document.activeElement)) {
-        part.current.scrollIntoView({ block: "nearest" });
-      }
+      const box = part.current;
+      if (!isOpening || !box?.contains(document.activeElement)) return;
+      // iOS can scroll a box that is in sight already, and then hides its top.
+      const { top, bottom } = box.getBoundingClientRect();
+      const margin = parseFloat(getComputedStyle(box).scrollMarginBottom) || 0;
+      if (top < offsetTop || bottom > whole - margin) box.scrollIntoView({ block: "nearest" });
     }
     viewport.addEventListener("resize", update);
     viewport.addEventListener("scroll", update);
