@@ -78,17 +78,34 @@ public struct EventChanges: Decodable, Sendable {
     public let calendarId: String?
     public let location: String?
     public let notes: String?
+    public let repeats: SetTo<Repeats>?
+    /// As in `NewEvent`. It takes the place of all alerts.
+    public let alert: SetTo<Int>?
 
     public init(
         title: String? = nil, time: EventTime? = nil, calendarId: String? = nil, location: String? = nil,
-        notes: String? = nil
+        notes: String? = nil, repeats: SetTo<Repeats>? = nil, alert: SetTo<Int>? = nil
     ) {
         self.title = title
         self.time = time
         self.calendarId = calendarId
         self.location = location
         self.notes = notes
+        self.repeats = repeats
+        self.alert = alert
     }
+}
+
+/// A new value. Nil in it is none, which is not the same as no change.
+public struct SetTo<Value: Decodable & Sendable>: Decodable, Sendable {
+    public let to: Value?
+}
+
+/// Repeats from the start of an event on, once in each period.
+public struct Repeats: Decodable, Sendable {
+    public let every: Repeat
+    /// The last day on which it can take place.
+    public let until: CalendarDay?
 }
 
 /// Asks to change an event if it still is as the user saw it.
@@ -205,10 +222,13 @@ public struct NewEvent: Decodable, Sendable {
     public let notes: String?
     /// A web address.
     public let url: String?
+    public let repeats: Repeats?
+    /// Seconds after the start, so before it if negative. An all-day event starts at midnight.
+    public let alert: Int?
 
     public init(
         title: String, time: EventTime, calendarId: String? = nil, location: String? = nil, notes: String? = nil,
-        url: String? = nil
+        url: String? = nil, repeats: Repeats? = nil, alert: Int? = nil
     ) {
         self.title = title
         self.time = time
@@ -216,6 +236,8 @@ public struct NewEvent: Decodable, Sendable {
         self.location = location
         self.notes = notes
         self.url = url
+        self.repeats = repeats
+        self.alert = alert
     }
 }
 

@@ -648,3 +648,145 @@ test("a journey to another time zone while the form is open is no change of the 
 
   expect((sent("edit_event")[0] as { changes: object }).changes).toEqual({ title: "점검" });
 });
+
+const option = (name: string) => (field(name) as HTMLSelectElement).selectedOptions[0].text;
+
+test("a rule and alerts that the form cannot express are shown as they are and stay", async () => {
+  more = {
+    recurrence: { ...WEEKLY, interval: 2, count: 10 },
+    alerts: [{ kind: "offset", seconds: -900 }, { kind: "place" }],
+  };
+  await edit();
+  expect([option("반복"), option("알림")]).toEqual(["그대로 두기", "그대로 두기"]);
+  expect([...document.querySelectorAll(".now")].map((line) => line.textContent)).toEqual([
+    "지금 반복: 2주마다 · 모두 10번",
+    "지금 알림: 15분 전, 장소에 도착하거나 떠날 때",
+  ]);
+  await fill("제목", "점검");
+  await click(button("저장"));
+  await click(button("이 일정만"));
+
+  expect(sent("edit_event")).toEqual([{ seen: seen(), span: "this", changes: { title: "점검" } }]);
+});
+
+test("new repeats are for all later occurrences, and an alert can be for one", async () => {
+  // Tuesday, as the meeting.
+  more = { recurrence: { ...WEEKLY, weekdays: [{ weekday: 2, week: 0 }], until: "2026-06-30" } };
+  await edit();
+  expect([field("반복").value, field("끝나는 날").value]).toEqual(["weekly", "2026-06-30"]);
+  await fill("알림", "0");
+  await click(button("저장"));
+  expect(button("이 일정만")).toBeDefined();
+
+  await fill("반복 끝", "");
+  await click(button("저장"));
+  expect(button("이 일정만")).toBeUndefined();
+  await click(button("이후 모두"));
+  expect(sent("edit_event")).toEqual([
+    { seen: seen(), span: "future", changes: { repeats: { to: { every: "weekly", until: null } }, alert: { to: 0 } } },
+  ]);
+});
+
+test("the repeats and the alert of an event can be taken away", async () => {
+  more = { recurrence: WEEKLY, alerts: [{ kind: "offset", seconds: -3600 }] };
+  await edit();
+  await fill("반복", "none");
+  await fill("알림", "none");
+  await click(button("저장"));
+  await click(button("이후 모두"));
+
+  expect(sent("edit_event")).toMatchObject([{ changes: { repeats: { to: null }, alert: { to: null } } }]);
+});
+
+test("the day on which a series ends moves along in the form until the user chooses one", async () => {
+  more = { recurrence: { ...WEEKLY, until: "2026-03-17" } };
+  await edit();
+  await fill("시작 날짜", "2026-03-18");
+  expect(field("끝나는 날").value).toBe("2026-03-25");
+  await click(button("저장"));
+  await click(button("이후 모두"));
+  // The rule itself is not changed.
+  const [{ span, changes }] = sent("edit_event") as { span: string; changes: object }[];
+  expect([span, Object.keys(changes)]).toEqual(["future", ["time"]]);
+});
+
+test("the old last day of a series that moves can be chosen, but none before it starts", async () => {
+  more = { recurrence: { ...WEEKLY, until: "2026-03-31" } };
+  await edit();
+  await fill("시작 날짜", "2026-03-18");
+  await fill("끝나는 날", "2026-03-31");
+  await fill("시작 날짜", "2026-04-01");
+  expect(field("끝나는 날").value).toBe("2026-03-31");
+  await click(button("저장"));
+  expect(sent("edit_event")).toEqual([]);
+  expect(alert()).toBe("반복이 끝나는 날을 시작 날짜 이후로 정하십시오.");
+
+  await fill("시작 날짜", "2026-03-18");
+  await click(button("저장"));
+  // The question does not say that this end moves.
+  expect(document.querySelector(".confirm p")!.textContent).toBe(
+    "반복이나 캘린더를 바꾸면 이 일정부터 이후 모두가 바뀝니다.",
+  );
+  await click(button("이후 모두"));
+  expect(sent("edit_event")).toMatchObject([
+    { changes: { repeats: { to: { every: "weekly", until: "2026-03-31" } } } },
+  ]);
+});
+
+test("a rule that cannot follow a series can be chosen again, with its end", async () => {
+  more = { recurrence: { ...WEEKLY, every: "monthly", until: "2026-06-30" } };
+  failures = { edit_event: "seriesDays" };
+  await edit();
+  await fill("시작 날짜", "2026-03-31");
+  await click(button("저장"));
+  await click(button("이후 모두"));
+  expect(alert()).toContain("‘반복’을 다시 고르십시오");
+  expect(option("반복")).toBe("그대로 두기");
+  // Nothing is chosen for the user.
+  await click(button("저장"));
+  expect(button("이 일정만")).toBeDefined();
+
+  await fill("반복", "monthly");
+  expect(field("끝나는 날").value).toBe("2026-07-21");
+  failures = {};
+  await click(button("저장"));
+  await click(button("이후 모두"));
+  expect(sent("edit_event").at(-1)).toMatchObject({
+    changes: { repeats: { to: { every: "monthly", until: "2026-07-21" } } },
+  });
+});
+
+test("a changed occurrence has no repeats to set", async () => {
+  events = [{ ...meeting, isDetached: true, isRecurring: true }];
+  await edit();
+  expect(field("반복")).toBeUndefined();
+  await fill("알림", "-600");
+  await click(button("저장"));
+  expect(sent("edit_event")).toMatchObject([{ span: "this", changes: { alert: { to: -600 } } }]);
+});
+
+test("an alert that was not touched stays when an event becomes all-day", async () => {
+  more = { alerts: [{ kind: "offset", seconds: -600 }] };
+  await edit();
+  await click(field("종일"));
+  expect(option("알림")).toBe("그대로 두기");
+  expect(document.querySelector(".now")!.textContent).toBe("지금 알림: 하루 전 23:50");
+  await click(button("저장"));
+
+  const time = { kind: "allDay", firstDay: "2026-03-10", lastDay: "2026-03-10" };
+  expect(sent("edit_event")).toEqual([{ seen: seen(), span: "this", changes: { time } }]);
+});
+
+test("alerts that are left as they are after all are not taken away", async () => {
+  more = { alerts: [{ kind: "offset", seconds: -600 }] };
+  await edit();
+  await click(field("종일"));
+  await fill("알림", "32400");
+  await fill("알림", "kept");
+  await click(field("종일"));
+  expect(option("알림")).toBe("10분 전");
+  await fill("제목", "점검");
+  await click(button("저장"));
+
+  expect(sent("edit_event")).toEqual([{ seen: seen(), span: "this", changes: { title: "점검" } }]);
+});

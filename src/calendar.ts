@@ -67,6 +67,9 @@ export type EventDetails = {
 /** Only this occurrence, or this one and all later ones. */
 export type EventSpan = "this" | "future";
 
+/** Repeats from the start on, until and with the day `until` if there is one. */
+export type Repeats = { every: Repeat; until: string | null };
+
 /** What to change. A part that is not there stays as it is, and an empty text takes it away. */
 export type EventChanges = {
   title?: string;
@@ -74,6 +77,10 @@ export type EventChanges = {
   calendarId?: string;
   location?: string;
   notes?: string;
+  /** `null` in it stops the repeats. */
+  repeats?: { to: Repeats | null };
+  /** Seconds after the start, in place of all alerts. `null` in it is none. */
+  alert?: { to: number | null };
 };
 
 /** Fails with `conflict` if the event is not as `seen` says any more. */
@@ -139,6 +146,9 @@ export type NewEvent = {
   notes: string | null;
   /** `http` or `https`. */
   url: string | null;
+  repeats?: Repeats | null;
+  /** Seconds after the start, so before it if negative. An all-day event starts at midnight. */
+  alert?: number | null;
 };
 
 export const addEvent = (event: NewEvent) => invoke<CalendarEvent>("add_event", event);

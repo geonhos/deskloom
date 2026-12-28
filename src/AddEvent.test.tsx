@@ -106,7 +106,7 @@ test("it starts at the next full hour for an hour, in the default calendar", asy
     timeZone: "Asia/Seoul",
   };
   expect(added).toEqual([
-    { title: "회의", time, calendarId: "b", location: null, notes: null, url: null },
+    { title: "회의", time, calendarId: "b", location: null, notes: null, url: null, repeats: null, alert: null },
   ]);
   // The next days and the month, each before and after.
   expect(listed).toBe(4);
@@ -430,4 +430,50 @@ test("a held Enter does not fold the next days again", async () => {
   await act(async () => void week.dispatchEvent(event));
 
   expect(event.defaultPrevented).toBe(true);
+});
+
+const options = (name: string) => [...(field(name) as HTMLSelectElement).options].map(({ text }) => text);
+
+test("an event is added with repeats that end and an alert, and the next one starts without them", async () => {
+  await open();
+  await fill("새 일정", "운동");
+  await fill("반복", "weekly");
+  expect(options("알림")).toEqual(["없음", "시작할 때", "10분 전", "1시간 전", "하루 전"]);
+  await fill("알림", "-600");
+  await fill("반복 끝", "day");
+  expect(field("끝나는 날").value).toBe("2027-03-10");
+  await fill("끝나는 날", "2026-06-30");
+  await submit();
+
+  expect(added).toMatchObject([{ repeats: { every: "weekly", until: "2026-06-30" }, alert: -600 }]);
+  expect([field("반복").value, field("알림").value]).toEqual(["none", "none"]);
+  expect(field("반복 끝")).toBeUndefined();
+});
+
+test("an all-day event has alerts in the morning, and keeps the choice that was made for a time", async () => {
+  await open();
+  await fill("알림", "-600");
+  await toggleAllDay();
+  expect(options("알림")).toEqual(["없음", "당일 09:00", "하루 전 09:00"]);
+  expect(field("알림").value).toBe("32400");
+  await toggleAllDay();
+  expect(field("알림").value).toBe("-600");
+
+  await toggleAllDay();
+  await fill("알림", "-54000");
+  await fill("새 일정", "휴가");
+  await submit();
+  expect(added).toMatchObject([{ alert: -54000 }]);
+});
+
+test.each(["2026-03-09", ""])("repeats do not end before the event starts: %j", async (until) => {
+  await open();
+  await fill("새 일정", "운동");
+  await fill("반복", "daily");
+  await fill("반복 끝", "day");
+  await fill("끝나는 날", until);
+  await submit();
+
+  expect(added).toEqual([]);
+  expect(alert()).toBe("반복이 끝나는 날을 시작 날짜 이후로 정하십시오.");
 });

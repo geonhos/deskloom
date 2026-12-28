@@ -74,6 +74,8 @@ public final class EventKitCalendar: @unchecked Sendable {
             event.location = new.location
             event.notes = new.notes
             event.url = valid.url
+            try event.setRepeats(new.repeats, local: .current)
+            event.setAlert(new.alert)
             do {
                 try store.save(event, span: .thisEvent, commit: true)
             } catch {
@@ -305,8 +307,8 @@ extension EKEventStore {
 }
 
 extension EKRecurrenceRule {
-    /// Every day, week, month or year, without an end.
-    convenience init(_ repeats: Repeat) {
+    /// Every day, week, month or year.
+    convenience init(_ repeats: Repeat, end: EKRecurrenceEnd? = nil) {
         let frequency: EKRecurrenceFrequency =
             switch repeats {
             case .daily: .daily
@@ -314,7 +316,7 @@ extension EKRecurrenceRule {
             case .monthly: .monthly
             case .yearly: .yearly
             }
-        self.init(recurrenceWith: frequency, interval: 1, end: nil)
+        self.init(recurrenceWith: frequency, interval: 1, end: end)
     }
 }
 

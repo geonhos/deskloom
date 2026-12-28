@@ -60,13 +60,15 @@ extension EventSource {
 
     func edit(_ edit: EventEdit) throws {
         try edit.seen.check(edit.span)
-        // An occurrence cannot leave the calendar of its series.
-        guard edit.changes.calendarId == nil || edit.span == .future || !edit.seen.event.isRecurring else {
-            throw CalendarError(.invalidInput, "one occurrence cannot go into another calendar")
+        // An occurrence cannot leave the calendar or the rule of its series.
+        let isForOne = edit.changes.calendarId == nil && edit.changes.repeats == nil
+        guard isForOne || edit.span == .future || !edit.seen.event.isRecurring else {
+            throw CalendarError(.invalidInput, "one occurrence cannot have a calendar or repeats of its own")
         }
         try change(edit.seen, span: edit.span) { item in
             try apply(edit.changes, span: edit.span, to: item)
-            try save(item, span: edit.span)
+            // A rule is for the later occurrences too, also if there were none before.
+            try save(item, span: edit.changes.repeats == nil ? edit.span : .future)
         }
     }
 
