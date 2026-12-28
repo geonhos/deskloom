@@ -357,6 +357,39 @@ test("one occurrence cannot leave the calendar of its series", async () => {
   expect(sent("edit_event")).toMatchObject([{ span: "future", changes: { calendarId: "d" } }]);
 });
 
+test.each([
+  ["Asia/Seoul", "2026-03-11", " ‘이후 모두’를 고르면 반복이 끝나는 날도 7월 1일 (수)로 옮깁니다."],
+  ["America/New_York", "2026-03-11", " ‘이후 모두’를 고르면 반복이 끝나는 날도 시작과 같은 날수만큼 옮깁니다."],
+  ["Asia/Seoul", "2026-03-10", ""],
+])("the end of a series that moves is told before it is saved: %s, %s", async (timeZone, day, told) => {
+  more = { recurrence: { ...WEEKLY, until: "2026-06-30" } };
+  events = [{ ...meeting, time: { ...meeting.time, timeZone } as EventTime }];
+  await edit();
+  await fill("시작 날짜", day);
+  await fill("시작 시간", "16");
+  await click(button("저장"));
+
+  expect(document.querySelector(".confirm p")!.textContent).toBe(
+    `반복하는 일정입니다. 이 일정만 수정할지, 이 일정부터 이후 모두를 수정할지 고르십시오.${told}`,
+  );
+});
+
+test.each(["attendees", "seriesDays"])("‘이 일정만’ is advised only where it can be chosen: %s", async (code) => {
+  more = { recurrence: WEEKLY };
+  failures = { edit_event: code };
+  await edit();
+  await fill("시작 날짜", "2026-03-11");
+  await click(button("저장"));
+  await click(button("이후 모두"));
+  expect(alert()).toContain("‘이 일정만’");
+  expect(alert()).not.toContain("캘린더를 원래대로");
+
+  await fill("캘린더", "d");
+  await click(button("저장"));
+  await click(button("이후 모두"));
+  expect(alert()).toContain("캘린더를 원래대로 두면 ‘이 일정만’");
+});
+
 test("an edit stays while other days are looked at and while the events are read again", async () => {
   await edit();
   await fill("제목", "점검");
@@ -573,6 +606,25 @@ test.each([undefined, "eventKit"])("a running delete lets nothing else be writte
   if (code) expect(alert()).toContain("‘회의’ 일정을 삭제하지 못했습니다.");
   else expect(document.querySelector("[role=status]")!.textContent).toBe("‘회의’ 일정을 삭제했습니다.");
   expect(canEdit()).toBe(true);
+});
+
+test("a write that takes long says so, and still nothing else is written", async () => {
+  await edit();
+  await fill("제목", "점검");
+  const end = holdUp("edit_event");
+  await click(button("저장"));
+  const status = () => document.querySelector("[role=status]")?.textContent;
+  await act(async () => vi.advanceTimersByTimeAsync(9_000));
+  expect(status()).toBeUndefined();
+  await act(async () => vi.advanceTimersByTimeAsync(2_000));
+  expect(status()).toBe("아직 처리하는 중입니다. 앱을 닫지 마십시오.");
+
+  await act(async () => vi.advanceTimersByTimeAsync(600_000));
+  await click(button("취소"));
+  await click(row());
+  expect(canEdit()).toBe(false);
+  await end();
+  expect(status()).toBe("일정을 저장했습니다.");
 });
 
 test("an end at midnight is back when an all-day edit is taken back", async () => {

@@ -58,6 +58,16 @@ function timesOf(time: EventTime): Times {
 
 const isSame = (one: Point, other: Point) => one.day === other.day && one.time === other.time;
 
+/** Whether changes can be for one occurrence of a series. */
+const isForOne = ({ calendarId }: EventChanges) => calendarId === undefined;
+
+/** The advice to change only one occurrence helps only where that can be chosen. */
+function adviceFor(changes: EventChanges, error: unknown): unknown {
+  const code = errorCode(error);
+  const isOfSeries = code === "attendees" || code === "seriesDays";
+  return isOfSeries && !isForOne(changes) ? { code: `${code}ForAll` } : error;
+}
+
 type EventFormProps = {
   version: number;
   isShown: boolean;
@@ -214,9 +224,27 @@ export function EventForm(props: EventFormProps) {
   function saveChanges(seen: EventDetails, span: EventSpan, changes: EventChanges) {
     setAsked(undefined);
     void save(
-      () => editEvent(seen, span, changes),
+      () =>
+        editEvent(seen, span, changes).catch((error) => {
+          throw adviceFor(changes, error);
+        }),
       () => onSaved(start.day),
     );
+  }
+
+  /** Where the end of a series goes with its start, if all later occurrences are changed. */
+  function movedUntil(seen: EventDetails, { time }: EventChanges): string {
+    const until = seen.recurrence?.until;
+    if (!time || !old || !until || isAllDay !== wasAllDay || start.day === old.start.day) return "";
+    // In another time zone the days can begin to differ with daylight saving time.
+    const isHere =
+      time.kind === "allDay" ||
+      !time.timeZone ||
+      time.timeZone === Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const target = isHere
+      ? `${formatDueDay(addDays(until, daysBetween(old.start.day, start.day)))}로`
+      : "시작과 같은 날수만큼";
+    return ` ‘이후 모두’를 고르면 반복이 끝나는 날도 ${target} 옮깁니다.`;
   }
 
   function submit(event: FormEvent) {
@@ -351,15 +379,16 @@ export function EventForm(props: EventFormProps) {
             setAsked(undefined);
           }}
           answers={[
-            ...(asked.calendarId === undefined
+            ...(isForOne(asked)
               ? [{ label: "이 일정만", run: () => saveChanges(edited, "this", asked) }]
               : []),
             { label: "이후 모두", run: () => saveChanges(edited, "future", asked) },
           ]}
         >
-          {asked.calendarId === undefined
+          {isForOne(asked)
             ? "반복하는 일정입니다. 이 일정만 수정할지, 이 일정부터 이후 모두를 수정할지 고르십시오."
             : "반복하는 일정의 캘린더를 바꾸면 이 일정부터 이후 모두가 옮겨집니다."}
+          {movedUntil(edited, asked)}
         </Question>
       ) : (
         <div className="actions">

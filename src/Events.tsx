@@ -55,6 +55,7 @@ export function Events({ version, state, asked, onChange }: EventsProps) {
   const [isWriting, setIsWriting] = useState(false);
   // A second press can arrive before the state above is rendered.
   const inFlight = useRef(false);
+  const [isSlow, setIsSlow] = useState(false);
   /** Goes up when the user goes on to another day or event. */
   const steps = useRef(0);
   const stepsAtWrite = useRef(0);
@@ -64,6 +65,16 @@ export function Events({ version, state, asked, onChange }: EventsProps) {
   const [undeleted, setUndeleted] = useState<{ event: CalendarEvent; error: unknown }>();
   /** Where the calendar goes after that. A new object each time. */
   const [next, setNext] = useState<Asked>();
+
+  // Only says so. What was sent cannot be taken back, so nothing else may begin.
+  useEffect(() => {
+    if (!isWriting) return;
+    const timer = window.setTimeout(() => setIsSlow(true), 10_000);
+    return () => {
+      window.clearTimeout(timer);
+      setIsSlow(false);
+    };
+  }, [isWriting]);
 
   function touch() {
     steps.current++;
@@ -196,6 +207,11 @@ export function Events({ version, state, asked, onChange }: EventsProps) {
             }}
           />
         </div>
+      )}
+      {isSlow && (
+        <p ref={bringIntoView} className="notice" role="status">
+          아직 처리하는 중입니다. 앱을 닫지 마십시오.
+        </p>
       )}
       {done && isConnected && (
         <p className="notice" role="status">
