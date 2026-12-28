@@ -71,6 +71,7 @@ const READS: Record<string, (args: Record<string, unknown>) => unknown> = {
   list_memos: () => ({ memos, unreadable: 0 }),
   list_suggestions: () => ({ suggestions, unreadable: 0 }),
   auto_tidy_state: () => setting,
+  voice_supported: () => false,
   tidy_state: ({ id }) => ({
     category: null,
     summary: null,

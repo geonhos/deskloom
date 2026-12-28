@@ -56,6 +56,7 @@ beforeEach(() => {
     (command, args) => {
       if (command === "calendar_access") return { events: "denied", reminders: "denied" };
       if (command === "auto_tidy_state") return { available: false, consent: false, autoTidy: null };
+      if (command === "voice_supported") return false;
       if (command === "list_suggestions") return { suggestions: [], unreadable: 0 };
       if (command === "list_goals") return { goals: [], unreadable: 0 };
       if (command === "list_today_goal_tasks") return { tasks: [], unreadable: 0 };
