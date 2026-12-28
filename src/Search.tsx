@@ -202,7 +202,10 @@ export function Search({ version, onClose, onOpenMemo, onOpenItem, onOpenEvents 
       ({ total, failed }) => total === 0 && !failed,
     );
 
-  useEffect(() => window.scrollTo(0, 0), []);
+  // Braces, because newer engines answer with a promise, which is no cleanup.
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, []);
 
   // Arrow keys, because Tab can skip buttons on macOS.
   function onKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {

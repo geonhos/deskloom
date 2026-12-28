@@ -16,6 +16,7 @@ type MemoBoxProps = {
   /** The text of the box is stored, and survives the end of the app. */
   isKept: boolean;
   onMemoCreated: (memo: Memo, wantsTidy: boolean) => void;
+  onHold: (isHeld: boolean) => void;
   tidies: Tidies;
   /** What the cards of the suggestions need. */
   cards: CardActions;
@@ -26,7 +27,7 @@ type MemoBoxProps = {
  * moves between them, so that a recording, a save and a question go on.
  */
 export function MemoBox(props: MemoBoxProps) {
-  const { slot, quick, onQuickChange, isKept, onMemoCreated, tidies, cards } = props;
+  const { slot, quick, onQuickChange, isKept, onMemoCreated, onHold, tidies, cards } = props;
   const memoBox = useRef<HTMLTextAreaElement>(null);
   const [host] = useState(() => {
     const element = document.createElement("div");
@@ -49,6 +50,7 @@ export function MemoBox(props: MemoBoxProps) {
           cards.state.clearNote();
           onMemoCreated(memo, wantsTidy);
         }}
+        onHold={onHold}
         box={memoBox}
       />
       <AfterMemo tidies={tidies} {...cards} memoBox={memoBox} />

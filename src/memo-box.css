@@ -9,10 +9,11 @@
   max-width: 640px;
 }
 
-/* Less room than elsewhere, so that the editor fits in a window of 960 by 680. */
+/* Less room than elsewhere, so that the editor fits in a window of 960 by 680. The last but one is
+   what stands last without the result area. */
 #view-memos > * > .title-bar,
 #view-memos .quick-host > :last-child,
-.quick-slot.in-trash .quick {
+.quick-slot.in-trash .quick-host > :nth-last-child(2) {
   margin-bottom: 16px;
 }
 
@@ -20,20 +21,20 @@
   max-height: calc(6lh + 16px);
 }
 
-/* The trash, and an open memo in a narrow window, have the room to themselves. A recording stays. */
+/* The trash, and an open memo in a narrow window, have the room to themselves. `away` comes and goes
+   in `useBoxAway`. */
 .quick-slot.in-trash .after-memo,
-.quick-slot.in-trash:not(:has(.voice-state)) {
+.quick-slot.in-trash.away {
   display: none;
 }
 
 @media (max-width: 759px) {
-  .quick-slot.editing .quick {
+  .quick-slot.editing .quick-host > :nth-last-child(2) {
     margin-bottom: 16px;
   }
 
-  /* Also what tells how a recording ended. */
   .quick-slot.editing .after-memo,
-  .quick-slot.editing:not(:has(.voice-state, .quick ~ .notice)) {
+  .quick-slot.editing.away {
     display: none;
   }
 }

@@ -24,6 +24,7 @@ import {
 } from "./memos.ts";
 import { TidyPanel, type MemoChange } from "./TidyPanel.tsx";
 import { Trash } from "./Trash.tsx";
+import { useBoxAway } from "./useBoxAway.ts";
 import type { KeptState } from "./useKept.ts";
 import type { Loaded } from "./useLoad.ts";
 
@@ -70,6 +71,10 @@ function inPlace(memos: Memo[], { key, updatedAt }: { key?: string; updatedAt?: 
 type MemosProps = {
   /** Where the box for a new memo stands. */
   boxSlot: RefObject<HTMLDivElement | null>;
+  /** The box holds something that must stay in sight. */
+  isBoxHeld: boolean;
+  /** This is the screen of the current tab. */
+  isShown: boolean;
   version: number;
   memos: Loaded<MemoList>;
   keptState: KeptState;
@@ -90,7 +95,7 @@ type MemosProps = {
 
 export function Memos(props: MemosProps) {
   const { version, memos: loaded, keptState, opened: asked, onChange, taken, onTaken } = props;
-  const { onUntidied, onDeleted, tidiedRef, boxSlot } = props;
+  const { onUntidied, onDeleted, tidiedRef, boxSlot, isBoxHeld, isShown } = props;
   const { data, error, reload, update: updateList } = loaded;
   const { kept, latest, setKept } = keptState;
   // What `data` is after the changes so far. A save can end between two renders.
@@ -621,7 +626,14 @@ export function Memos(props: MemosProps) {
 
   const openEditor = editor();
 
-  const slotClass = ["quick-slot", isTrashOpen && "in-trash", openEditor && "editing"];
+  const inPlaceOfBox = isTrashOpen ? "trash" : openEditor ? `memo ${selected}` : "";
+  const isBoxAway = useBoxAway(boxSlot, isShown ? inPlaceOfBox : "", isBoxHeld);
+  const slotClass = [
+    "quick-slot",
+    isTrashOpen && "in-trash",
+    openEditor && "editing",
+    isBoxAway && "away",
+  ];
 
   // Stays mounted behind the trash, so that the open memo is as it was. The box is not in the hidden
   // parts, because a recording goes on there.

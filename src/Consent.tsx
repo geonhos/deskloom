@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode, type SyntheticEvent } from "react";
+import { mayMoveFocus } from "./keys.ts";
 import "./consent.css";
 
 type ConsentProps = {
@@ -14,7 +15,11 @@ export function Consent({ onAgree, onCancel, children }: ConsentProps) {
   const question = useRef<HTMLDivElement>(null);
 
   // Not one of its buttons, so that a key that is still held down does not answer.
-  useEffect(() => question.current?.focus(), []);
+  // Nor from a user who types elsewhere by now. The question of a memo's panel belongs to its text too.
+  useEffect(() => {
+    const own = question.current!.closest(".editor") ?? question.current!.parentElement;
+    if (mayMoveFocus(own)) question.current!.focus();
+  }, []);
 
   return (
     <div

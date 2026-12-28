@@ -62,6 +62,7 @@ export function App() {
   const { view, show } = useViews();
   const mainSlot = useRef<HTMLDivElement>(null);
   const memosSlot = useRef<HTMLDivElement>(null);
+  const [isBoxHeld, setIsBoxHeld] = useState(false);
   const search = useSearch();
   const { isSearching, close: closeSearch } = search;
   /** The memo that search asked to open. */
@@ -241,6 +242,9 @@ export function App() {
       <div id={idOf("memos")} hidden={isSearching || view !== "memos"}>
         <Memos
           boxSlot={memosSlot}
+          isBoxHeld={isBoxHeld}
+          // Not while searching, from where the way back leads to what was left.
+          isShown={view === "memos"}
           version={version}
           memos={memos}
           keptState={keptState}
@@ -259,6 +263,7 @@ export function App() {
         quick={kept.quick}
         onQuickChange={(quick) => setKept((current) => ({ ...current, quick }))}
         isKept={!keptState.isStoreFailing}
+        onHold={setIsBoxHeld}
         onMemoCreated={(created, wantsTidy) => {
           memos.update(withFirst(created));
           void memos.reload();
