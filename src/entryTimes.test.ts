@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { beginStart, chooseDay, offer, open, setEnd, setStart, toggleAllDay, type EntryTimes } from "./entryTimes.ts";
 
-beforeEach(() => void vi.useFakeTimers({ now: new Date("2026-03-10T12:20:00+09:00") }));
+beforeEach(() => {
+  vi.stubEnv("TZ", "Asia/Seoul");
+  vi.useFakeTimers({ now: new Date("2026-03-10T12:20:00+09:00") });
+});
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
