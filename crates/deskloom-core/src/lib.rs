@@ -1,5 +1,5 @@
-//! Calendar models, the provider interface, file storage and the AI that tidies memos, plans
-//! goals and finds exam dates. Knows nothing about Tauri or Apple frameworks.
+//! Calendar models, the provider interface, file storage, the AI that tidies memos, plans goals and
+//! finds exam dates, and the rules of a voice recording. Knows nothing about Tauri or Apple frameworks.
 
 pub mod ai;
 pub mod calendar;
@@ -19,3 +19,4 @@ pub mod storage;
 pub mod suggestion;
 pub mod tidy;
 pub mod todo;
+pub mod voice;

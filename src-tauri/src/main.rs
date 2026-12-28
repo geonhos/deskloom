@@ -7,6 +7,7 @@ mod suggestion_commands;
 mod tidy_commands;
 mod todo_commands;
 mod trash;
+mod voice_commands;
 
 use std::sync::Arc;
 
@@ -14,10 +15,14 @@ use chrono::Local;
 use deskloom_core::goal::GoalStore;
 use deskloom_core::memo::MemoStore;
 use deskloom_core::todo::TodoStore;
-use deskloom_eventkit::EventKitCalendar;
+use deskloom_core::voice::Voice;
+use deskloom_eventkit::{speech, EventKitCalendar};
 use tauri::{Emitter, Manager};
 
 fn main() {
+    let voice = Voice::new(Arc::new(speech::SystemRecognizer));
+    let recording = voice.clone();
+    speech::on_event(move |id, event| recording.receive(id, event));
     let move_to_trash: commands::MoveToTrash = trash::move_to_trash;
     commands::register(tauri::Builder::default(), Arc::new(EventKitCalendar))
         .manage(move_to_trash)
@@ -25,6 +30,7 @@ fn main() {
         .manage(goal_commands::Planner::new())
         .manage(exam_commands::ExamSearch::new())
         .manage(exam_commands::Browser::new())
+        .manage(voice)
         .setup(|app| {
             // The folder that holds the user's files.
             let root = app.path().app_data_dir()?;
