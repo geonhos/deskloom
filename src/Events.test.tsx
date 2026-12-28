@@ -720,3 +720,29 @@ test("a changed occurrence has no repeats to set", async () => {
   await click(button("저장"));
   expect(sent("edit_event")).toMatchObject([{ span: "this", changes: { alert: { to: -600 } } }]);
 });
+
+test("an alert that was not touched stays when an event becomes all-day", async () => {
+  more = { alerts: [{ kind: "offset", seconds: -600 }] };
+  await edit();
+  await click(field("종일"));
+  expect(option("알림")).toBe("그대로 두기");
+  expect(document.querySelector(".now")!.textContent).toBe("지금 알림: 하루 전 23:50");
+  await click(button("저장"));
+
+  const time = { kind: "allDay", firstDay: "2026-03-10", lastDay: "2026-03-10" };
+  expect(sent("edit_event")).toEqual([{ seen: seen(), span: "this", changes: { time } }]);
+});
+
+test("alerts that are left as they are after all are not taken away", async () => {
+  more = { alerts: [{ kind: "offset", seconds: -600 }] };
+  await edit();
+  await click(field("종일"));
+  await fill("알림", "32400");
+  await fill("알림", "kept");
+  await click(field("종일"));
+  expect(option("알림")).toBe("10분 전");
+  await fill("제목", "점검");
+  await click(button("저장"));
+
+  expect(sent("edit_event")).toEqual([{ seen: seen(), span: "this", changes: { title: "점검" } }]);
+});

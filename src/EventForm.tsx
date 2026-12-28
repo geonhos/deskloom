@@ -135,15 +135,19 @@ export function EventForm(props: EventFormProps) {
   const setTimes = (times: Times) => setChosen(times);
   const [location, setLocation] = useState(edited?.location ?? "");
   const [notes, setNotes] = useState(edited?.notes ?? "");
-  const oldRepeat = edited ? repeatChoiceOf(edited) : "none";
+  const [oldRepeat] = useState(edited ? repeatChoiceOf(edited) : "none");
   const oldUntil = (oldRepeat !== KEPT && edited?.recurrence?.until) || undefined;
   const [repeat, setRepeat] = useState<RepeatChoice>(oldRepeat);
   /** The last day of the repeats, if they end. */
   const [until, setUntil] = useState<string | undefined>(oldUntil);
-  const oldAlert = edited ? alertChoiceOf(edited.alerts, wasAllDay) : "none";
-  /** With whether the event was all-day then, so that nothing is lost when that is tried out. */
-  const [chosenAlert, setChosenAlert] = useState({ alert: oldAlert, isAllDay: wasAllDay });
-  const alert = chosenAlert.isAllDay === isAllDay ? chosenAlert.alert : alertAs(chosenAlert.alert, isAllDay);
+  const oldAlert = edited ? alertChoiceOf(edited.alerts, isAllDay) : "none";
+  /** Only what the user chose follows the event when it becomes all-day or stops being that. */
+  const [chosenAlert, setChosenAlert] = useState<{ alert: AlertChoice; isAllDay: boolean }>();
+  const alert = !chosenAlert
+    ? oldAlert
+    : chosenAlert.isAllDay === isAllDay
+      ? chosenAlert.alert
+      : alertAs(chosenAlert.alert, isAllDay);
   // All that an event has is in sight when it is changed.
   const [isMoreOpen, setIsMoreOpen] = useState(edited !== undefined);
   /** The changes of a recurring event, while the user is asked how much of it they are for. */
@@ -267,7 +271,7 @@ export function EventForm(props: EventFormProps) {
 
   function saveChanges(seen: EventDetails, span: EventSpan, changes: EventChanges) {
     setAsked(undefined);
-    if (span === "future" && !changes.repeats && isTooEarly(seen.recurrence?.until)) return refuseUntil();
+    if (span === "future" && changes.time && !changes.repeats && isTooEarly(seen.recurrence?.until)) return refuseUntil();
     void save(
       () =>
         editEvent(seen, span, changes).catch((error) => {
@@ -332,7 +336,7 @@ export function EventForm(props: EventFormProps) {
         setNotes("");
         setRepeat("none");
         setUntil(undefined);
-        setChosenAlert({ alert: "none", isAllDay: false });
+        setChosenAlert(undefined);
         if (mayMoveFocus(form)) titleInput.current?.focus();
         onSaved(start.day);
       },
@@ -423,7 +427,10 @@ export function EventForm(props: EventFormProps) {
           알림
           <select
             value={alert}
-            onChange={(event) => setChosenAlert({ alert: event.target.value as AlertChoice, isAllDay })}
+            onChange={(event) => {
+              const alert = event.target.value as AlertChoice;
+              setChosenAlert(alert === KEPT ? undefined : { alert, isAllDay });
+            }}
           >
             <option value="none">없음</option>
             {oldAlert === KEPT && <option value={KEPT}>그대로 두기</option>}
