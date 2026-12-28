@@ -470,6 +470,15 @@ select {
   padding: 0 8px;
 }
 
+@media (pointer: coarse) {
+  /* iOS zooms in on a field with smaller text, and stays there. */
+  textarea,
+  input,
+  select {
+    font-size: 16px;
+  }
+}
+
 ::placeholder {
   color: var(--text-muted);
   opacity: 1;

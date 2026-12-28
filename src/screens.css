@@ -119,8 +119,6 @@
   .quick textarea {
     /* The keyboard takes half of the screen. */
     max-height: max(calc(2lh + 16px), 25dvh);
-    /* iOS zooms in on smaller text. */
-    font-size: 16px;
   }
 
   .quick .actions button,
