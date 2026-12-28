@@ -15,6 +15,7 @@ const answers: Record<string, unknown> = {
   list_goals: { goals: [], unreadable: 0 },
   list_today_goal_tasks: { tasks: [], unreadable: 0 },
   list_today_reminders: { access: "fullAccess", reminders: [] },
+  list_suggestions: { suggestions: [], unreadable: 0 },
 };
 
 /** How often each command was called. */

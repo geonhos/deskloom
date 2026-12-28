@@ -7,13 +7,22 @@ import { GoalError } from "./GoalError.tsx";
 import { deleteGoal, listGoals, restoreGoal, type Goal } from "./goals.ts";
 import { ignoreHeldKey, mayMoveFocus } from "./keys.ts";
 import { NewGoal } from "./NewGoal.tsx";
+import type { GoalSuggestion, Suggestion } from "./suggestions.ts";
 import { useLoad } from "./useLoad.ts";
 import "./home.css";
 import "./goals.css";
 import "./exams.css";
 
-/** What is on screen. A goal is given by its id. */
-type Screen = "home" | "new" | { id: string };
+/** A form for a new goal, empty or filled in from a suggestion. */
+type Form = { key: number; suggestion?: GoalSuggestion };
+
+/** What is on screen. A goal is given by its id, and a form by its key. */
+type Screen = "home" | { id: string } | { form: number };
+
+/** What to open, and what opened it. A new object each time. */
+export type AskedGoal = { opener: HTMLElement } & ({ id: string } | { suggestion: GoalSuggestion });
+
+let lastForm = 0;
 
 type Opened = { goal: Goal; isNew: boolean; dates?: FoundDates };
 
@@ -45,26 +54,30 @@ export type GoalListState = ReturnType<typeof useGoalList>;
 type GoalsProps = {
   version: number;
   list: GoalListState;
-  /** The goal to open, and what opened it. A new object each time. */
-  asked: { id: string; opener: HTMLElement } | undefined;
+  asked: AskedGoal | undefined;
   /** Each new one goes back from a goal to the home screen. */
   homeAsked: object | undefined;
   /** The trash, the calendar or the access to it can be different now. */
   onChange: () => void;
   /** The revision of the item that was last taken out of the trash. */
   taken: string | undefined;
+  /** Those that wait for the user's answer. */
+  suggestions: Suggestion[];
+  /** The goal of the suggestion with this id was saved. */
+  onPlanned: (id: string) => void;
   /** What stands above the goals. An open goal takes the place of all of it. */
   children: ReactNode;
 };
 
 export function Goals(props: GoalsProps) {
   const { version, list, asked, homeAsked, onChange, taken, children } = props;
+  const { suggestions, onPlanned } = props;
   const { goals, data, error, reload, update, show } = list;
   const [screen, setScreen] = useState<Screen>("home");
   /** The goals that were opened, as they were then. Each stays mounted with its unsaved work. */
   const [opened, setOpened] = useState<Opened[]>([]);
-  /** The number of the new goal that the form is for, once it was opened. */
-  const [draft, setDraft] = useState<number>();
+  /** The forms that were opened, until their goal is saved. */
+  const [forms, setForms] = useState<Form[]>([]);
   const [lastDeleted, setDeleted] = useState<Deleted>();
   // Without a notice when undo has nothing left to restore.
   const deleted = lastDeleted?.revision === taken ? undefined : lastDeleted;
@@ -81,7 +94,13 @@ export function Goals(props: GoalsProps) {
     setScreen("home");
   }
 
-  const openId = typeof screen === "object" ? screen.id : undefined;
+  const openId = typeof screen === "object" && "id" in screen ? screen.id : undefined;
+  const openForm = typeof screen === "object" && "form" in screen ? screen.form : undefined;
+  // Without its suggestion nobody could open a form again. Without the form, its calls stop.
+  const reachable = forms.filter(
+    ({ key, suggestion }) =>
+      !suggestion || key === openForm || suggestions.some(({ id }) => id === suggestion.id),
+  );
 
   /** Takes the focus back when the home screen is shown again. */
   const focusOnce = (key: string) => (node: HTMLButtonElement | null) => {
@@ -114,10 +133,24 @@ export function Goals(props: GoalsProps) {
     setScreen({ id: goal.id });
   }
 
+  /** The form that is there already keeps its text, its calls and its plan. */
+  function openNew(suggestion?: GoalSuggestion, from?: HTMLElement) {
+    opener.current = from;
+    const form = reachable.find((form) => form.suggestion?.id === suggestion?.id);
+    const key = form?.key ?? ++lastForm;
+    if (!form) setForms([...reachable, { key, suggestion }]);
+    setScreen({ form: key });
+  }
+
   // Once for each request, as soon as the list is there.
   const answered = useRef<typeof asked>(undefined);
   useEffect(() => {
-    if (!asked || answered.current === asked || !data) return;
+    if (!asked || answered.current === asked) return;
+    if ("suggestion" in asked) {
+      answered.current = asked;
+      return openNew(asked.suggestion, asked.opener);
+    }
+    if (!data) return;
     answered.current = asked;
     const goal = data.goals.find((other) => other.id === asked.id);
     if (goal) open(goal, asked.opener);
@@ -128,12 +161,15 @@ export function Goals(props: GoalsProps) {
     setScreen("home");
   }
 
-  function created(goal: Goal, dates?: FoundDates) {
+  function created({ key, suggestion }: Form, goal: Goal, dates?: FoundDates) {
     show(goal);
-    setDraft(undefined);
+    setForms((all) => all.filter((form) => form.key !== key));
     mount({ goal, isNew: true, dates });
     // The user can have left the form during the save.
-    setScreen((now) => (now === "new" ? { id: goal.id } : now));
+    setScreen((now) =>
+      typeof now === "object" && "form" in now && now.form === key ? { id: goal.id } : now,
+    );
+    if (suggestion) onPlanned(suggestion.id);
   }
 
   async function remove(goal: Goal) {
@@ -143,7 +179,7 @@ export function Goals(props: GoalsProps) {
       goals: (list?.goals ?? []).filter((other) => other.id !== goal.id),
     }));
     setOpened((all) => all.filter((other) => other.goal.id !== goal.id));
-    setScreen((now) => (typeof now === "object" && now.id === goal.id ? "home" : now));
+    setScreen((now) => (typeof now === "object" && "id" in now && now.id === goal.id ? "home" : now));
     setDeleted({ goal, revision });
     onChange();
   }
@@ -181,10 +217,7 @@ export function Goals(props: GoalsProps) {
               ref={focusOnce("new")}
               className="quiet"
               onKeyDown={ignoreHeldKey}
-              onClick={() => {
-                setDraft((now) => now ?? Date.now());
-                setScreen("new");
-              }}
+              onClick={() => openNew()}
             >
               새 목표
             </button>
@@ -254,18 +287,18 @@ export function Goals(props: GoalsProps) {
           )}
         </section>
       </div>
-      {draft !== undefined && (
-        <div hidden={screen !== "new"}>
+      {reachable.map((form) => (
+        <div key={form.key} hidden={openForm !== form.key}>
           <NewGoal
-            key={draft}
             version={version}
-            isShown={screen === "new"}
-            onCreated={created}
+            suggestion={form.suggestion}
+            isShown={openForm === form.key}
+            onCreated={(goal, dates) => created(form, goal, dates)}
             onChange={onChange}
             onClose={() => close("new")}
           />
         </div>
-      )}
+      ))}
       {opened.map(({ goal, isNew, dates }) => {
         const listed = goals.find((other) => other.id === goal.id);
         return (

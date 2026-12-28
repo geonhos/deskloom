@@ -32,6 +32,7 @@ type GoalFormProps = {
   fields: GoalFields;
   isBusy: boolean;
   titleInput?: RefObject<HTMLInputElement | null>;
+  endInput?: RefObject<HTMLInputElement | null>;
   onChange: (fields: GoalFields) => void;
   onSubmit: () => void;
   onEscape?: () => void;
@@ -39,7 +40,8 @@ type GoalFormProps = {
 };
 
 export function GoalForm(props: GoalFormProps) {
-  const { label, fields, isBusy, titleInput, onChange, onSubmit, onEscape, children } = props;
+  const { label, fields, isBusy, titleInput, endInput } = props;
+  const { onChange, onSubmit, onEscape, children } = props;
   const change = (changes: Partial<GoalFields>) => onChange({ ...fields, ...changes });
   return (
     <form
@@ -66,6 +68,7 @@ export function GoalForm(props: GoalFormProps) {
       <label>
         끝낼 날짜
         <input
+          ref={endInput}
           type="date"
           value={fields.end}
           readOnly={isBusy}

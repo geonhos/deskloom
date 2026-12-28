@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { act, StrictMode } from "react";
+import { act, StrictMode, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Memo } from "./memos.ts";
@@ -35,6 +35,8 @@ let failure: { command: string; code: string; memo?: Memo } | undefined;
 let held: (() => void)[] | undefined;
 /** The same for an exclusion and a change of the consent. */
 let heldBack: (() => void)[] | undefined;
+/** The setting for new memos, as the app holds it. */
+let auto: ComponentProps<typeof TidyPanel>["auto"];
 /** The save before an action. */
 let save: () => Promise<Memo | undefined>;
 
@@ -59,6 +61,7 @@ beforeEach(() => {
   held = undefined;
   heldBack = undefined;
   save = async () => text(id, "saved");
+  auto = { state: undefined, turn: async () => {}, refresh: async () => undefined };
   mockIPC(async (command, args) => {
     if (command !== "tidy_state") calls.push([command, args]);
     if (command === "tidy_memo" && held) await new Promise<void>((resolve) => held!.push(resolve));
@@ -102,6 +105,7 @@ const open = (memo = text(id, "read")) =>
         <TidyPanel
           memo={memo}
           beforeTidy={() => save()}
+          auto={auto}
           onChanged={(change) => {
             onChange();
             changes.push(change);
@@ -460,4 +464,33 @@ test.each([
   expect(alerts()).toEqual([expect.stringContaining(message)]);
   expect(shown()).not.toContain("정리했습니다.");
   expect(changes).toEqual([undefined]);
+});
+
+test("the switch for new memos says what is sent, and why it could not be changed", async () => {
+  const turns: boolean[] = [];
+  auto = {
+    ...auto,
+    state: { available: true, consent: false, autoTidy: false },
+    turn: async (on) => {
+      turns.push(on);
+      throw { code: "io", message: "" };
+    },
+  };
+  await open();
+  expect(shown()).toContain("‘오늘’에서 메모를 저장할 때마다 메모의 글, 분류 이름, 오늘 날짜를");
+  const box = [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].at(-1)!;
+  await act(async () => box.click());
+
+  expect(turns).toEqual([true]);
+  expect(box.checked).toBe(false);
+  expect(alerts()).toEqual([
+    "파일을 읽거나 쓰지 못했습니다. 저장 공간과 폴더 권한을 확인한 뒤 다시 시도하십시오.",
+  ]);
+  expect(calls).toEqual([]);
+});
+
+test("where Claude cannot run there is no switch for new memos", async () => {
+  auto = { ...auto, state: { available: false, consent: false, autoTidy: null } };
+  await open();
+  expect(document.querySelectorAll("input[type=checkbox]")).toHaveLength(1);
 });

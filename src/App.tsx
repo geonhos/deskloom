@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { onCalendarChange } from "./calendar.ts";
 import { Home, type Wanted } from "./Home.tsx";
 import { KeptNotices } from "./KeptNotices.tsx";
@@ -7,6 +7,8 @@ import { Memos } from "./Memos.tsx";
 import { listMemos, withFirst } from "./memos.ts";
 import { Search, useSearch } from "./Search.tsx";
 import type { MemoHit } from "./search.ts";
+import type { MemoChange } from "./TidyPanel.tsx";
+import { useAutoTidy } from "./useAutoTidy.ts";
 import { useKept } from "./useKept.ts";
 import { useLoad } from "./useLoad.ts";
 
@@ -28,6 +30,9 @@ export function App() {
   const memos = useLoad(listMemos, version);
   const keptState = useKept();
   const { kept, setKept } = keptState;
+  /** Set by the memo view, which knows the unsaved text. */
+  const tidiedRef = useRef<(change?: MemoChange) => void>(undefined);
+  const auto = useAutoTidy(version, (change) => tidiedRef.current?.(change));
   const [view, setView] = useState<keyof typeof VIEWS>("home");
   const search = useSearch();
   const { isSearching, close: closeSearch } = search;
@@ -138,7 +143,9 @@ export function App() {
           onMemoCreated={(created) => {
             memos.update(withFirst(created));
             void memos.reload();
+            void auto.saved(created);
           }}
+          auto={auto}
           asked={askedHome}
           onChange={refresh}
           onGoalSaved={countGoalChange}
@@ -154,6 +161,8 @@ export function App() {
           onChange={() => setTidyCount((current) => current + 1)}
           taken={taken}
           onTaken={setTaken}
+          auto={auto}
+          tidiedRef={tidiedRef}
         />
       </div>
     </main>

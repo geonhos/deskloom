@@ -55,6 +55,14 @@
   margin-top: 16px;
 }
 
+.tidy .auto {
+  margin-top: 8px;
+}
+
+.tidy .auto .detail {
+  margin: 4px 0 0 24px;
+}
+
 .tidy label {
   display: flex;
   align-items: center;

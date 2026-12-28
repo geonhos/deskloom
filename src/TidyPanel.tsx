@@ -10,8 +10,9 @@ import {
   tidyMessage,
   tidyState,
   undoTidy,
-  type AddedTodo,
 } from "./tidy.ts";
+import { endRun, onRunStart, runOf, startRun, tidied, undone, type Outcome } from "./tidyRuns.ts";
+import type { AutoTidy } from "./useAutoTidy.ts";
 import { useLoad } from "./useLoad.ts";
 import "./tidy.css";
 
@@ -44,38 +45,47 @@ type TidyPanelProps = {
    * Without a `change`, the parent must read the memos again and leave the drafts alone.
    */
   onChanged: (change?: MemoChange) => void;
+  auto: Pick<AutoTidy, "state" | "turn" | "refresh">;
 };
-
-/** What an action led to. */
-type Outcome = { done?: string; todos?: AddedTodo[]; error?: unknown };
 
 const WITHDRAWN =
   "동의를 철회했습니다. 이제 메모를 보내지 않으며, 끝나지 않은 정리는 중단합니다. 이미 보낸 내용은 취소할 수 없습니다.";
 const EXCLUDED =
   "이제 이 메모를 보내지 않으며, 끝나지 않은 정리는 중단합니다. 이미 보낸 내용은 취소할 수 없습니다.";
 
-type Run = { isTidy: boolean; outcome: Promise<Outcome> };
-
-/** The action of each memo that runs, or that ended while the memo was not open. Outside the panel,
- * which goes away when the user opens another memo. */
-const runs = new Map<string, Run>();
-
 /** A new panel for each memo, so that nothing of one shows on another. */
 export function TidyPanel(props: TidyPanelProps) {
   return <Panel key={props.memo.id} {...props} />;
 }
 
-function Panel({ memo: { id, revision, body }, beforeTidy, onChanged }: TidyPanelProps) {
+function Panel(props: TidyPanelProps) {
+  const { memo, beforeTidy, onChanged, auto } = props;
+  const { id, revision, body } = memo;
   const { data, error, reload } = useLoad(() => tidyState(id), revision);
-  const [run, setRun] = useState(() => runs.get(id));
+  const [run, setRun] = useState(() => runOf(id));
   const [outcome, setOutcome] = useState<Outcome>();
   const [isAsking, setIsAsking] = useState(false);
   const [takenBack, setTakenBack] = useState<Outcome & { stopCodes: string[] }>();
   const [isTakingBack, setIsTakingBack] = useState(false);
+  const isTurning = useRef(false);
+  const [turnError, setTurnError] = useState<unknown>();
   const tidyButton = useRef<HTMLButtonElement>(null);
   /** What the user pressed last, if it can go away and take the focus with it. */
   const pressed = useRef<Element>(undefined);
   const question = useRef<HTMLDivElement>(null);
+
+  // An automatic tidy starts by itself.
+  useEffect(
+    () =>
+      onRunStart((started, run) => {
+        if (started !== id) return;
+        setRun(run);
+        setOutcome(undefined);
+        setTakenBack(undefined);
+        setIsAsking(false);
+      }),
+    [id],
+  );
 
   useEffect(() => {
     if (!run) return;
@@ -83,7 +93,7 @@ function Panel({ memo: { id, revision, body }, beforeTidy, onChanged }: TidyPane
     void run.outcome.then(async (outcome) => {
       if (isOpen) await reload();
       if (!isOpen) return;
-      runs.delete(id);
+      endRun(id, run);
       setRun(undefined);
       setOutcome(outcome);
     });
@@ -110,13 +120,8 @@ function Panel({ memo: { id, revision, body }, beforeTidy, onChanged }: TidyPane
     isTidy: boolean,
     action: (revision: string) => Promise<{ memo: Memo; outcome: Outcome }>,
   ) {
-    if (runs.has(id) || isTakingBack) return;
-    const started = { isTidy, outcome: change(action).catch((error: unknown) => ({ error })) };
-    runs.set(id, started);
-    setRun(started);
-    setOutcome(undefined);
-    setTakenBack(undefined);
-    setIsAsking(false);
+    if (runOf(id) || isTakingBack) return;
+    startRun(id, { isTidy, outcome: change(action).catch((error: unknown) => ({ error })) });
   }
 
   async function change(
@@ -139,16 +144,14 @@ function Panel({ memo: { id, revision, body }, beforeTidy, onChanged }: TidyPane
         // So that the user can withdraw it at once.
         void reload();
       }
-      const { memo, todos } = await tidyMemo(id, saved);
-      const done = todos.length > 0 ? "정리했습니다." : "정리했습니다. 추가한 할 일은 없습니다.";
-      return { memo, outcome: { done, todos } };
+      const answer = await tidyMemo(id, saved);
+      return { memo: answer.memo, outcome: tidied(answer) };
     });
 
   const undo = () =>
     start(false, async (saved) => {
-      const { memo, keptTodos } = await undoTidy(id, saved);
-      const kept = keptTodos > 0 ? ` 직접 바꾼 할 일 ${keptTodos}개는 그대로 두었습니다.` : "";
-      return { memo, outcome: { done: `정리를 되돌렸습니다.${kept}` } };
+      const answer = await undoTidy(id, saved);
+      return { memo: answer.memo, outcome: undone(answer) };
     });
 
   function exclude(excluded: boolean) {
@@ -164,8 +167,19 @@ function Panel({ memo: { id, revision, body }, beforeTidy, onChanged }: TidyPane
   const withdraw = () =>
     takeBack(["noConsent"], async () => {
       await setAiConsent(false);
+      void auto.refresh();
       return { done: WITHDRAWN };
     });
+
+  async function turnAuto(on: boolean) {
+    if (isTurning.current) return;
+    isTurning.current = true;
+    setTurnError(undefined);
+    await auto.turn(on).catch(setTurnError);
+    isTurning.current = false;
+    // The consent can be new.
+    void reload();
+  }
 
   /** Takes back what a tidy needs, also while one runs. That stops it, with one of `stopCodes`. */
   async function takeBack(stopCodes: string[], action: () => Promise<Outcome>) {
@@ -198,7 +212,7 @@ function Panel({ memo: { id, revision, body }, beforeTidy, onChanged }: TidyPane
   const canTidy = data !== undefined && !data.excluded && body.trim() !== "";
   // The notice about what stopped a tidy already says so.
   const isStopped = takenBack?.stopCodes.includes(errorCode(outcome?.error) ?? "");
-  const failure = error ?? takenBack?.error ?? (isStopped ? undefined : outcome?.error);
+  const failure = error ?? takenBack?.error ?? turnError ?? (isStopped ? undefined : outcome?.error);
 
   return (
     <section className="tidy" aria-label="메모 정리">
@@ -326,6 +340,22 @@ function Panel({ memo: { id, revision, body }, beforeTidy, onChanged }: TidyPane
               </button>
             )}
           </div>
+          {auto.state?.available && (
+            <div className="auto">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={auto.state.autoTidy === true}
+                  onChange={(event) => void turnAuto(event.target.checked)}
+                />
+                새 메모를 알아서 정리하기
+              </label>
+              <p className="detail">
+                켜면 ‘오늘’에서 메모를 저장할 때마다 메모의 글, 분류 이름, 오늘 날짜를 본인의 Claude 구독으로
+                보냅니다.
+              </p>
+            </div>
+          )}
         </>
       )}
     </section>

@@ -1,0 +1,58 @@
+.after-memo .line,
+.after-memo .card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 16px;
+}
+
+.after-memo .line {
+  min-height: 32px;
+  margin-top: 8px;
+}
+
+.after-memo .line p,
+.after-memo .card-text {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+/* A reason is longer than a result, and gets a line of its own in a narrow window. */
+.after-memo .line p[role="alert"] {
+  flex-basis: 260px;
+}
+
+.after-memo .line .actions,
+.after-memo .card .actions {
+  gap: 4px;
+  margin: 0 0 0 auto;
+}
+
+.after-memo .question {
+  margin-top: 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.after-memo .question p {
+  margin-top: 4px;
+}
+
+.after-memo ul {
+  margin-top: 8px;
+}
+
+.after-memo .card {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.after-memo .title {
+  color: var(--text-primary);
+}
+
+.after-memo .card > .connect,
+.after-memo .card > .error {
+  flex-basis: 100%;
+}

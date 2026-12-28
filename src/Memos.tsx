@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type MouseEvent,
+  type RefObject,
 } from "react";
 import { errorCode } from "./calendar.ts";
 import { formatUpdated } from "./dates.ts";
@@ -23,6 +24,7 @@ import {
 } from "./memos.ts";
 import { TidyPanel, type MemoChange } from "./TidyPanel.tsx";
 import { Trash } from "./Trash.tsx";
+import type { AutoTidy } from "./useAutoTidy.ts";
 import type { KeptState } from "./useKept.ts";
 import type { Loaded } from "./useLoad.ts";
 
@@ -77,10 +79,14 @@ type MemosProps = {
   /** The revision of the item that was last taken out of the trash. */
   taken: string | undefined;
   onTaken: (revision: string) => void;
+  auto: AutoTidy;
+  /** Gets what the automatic tidy must call, like `onChanged` of the tidy panel. */
+  tidiedRef: RefObject<((change?: MemoChange) => void) | undefined>;
 };
 
 export function Memos(props: MemosProps) {
   const { version, memos: loaded, keptState, opened: asked, onChange, taken, onTaken } = props;
+  const { auto, tidiedRef } = props;
   const { data, error, reload, update: updateList } = loaded;
   const { kept, latest, setKept } = keptState;
   // What `data` is after the changes so far. A save can end between two renders.
@@ -112,6 +118,10 @@ export function Memos(props: MemosProps) {
   useLayoutEffect(() => {
     list.current = data;
   }, [data]);
+
+  useLayoutEffect(() => {
+    tidiedRef.current = showTidied;
+  });
 
   useEffect(() => {
     if (!data) return;
@@ -596,6 +606,7 @@ export function Memos(props: MemosProps) {
             memo={{ id: memo.id, revision: memo.revision, body: text }}
             beforeTidy={() => saveForTidy(key)}
             onChanged={showTidied}
+            auto={auto}
           />
         )}
       </section>

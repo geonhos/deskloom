@@ -89,6 +89,12 @@ export function useExamSearch(start?: FoundDates) {
     );
   }
 
+  /** Searches without a press on the button, which gets the focus as if it were pressed. */
+  function begin(name: string) {
+    find(name);
+    setFocusRequest({ target: "find" });
+  }
+
   function cancel() {
     if (call.cancel()) setFocusRequest({ target: "find" });
   }
@@ -138,6 +144,7 @@ export function useExamSearch(start?: FoundDates) {
   return {
     ...call,
     find,
+    begin,
     cancel,
     result,
     found,
@@ -157,8 +164,9 @@ type GoalEnd = { day: string; isBusy: boolean; onChange: (day: string) => void }
 
 type ExamDatesProps = {
   exam: ReturnType<typeof useExamSearch>;
-  /** Of the goal. The search starts from it. */
+  /** Of the goal. The search starts from it, unless `name` is there. */
   title: string;
+  name?: string;
   version: number;
   /** The calendar or the access to it can be different now. */
   onChange: () => void;
@@ -172,7 +180,7 @@ export function ExamDates(props: ExamDatesProps) {
   const { exam, title, version, onChange, goalEnd, isSaving = false } = props;
   const { isAsking, isAdding, note, error, result, found, focusRequest } = exam;
   /** What the user made of the name. */
-  const [typed, setTyped] = useState<string>();
+  const [typed, setTyped] = useState(props.name);
   const [openError, setOpenError] = useState<unknown>();
   // Those of other goals stay mounted while they are hidden.
   const id = useId();

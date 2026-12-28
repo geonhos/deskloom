@@ -1,20 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { errorCode, type EventTime, type NewEvent } from "./calendar.ts";
-import { formatDate, formatDueDay } from "./dates.ts";
+import { formatDate, formatPeriod, type LocalTime } from "./dates.ts";
 import { goalMessage } from "./goals.ts";
 
 // These types mirror src-tauri/src/exam_commands.rs. All text in them comes from the web, so show it
 // only as plain text.
 
-/** `day` is `YYYY-MM-DD` and `time` is `HH:MM`, both in the exam's country. */
-type ExamTime = { day: string; time: string | null };
-
 export type ExamEntry = {
   kind: "application" | "exam" | "result" | "other";
   title: string;
-  start: ExamTime;
+  /** In the exam's country, like the end. */
+  start: LocalTime;
   /** The last day, or the time on it. */
-  end: ExamTime | null;
+  end: LocalTime | null;
   /** The IANA name. Without one there are no times. */
   timeZone: string | null;
   source: {
@@ -87,12 +85,7 @@ function otherZone({ timeZone }: ExamEntry): string | undefined {
 
 /** `3월 23일 (월) 10:00 – 3월 26일 (목) 18:00`, in the exam's time zone. */
 export function formatWhen(entry: ExamEntry): string {
-  const { start, end } = entry;
-  const format = ({ day, time }: ExamTime) => (time ? `${formatDueDay(day)} ${time}` : formatDueDay(day));
-  let when = format(start);
-  if (end && end.day !== start.day) when += ` – ${format(end)}`;
-  else if (end?.time && !start.time) when += ` ${end.time}까지`;
-  else if (end?.time && end.time !== start.time) when += `–${end.time}`;
+  const when = formatPeriod(entry.start, entry.end);
   const zone = otherZone(entry);
   return zone ? `${when} · ${zone} 기준` : when;
 }

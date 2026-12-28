@@ -52,6 +52,19 @@ export const setExcludedFromAi = (id: string, revision: string, excluded: boolea
 /** A withdrawal also stops every tidy that runs, but cannot take back a memo that was sent already. */
 export const setAiConsent = (consent: boolean) => invoke<null>("set_ai_consent", { consent });
 
+export type AutoTidyState = {
+  /** Whether this device can run Claude at all. */
+  available: boolean;
+  consent: boolean;
+  /** Whether new memos are sent without a request for each. `null` if the user was never asked. */
+  autoTidy: boolean | null;
+};
+
+export const autoTidyState = () => invoke<AutoTidyState>("auto_tidy_state");
+
+/** Turning it on also gives the consent, whose withdrawal turns it off. */
+export const setAutoTidy = (on: boolean) => invoke<null>("set_auto_tidy", { on });
+
 const MESSAGES: Record<string, string> = {
   notAvailable: "이 기기에서는 정리할 수 없습니다. Mac에서 정리하십시오.",
   noConsent: "AI 전송에 동의하지 않은 상태라 정리하지 않았습니다. 정리를 다시 누른 뒤 동의하십시오.",
