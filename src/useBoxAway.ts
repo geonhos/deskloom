@@ -50,8 +50,19 @@ export function useBoxAway(
 
   useEffect(() => {
     if (!isTold) return;
-    const timer = window.setTimeout(() => setBox((box) => ({ ...box, read: news })), READ_MS);
-    return () => window.clearTimeout(timer);
+    let timer: number | undefined;
+    // Nobody reads a window that is hidden.
+    function wait() {
+      window.clearTimeout(timer);
+      if (document.visibilityState === "hidden") return;
+      timer = window.setTimeout(() => setBox((box) => ({ ...box, read: news })), READ_MS);
+    }
+    wait();
+    document.addEventListener("visibilitychange", wait);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", wait);
+    };
   }, [isTold, news, place]);
 
   // Not from under the focus, for example when a restored memo opens while the user types.

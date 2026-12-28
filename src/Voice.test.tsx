@@ -767,6 +767,30 @@ test.each<[string, string, () => Promise<void>]>(
   expect(away()).toBe(true);
 });
 
+test("what is told while the window is hidden is told beside the next memo too", async () => {
+  const show = (state: DocumentVisibilityState) =>
+    act(async () => {
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  memos = [OLD_MEMO];
+  await open();
+  await record("금요일 치과");
+  await openMemo();
+  await show("hidden");
+  await end("finished");
+  await haveRead();
+  await show("visible");
+  await click("닫기");
+  await openMemo();
+  expect(away()).toBe(false);
+
+  await haveRead();
+  await click("닫기");
+  await openMemo();
+  expect(away()).toBe(true);
+});
+
 test("the way back to the trash takes a heading that is rendered", async () => {
   hideAsBrowser();
   await openMemoView();
