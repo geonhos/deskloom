@@ -322,7 +322,7 @@ export function EventForm(props: EventFormProps) {
           type="date"
           required
           value={start.day}
-          onFocus={() => setTimes(beginStart)}
+          onFocus={() => setTimes((times) => beginStart(times, "day"))}
           onChange={({ target: { value } }) => change((times) => setStart(times, "day", value))}
         />
       </label>
@@ -330,7 +330,7 @@ export function EventForm(props: EventFormProps) {
         <TimeSelect
           label="시작"
           value={start.time}
-          onEnter={() => setTimes(beginStart)}
+          onEnter={() => setTimes((times) => beginStart(times, "time"))}
           onChange={(time) => change((times) => setStart(times, "time", time))}
         />
       )}

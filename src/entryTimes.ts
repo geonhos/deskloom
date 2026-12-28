@@ -12,14 +12,17 @@ export type EntryTimes = {
   start: Point;
   end: Point;
   /**
-   * The start and the end that the length is taken from, while the start is typed or empty. A date is
-   * typed, and a time chosen, in several steps, and every step counts from here. It is gone as soon as
-   * the user sets the end, which then stays.
+   * The pair that the length is taken from. It is chosen when a visit to a field of the start begins, so
+   * that nothing that is typed or emptied on the way counts. Its start has no day if there is no length
+   * to keep. An emptied start leaves it for the next visit, until the user sets the end.
    */
-  from?: { start: Point; end: Point; field: Field };
+  from?: { start: Point; end: Point; visited?: Field };
   /** This all-day event ended at midnight before, which is the end of the day that it shows. */
   isCut?: boolean;
-  /** The user gave the entry its day in a field. Then the month does not move it. */
+  /**
+   * The user gave the entry its day in a field, and the month does not move it. Without a day, the user
+   * wants a todo or a reminder that has none.
+   */
   isDaySet?: boolean;
   /** The user has not changed the times of the event, so they are offered anew when it is opened. */
   isOffered?: boolean;
@@ -32,11 +35,9 @@ export function offer(day: string): EntryTimes {
   return { ...times, isAllDay: false, isOffered: true };
 }
 
-/** The form opens, for an entry that is on `day`. */
-export function open(times: EntryTimes, day: string): EntryTimes {
-  if (times.isOffered) return { ...offer(day), isDaySet: times.isDaySet };
-  return times.start.day ? times : chooseDay(times, day);
-}
+/** The closed form opens, for an entry that is on `day`. */
+export const open = (times: EntryTimes, day: string): EntryTimes =>
+  times.isOffered ? { ...offer(day), isDaySet: times.isDaySet && times.start.day !== "" } : chooseDay(times, day);
 
 /** The start with the day that it had, if its field was emptied and the end was not set since. */
 const lastStart = ({ start, from }: EntryTimes): Point =>
@@ -50,27 +51,22 @@ function movedEnd({ start: from, end }: { start: Point; end: Point }, start: Poi
   return end.day === from.day ? { ...end, day: start.day } : end;
 }
 
-/** The user enters a field of the start. What is typed next counts from what is there now. */
-export function beginStart(times: EntryTimes): EntryTimes {
-  const { start, end, from } = times;
-  return { ...times, from: from && !start.day ? { ...from, start: lastStart(times), end } : undefined };
-}
+/** The user enters a field of the start. */
+export const beginStart = (times: EntryTimes, visited: Field): EntryTimes => ({
+  ...times,
+  from: { start: lastStart(times), end: times.end, visited },
+});
 
 /** An empty day clears it. */
 export function setStart(times: EntryTimes, field: Field, value: string): EntryTimes {
-  const { start, end } = times;
-  const isEmpty = !start.day;
-  if (field === "day" && !value) {
-    return isEmpty ? times : { ...times, start: { ...start, day: "" }, from: { start, end, field }, isDaySet: false };
-  }
-  const from = times.from && (isEmpty || times.from.field === field) ? times.from : { start, end };
-  const next = { ...start, [field]: value };
+  const visit = times.from?.visited === field ? times : beginStart(times, field);
+  const from = visit.from!;
+  const start = { ...times.start, [field]: value };
   return {
-    ...times,
-    start: next,
-    end: movedEnd(from, next.day ? next : { ...next, day: from.start.day }),
-    from: { ...from, field },
-    isDaySet: field === "day" || times.isDaySet,
+    ...visit,
+    start,
+    end: movedEnd(from, start.day ? start : { ...start, day: from.start.day }),
+    isDaySet: field === "day" ? value !== "" : times.isDaySet,
   };
 }
 
@@ -82,10 +78,10 @@ export const setEnd = (times: EntryTimes, field: Field, value: string): EntryTim
   isCut: false,
 });
 
-/** The user presses a day in the month. The event moves there, unless a day in a field says otherwise. */
+/** The user chooses a day in the month. The event moves there, unless a day in a field says otherwise. */
 export function chooseDay(times: EntryTimes, day: string): EntryTimes {
   const { start, end, isDaySet } = times;
-  if (isDaySet || start.day === day) return times;
+  if ((isDaySet && start.day) || start.day === day) return times;
   const { day: from } = lastStart(times);
   const hasLength = from !== "" && end.day !== "";
   return {
@@ -93,15 +89,17 @@ export function chooseDay(times: EntryTimes, day: string): EntryTimes {
     start: { ...start, day },
     end: hasLength ? { ...end, day: addDays(end.day, daysBetween(from, day)) } : end,
     from: undefined,
+    isDaySet: false,
   };
 }
 
 /** The hours are out of sight in an all-day event, and are back as they were after it. */
 export function toggleAllDay(times: EntryTimes): EntryTimes {
-  const { end } = times;
-  const { day } = lastStart(times);
+  const start = lastStart(times);
   const isAllDay = !times.isAllDay;
-  const isCut = isAllDay ? end.time === "00:00" && day !== "" && end.day > day : times.isCut;
-  const toggled = { ...times, isAllDay, isCut: isAllDay && isCut };
-  return beginStart(isCut ? { ...toggled, end: { ...end, day: addDays(end.day, isAllDay ? -1 : 1) } } : toggled);
+  const isCut = isAllDay
+    ? times.end.time === "00:00" && start.day !== "" && times.end.day > start.day
+    : times.isCut;
+  const end = isCut ? { ...times.end, day: addDays(times.end.day, isAllDay ? -1 : 1) } : times.end;
+  return { ...times, isAllDay, end, isCut: isAllDay && isCut, from: { start, end } };
 }

@@ -21,9 +21,11 @@ const show = ({ isAllDay, start, end }: EntryTimes) =>
 type Step = (times: EntryTimes) => EntryTimes;
 /** One visit to a field of the start, with all that is typed there. */
 const startDay = (...typed: string[]): Step => (times) =>
-  typed.reduce((times, day) => setStart(times, "day", day && `2026-03-${day}`), beginStart(times));
+  typed.reduce((times, day) => setStart(times, "day", day && `2026-03-${day}`), beginStart(times, "day"));
 const startTime = (...chosen: string[]): Step => (times) =>
-  chosen.reduce((times, time) => setStart(times, "time", time), beginStart(times));
+  chosen.reduce((times, time) => setStart(times, "time", time), beginStart(times, "time"));
+/** The focus is still said to be there after another field was changed. */
+const typeOn = (day: string): Step => (times) => setStart(times, "day", `2026-03-${day}`);
 const endDay = (day: string): Step => (times) => setEnd(times, "day", day && `2026-03-${day}`);
 const endTime = (time: string): Step => (times) => setEnd(times, "time", time);
 const press = (day: string): Step => (times) => chooseDay(times, `2026-03-${day}`);
@@ -40,6 +42,18 @@ test.each<[string, string, Step[], string]>([
   ["also if a day is pressed", "10T13:00 10T14:00", [startDay(""), endDay("22"), press("20")], "20T13:00 22T14:00"],
   ["also over every step of typing", "10T13:00 10T14:00", [startDay(""), endDay("22"), startDay("02", "20")], "20T13:00 22T14:00"],
   ["also after another hour", "10T13:00 10T14:00", [startDay(""), endDay("22"), startTime("09:00"), startDay("02", "20")], "20T09:00 22T14:00"],
+  ["also after mistyping", "10T13:00 10T14:00", [startDay(""), endDay("22"), startDay("02", "", "02", "20")], "20T13:00 22T14:00"],
+  ["also if a day is pressed after mistyping", "10T13:00 10T14:00", [startDay(""), endDay("22"), startDay("02", ""), press("20")], "20T13:00 22T14:00"],
+  ["mistyping keeps the length", "10T13:00 12T14:00", [startDay("02", ""), startDay("25", "", "20")], "20T13:00 22T14:00"],
+  ["mistyping does not move an end before the start", "10T13:00 05T14:00", [startDay("01", "", "08")], "08T13:00 05T14:00"],
+  ["each visit counts from the end that is there then", "10T13:00 05T14:00", [startDay("01"), startDay("02")], "02T13:00 06T14:00"],
+  [
+    "a change of another field ends the visit",
+    "10T23:00 11T00:00",
+    [startDay("20"), toggleAllDay, typeOn("25")],
+    "25T23:00 25T00:00 all day",
+  ],
+  ["an hour does not move an end without a length", "10T13:00 10T14:00", [startDay(""), endDay("22"), startDay("20", ""), startTime("01:00", "09:00")], "T09:00 22T14:00"],
   ["an end hour that was set stays", "10T13:00 10T14:00", [startDay(""), endTime("18:00"), startDay("20")], "20T13:00 10T18:00"],
   ["an emptied end day stays empty", "10T13:00 10T14:00", [endDay(""), startDay("20"), startTime("15:00")], "20T15:00 T14:00"],
   ["also if a day is pressed", "10T13:00 10T14:00", [startDay(""), endDay(""), press("20")], "20T13:00 T14:00"],
@@ -57,13 +71,15 @@ test.each<[string, string, Step[], string]>([
   expect(show(steps.reduce((times, step) => step(times), { isAllDay: false, start, end } as EntryTimes))).toBe(after);
 });
 
-test("untouched times are offered anew when the form opens, and others stay", () => {
+test("untouched times are offered anew when the form opens, and others go to its day unless it was typed", () => {
   const offered = offer("2026-03-10");
   expect(show(offered)).toBe("10T13:00 10T14:00");
   vi.setSystemTime(new Date("2026-03-11T23:20:00+09:00"));
   expect(show(open(offered, "2026-03-11"))).toBe("11T23:00 12T00:00");
   expect(show(open(offered, "2026-03-20"))).toBe("20T09:00 20T10:00");
-  expect(show(open({ ...offered, isOffered: false }, "2026-03-11"))).toBe("10T13:00 10T14:00");
+  const touched = { ...offered, isOffered: false };
+  expect(show(open(touched, "2026-03-11"))).toBe("11T13:00 11T14:00");
+  expect(show(open({ ...touched, isDaySet: true }, "2026-03-11"))).toBe("10T13:00 10T14:00");
 });
 
 /** Repeats the same numbers for the same seed. */
@@ -76,154 +92,222 @@ function randomOf(seed: number) {
   };
 }
 
-/**
- * The rules once more, as plain numbers: days since 1970 and minutes of a day. It knows nothing of the
- * steps of typing, because every change here is a visit of its own to the field.
- */
-type Rules = {
-  startDay: number | undefined;
-  startMinute: number;
-  endDay: number | undefined;
-  endMinute: number;
-  isAllDay: boolean;
-  /** The emptied start day, until the user touches the end. */
-  former: number | undefined;
+/** What the fields show, as plain numbers: days since 1970, or none if the field is empty, and minutes. */
+type Shown = { startDay?: number; startMinute: number; endDay?: number; endMinute: number; isAllDay: boolean };
+
+/** The rules once more. A visit is one step with a result, however much is typed on the way. */
+type Rules = Shown & {
+  /** The start day that was emptied, if the end was not set since. */
+  former?: number;
   isMidnightHidden: boolean;
   isTyped: boolean;
 };
 
-type Change =
-  | { kind: "startDay"; day: number | undefined }
+type Action =
+  /** All that is typed or chosen while the focus is in the field, which can be nothing. */
+  | { kind: "startDay"; days: (number | undefined)[] }
+  | { kind: "startTime"; minutes: number[] }
   | { kind: "endDay"; day: number | undefined }
-  | { kind: "startTime"; minute: number }
   | { kind: "endTime"; minute: number }
   | { kind: "press"; day: number }
+  /** The form is closed and opened again, under the heading of a day. */
+  | { kind: "reopen"; day: number }
   | { kind: "allDay" };
 
-function follow(rules: Rules, change: Change) {
-  const known = rules.startDay ?? rules.former;
-  switch (change.kind) {
-    case "startDay":
-      if (change.day === undefined) {
-        rules.former = known;
-        rules.isTyped = false;
-      } else {
-        if (known !== undefined && rules.endDay !== undefined && rules.endDay >= known) rules.endDay += change.day - known;
-        rules.former = undefined;
-        rules.isTyped = true;
-      }
-      rules.startDay = change.day;
-      return;
-    case "press":
-      if (rules.isTyped) return;
-      if (known !== undefined && rules.endDay !== undefined) rules.endDay += change.day - known;
-      rules.startDay = change.day;
-      rules.former = undefined;
-      return;
+const minutesOf = (day: number, minute: number) => day * 1440 + minute;
+
+function follow(before: Rules, action: Action): Rules {
+  const { startDay, startMinute, endDay, endMinute, former, isAllDay, isMidnightHidden } = before;
+  const known = startDay ?? former;
+  const moved = (day: number) => (known === undefined || endDay === undefined ? endDay : endDay + day - known);
+  switch (action.kind) {
+    case "startDay": {
+      if (action.days.length === 0) return before;
+      const day = action.days.at(-1);
+      if (day === undefined) return { ...before, startDay: undefined, former: known, isTyped: false };
+      const isInOrder = known !== undefined && endDay !== undefined && endDay >= known;
+      return { ...before, startDay: day, former: undefined, isTyped: true, endDay: isInOrder ? moved(day) : endDay };
+    }
     case "startTime": {
-      if (known !== undefined && rules.endDay !== undefined) {
-        const end = rules.endDay * 1440 + rules.endMinute;
-        if (end > known * 1440 + rules.startMinute) {
-          const moved = end + change.minute - rules.startMinute;
-          rules.endDay = Math.floor(moved / 1440);
-          rules.endMinute = moved % 1440;
-        }
-      }
-      rules.startMinute = change.minute;
-      return;
+      if (action.minutes.length === 0) return before;
+      const minute = action.minutes.at(-1)!;
+      const next = { ...before, startMinute: minute };
+      if (known === undefined || endDay === undefined) return next;
+      const length = minutesOf(endDay, endMinute) - minutesOf(known, startMinute);
+      if (length <= 0) return next;
+      const end = minutesOf(known, minute) + length;
+      return { ...next, endDay: Math.floor(end / 1440), endMinute: end % 1440 };
     }
     case "endDay":
+      return { ...before, endDay: action.day, former: undefined, isMidnightHidden: false };
     case "endTime":
-      if (change.kind === "endDay") rules.endDay = change.day;
-      else rules.endMinute = change.minute;
-      rules.former = undefined;
-      rules.isMidnightHidden = false;
-      return;
-    case "allDay":
-      if (rules.isAllDay && rules.isMidnightHidden) rules.endDay! += 1;
-      rules.isMidnightHidden =
-        !rules.isAllDay && rules.endMinute === 0 && known !== undefined && rules.endDay !== undefined && rules.endDay > known;
-      if (rules.isMidnightHidden) rules.endDay! -= 1;
-      rules.isAllDay = !rules.isAllDay;
+      return { ...before, endMinute: action.minute, former: undefined, isMidnightHidden: false };
+    case "press":
+    case "reopen":
+      if (before.isTyped) return before;
+      return { ...before, startDay: action.day, endDay: moved(action.day), former: undefined };
+    case "allDay": {
+      if (isAllDay) {
+        return { ...before, isAllDay: false, isMidnightHidden: false, endDay: isMidnightHidden ? endDay! + 1 : endDay };
+      }
+      const isMidnight = endMinute === 0 && known !== undefined && endDay !== undefined && endDay > known;
+      return { ...before, isAllDay: true, isMidnightHidden: isMidnight, endDay: isMidnight ? endDay - 1 : endDay };
+    }
   }
 }
 
 const dayText = (day: number | undefined) => (day === undefined ? "" : new Date(day * 86_400_000).toISOString().slice(0, 10));
 const timeText = (minute: number) => new Date(minute * 60_000).toISOString().slice(11, 16);
-const dayNumber = (day: string) => Date.parse(day) / 86_400_000;
+const dayNumber = (day: string) => (day ? Date.parse(day) / 86_400_000 : undefined);
 const minuteNumber = (time: string) => Date.parse(`1970-01-01T${time}Z`) / 60_000;
+const numbersOf = ({ start, end, isAllDay }: EntryTimes): Shown => ({
+  startDay: dayNumber(start.day),
+  startMinute: minuteNumber(start.time),
+  endDay: dayNumber(end.day),
+  endMinute: minuteNumber(end.time),
+  isAllDay,
+});
 
-function send(times: EntryTimes, change: Change): EntryTimes {
-  switch (change.kind) {
+/** The events of an action, one for each that the user sees the result of. */
+function stepsOf(action: Action): Step[] {
+  switch (action.kind) {
     case "startDay":
-      return setStart(beginStart(times), "day", dayText(change.day));
+      return [(times) => beginStart(times, "day"), ...action.days.map((day): Step => (times) => setStart(times, "day", dayText(day)))];
     case "startTime":
-      return setStart(beginStart(times), "time", timeText(change.minute));
+      return [
+        (times) => beginStart(times, "time"),
+        ...action.minutes.map((minute): Step => (times) => setStart(times, "time", timeText(minute))),
+      ];
     case "endDay":
-      return setEnd(times, "day", dayText(change.day));
+      return [(times) => setEnd(times, "day", dayText(action.day))];
     case "endTime":
-      return setEnd(times, "time", timeText(change.minute));
+      return [(times) => setEnd(times, "time", timeText(action.minute))];
     case "press":
-      return chooseDay(times, dayText(change.day));
+      return [(times) => chooseDay(times, dayText(action.day))];
+    case "reopen":
+      return [(times) => open(times, dayText(action.day))];
     case "allDay":
-      return toggleAllDay(times);
+      return [toggleAllDay];
+  }
+}
+
+/** The action as it is after so many of its steps. */
+function upTo(action: Action, count: number): Action {
+  if (action.kind === "startDay") return { ...action, days: action.days.slice(0, count) };
+  if (action.kind === "startTime") return { ...action, minutes: action.minutes.slice(0, count) };
+  return action;
+}
+
+const lengthOf = ({ startDay, startMinute, endDay, endMinute }: Shown) =>
+  minutesOf(endDay!, endMinute) - minutesOf(startDay!, startMinute);
+
+/** Runs a random sequence, and calls `check` after every single event. */
+function play(
+  seed: number,
+  middle: string,
+  hasEnds: boolean,
+  check: (times: EntryTimes, seen: { action: Action; count: number; before: EntryTimes; first: EntryTimes; log: string }) => void,
+) {
+  const random = randomOf(seed);
+  const someDay = () => dayNumber(middle)! - 6 + random(12);
+  const someMinute = () => (random(4) ? random(48) * 30 : 0);
+  const several = <T>(value: () => T) => Array.from({ length: random(5) }, value);
+  const setClock = () => vi.setSystemTime(someDay() * 86_400_000 + random(1440) * 60_000);
+  setClock();
+  const startDay = someDay();
+  const startMinute = someMinute();
+  const end = minutesOf(startDay, startMinute) + 30 + random(120) * 30;
+  const first: EntryTimes = {
+    isAllDay: false,
+    start: { day: dayText(startDay), time: timeText(startMinute) },
+    end: { day: dayText(Math.floor(end / 1440)), time: timeText(end % 1440) },
+  };
+  let times = first;
+  let log = `seed ${seed}\n${show(first)}`;
+  for (let turn = 0; turn < 10; turn++) {
+    const kinds = ["startDay", "startDay", "startTime", "press", "reopen", "allDay", ...(hasEnds ? ["endDay", "endDay", "endTime"] : [])];
+    const kind = kinds[random(kinds.length)] as Action["kind"];
+    // The hours are out of sight in an all-day event.
+    if (times.isAllDay && (kind === "startTime" || kind === "endTime")) continue;
+    const day = random(3) ? someDay() : undefined;
+    const action: Action =
+      kind === "startDay"
+        ? { kind, days: several(() => (random(3) ? someDay() : undefined)) }
+        : kind === "startTime"
+          ? { kind, minutes: several(someMinute) }
+          : kind === "endDay"
+            ? { kind, day }
+            : kind === "endTime"
+              ? { kind, minute: someMinute() }
+              : kind === "allDay"
+                ? { kind }
+                : { kind, day: someDay() };
+    log += `\n${JSON.stringify(action)}`;
+    const before = times;
+    stepsOf(action).forEach((step, count) => {
+      setClock();
+      times = step(times);
+      check(times, { action, count, before, first, log });
+    });
   }
 }
 
 // With the days on which the clocks change in New York.
-test.each([
+const places = [
   ["America/New_York", "2027-03-14"],
   ["America/New_York", "2027-11-07"],
   ["Asia/Seoul", "2027-03-14"],
-])("any changes in any order leave what the rules say, whatever the clock says: %s, %s", (zone, middle) => {
-  vi.stubEnv("TZ", zone);
-  for (let seed = 1; seed <= 1500; seed++) {
-    const random = randomOf(seed);
-    const someDay = () => dayNumber(middle) - 6 + random(12);
-    const setClock = () => vi.setSystemTime(someDay() * 86_400_000 + random(1440) * 60_000);
-    setClock();
-    let times = offer(dayText(someDay()));
-    const rules: Rules = {
-      startDay: dayNumber(times.start.day),
-      startMinute: minuteNumber(times.start.time),
-      endDay: dayNumber(times.end.day),
-      endMinute: minuteNumber(times.end.time),
-      isAllDay: false,
-      former: undefined,
-      isMidnightHidden: false,
-      isTyped: false,
-    };
-    const log = [`seed ${seed}`, show(times)];
-    for (let count = 0; count < 12; count++) {
-      const kind = (["startDay", "startDay", "endDay", "startTime", "endTime", "press", "press", "allDay"] as const)[random(8)];
-      // The hours are out of sight in an all-day event.
-      if (rules.isAllDay && (kind === "startTime" || kind === "endTime")) continue;
-      const change: Change =
-        kind === "startDay" || kind === "endDay"
-          ? { kind, day: random(3) ? someDay() : undefined }
-          : kind === "press"
-            ? { kind, day: someDay() }
-            : kind === "allDay"
-              ? { kind }
-              : { kind, minute: random(4) ? random(48) * 30 : 0 };
-      setClock();
-      times = send(times, change);
-      follow(rules, change);
-      log.push(JSON.stringify(change));
+];
 
-      expect(
-        { isAllDay: times.isAllDay, start: times.start, end: times.end },
-        log.join("\n"),
-      ).toEqual({
-        isAllDay: rules.isAllDay,
-        start: { day: dayText(rules.startDay), time: timeText(rules.startMinute) },
-        end: { day: dayText(rules.endDay), time: timeText(rules.endMinute) },
-      });
-      // What was set just now is there as it was set.
-      if (change.kind === "startDay") expect(times.start.day, log.join("\n")).toBe(dayText(change.day));
-      if (change.kind === "endDay") expect(times.end.day, log.join("\n")).toBe(dayText(change.day));
-      if (change.kind === "startTime") expect(times.start.time, log.join("\n")).toBe(timeText(change.minute));
-      if (change.kind === "endTime") expect(times.end.time, log.join("\n")).toBe(timeText(change.minute));
-    }
+test.each(places)("any changes in any order leave what the rules say, whatever the clock says: %s, %s", (zone, middle) => {
+  vi.stubEnv("TZ", zone);
+  for (let seed = 1; seed <= 1000; seed++) {
+    let rules: Rules;
+    /** What the rules said before the action that goes on. */
+    let settled: Rules | undefined;
+    play(seed, middle, true, (times, { action, count, first, log }) => {
+      settled ??= { ...numbersOf(first), isMidnightHidden: false, isTyped: false };
+      if (count === 0) settled = rules ?? settled;
+      rules = follow(settled, upTo(action, count));
+      const { startDay, startMinute, endDay, endMinute, isAllDay } = rules;
+      expect(numbersOf(times), log).toEqual({ startDay, startMinute, endDay, endMinute, isAllDay });
+    });
   }
+});
+
+/** These look at nothing but what was done and what is on screen. */
+test.each(places)("an end day that the user set last stays: %s, %s", (zone, middle) => {
+  vi.stubEnv("TZ", zone);
+  let checked = 0;
+  for (let seed = 1; seed <= 1000; seed++) {
+    /** The end day that nothing was allowed to move since. */
+    let set: string | undefined;
+    play(seed, middle, true, (times, { action, count, before, log }) => {
+      const isStartMoved = ["startDay", "startTime", "press", "reopen"].includes(action.kind) && before.start.day !== "";
+      // An end at midnight is shown on the day before while the event is all-day.
+      if (isStartMoved || (action.kind === "allDay" && before.end.time === "00:00")) set = undefined;
+      if (action.kind === "endDay") set = dayText(action.day);
+      if (set === undefined) return;
+      checked++;
+      expect(times.end.day, `${log}\nevent ${count}`).toBe(set);
+    });
+  }
+  expect(checked).toBeGreaterThan(1000);
+});
+
+test.each(places)("an event whose end was never set keeps its first length: %s, %s", (zone, middle) => {
+  vi.stubEnv("TZ", zone);
+  let checked = 0;
+  for (let seed = 1; seed <= 1000; seed++) {
+    play(seed, middle, false, (times, { count, first, log }) => {
+      const shown = numbersOf(times);
+      if (shown.startDay === undefined) return;
+      checked++;
+      const length = lengthOf(numbersOf(first));
+      if (!shown.isAllDay) expect(lengthOf(shown), `${log}\nevent ${count}`).toBe(length);
+      // Every day that it takes up, but not one on which it only ends at midnight.
+      else expect(shown.endDay! - shown.startDay, `${log}\nevent ${count}`).toBe(Math.ceil((shown.startMinute + length) / 1440) - 1);
+    });
+  }
+  expect(checked).toBeGreaterThan(1000);
 });

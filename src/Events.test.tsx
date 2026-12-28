@@ -653,6 +653,22 @@ test("an end that was set while there was no start day stays in an edit", async 
   ]);
 });
 
+test("what is mistyped in the start day of an edit does not decide about the end", async () => {
+  await edit();
+  const visit = (name: string) => act(async () => field(name).focus());
+  await visit("시작 날짜");
+  await fill("시작 날짜", "");
+  await visit("끝 날짜");
+  await fill("끝 날짜", "2026-03-22");
+  await visit("시작 날짜");
+  for (const day of ["2026-03-02", "", "2026-03-02", "2026-03-20"]) await fill("시작 날짜", day);
+  await click(button("저장"));
+
+  expect(sent("edit_event")).toMatchObject([
+    { changes: { time: { start: "2026-03-20T05:00:00.000Z", end: "2026-03-22T06:00:00.000Z" } } },
+  ]);
+});
+
 test("a begun entry goes along when a saved edit leads to another day", async () => {
   await edit();
   const title = document.querySelector<HTMLInputElement>(".add-entry input")!;

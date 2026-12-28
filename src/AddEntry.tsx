@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type RefObject } from "rea
 import { addReminder, errorCode, listReminderLists, type AccessStatus, type Repeat } from "./calendar.ts";
 import { Connect } from "./Connect.tsx";
 import { dueFromInput, formatDueDay } from "./dates.ts";
-import { chooseDay, offer, open, setStart } from "./entryTimes.ts";
+import { beginStart, chooseDay, offer, open, setStart } from "./entryTimes.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { EventForm, type Write } from "./EventForm.tsx";
 import { HOURS, ListSelect, MINUTES } from "./FormControls.tsx";
@@ -45,7 +45,7 @@ export function AddEntry(props: AddEntryProps) {
   const { version, day, chosen, today, eventAccess, canRemind, isWriting, write, titleInput } = props;
   const { onSubmit, onAdded, onReminderAdded, onEventAdded, onAccess } = props;
   const [title, setTitle] = useState("");
-  /** Whether the title was emptied while the time was open. The next one that is typed is of a new entry then. */
+  /** The title was emptied while the time was open, and nothing was set since. The next one is of a new entry. */
   const [isEmptied, setIsEmptied] = useState(false);
   const [kind, setKind] = useState<Kind>("todo");
   /** What the time of this entry is for. */
@@ -62,9 +62,8 @@ export function AddEntry(props: AddEntryProps) {
     setSeenChosen(chosen);
     if (chosen) setTimes(moveTo(chosen.day));
   }
-  const isDayEntered = times.isDaySet || !times.start.day;
   // Until the user sets one, a todo is for the day on screen, and one of today needs none.
-  const date = isDayEntered || kind !== "todo" ? times.start.day : day === today ? "" : day;
+  const date = times.isDaySet || kind !== "todo" ? times.start.day : day === today ? "" : day;
   const canAddEvents = eventAccess === "fullAccess";
   const {
     data: lists,
@@ -88,7 +87,7 @@ export function AddEntry(props: AddEntryProps) {
   const [failure, setFailure] = useState<{ isReminder: boolean; error: unknown }>();
   const part = useRef<HTMLDivElement>(null);
   const [isEntered, setIsEntered] = useState(false);
-  const isInUse = isEntered || kind !== "todo" || title !== "" || isDayEntered;
+  const isInUse = isEntered || kind !== "todo" || title !== "" || times.isDaySet === true;
   const isBusy = isSaving || (isEvent && isWriting);
   const isReady =
     kind === "todo" || (isReminder ? canRemind && lists !== undefined : canAddEvents && isEventReady);
@@ -115,8 +114,10 @@ export function AddEntry(props: AddEntryProps) {
   }
 
   function show(next: Kind) {
-    // Only a todo and a reminder can be without a day.
-    if (isEvent || next === "event" || times.start.day) setTimes(open(times, date || day));
+    const needsDay = kind === "todo" || !times.start.day;
+    // The user can want a reminder that has none.
+    const isWithout = next === "reminder" && times.isDaySet && !times.start.day;
+    if (next !== "todo" && needsDay && !isWithout) setTimes(open(times, date || day));
     setKind(next);
   }
 
@@ -191,6 +192,10 @@ export function AddEntry(props: AddEntryProps) {
       aria-label="추가"
       className="add-entry"
       onFocus={() => setIsEntered(true)}
+      onChange={(event) => {
+        // What is set now is for the next title.
+        if (kind !== "todo" && event.target !== titleInput.current) setIsEmptied(false);
+      }}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || isComposing(event) || isBusy) return;
         setIsEntered(false);
@@ -232,7 +237,8 @@ export function AddEntry(props: AddEntryProps) {
                 // A time without a day would be saved as no due date at all.
                 required={isReminder && (time !== "" || repeats !== "")}
                 readOnly={isSaving}
-                onChange={({ target: { value } }) => setTimes((times) => setStart(times, "day", value))}
+                onFocus={() => setTimes((times) => beginStart(times, "day"))}
+                onChange={({ target: { value } }) => setTimes((times) => ({ ...setStart(times, "day", value), isDaySet: true }))}
                 onKeyDown={submitOnEnter}
               />
             </label>

@@ -640,6 +640,92 @@ test.each<[string, () => Promise<unknown>]>([
   expect(added).toMatchObject([{ time: { start: "2026-03-20T04:00:00.000Z", end: "2026-03-22T05:00:00.000Z" } }]);
 });
 
+test("what is mistyped in the start day does not decide about the end", async () => {
+  await open();
+  await fill("새 할 일이나 일정", "여행");
+  await focus("시작 날짜");
+  await fill("시작 날짜", "");
+  await focus("끝 날짜");
+  await fill("끝 날짜", "2026-03-22");
+  await focus("시작 날짜");
+  for (const day of ["2026-03-02", "", "2026-03-02", "2026-03-20"]) await fill("시작 날짜", day);
+  expect(times()).toEqual(["2026-03-20", "13", "00", "2026-03-22", "14", "00"]);
+
+  // The next visit counts from there, also in the field of the todo.
+  await focus("새 할 일이나 일정");
+  await act(async () => toggle().click());
+  await focus("날짜");
+  for (const day of ["2026-03-02", "", "2026-03-25"]) await fill("날짜", day);
+  await act(async () => toggle().click());
+  expect(times()).toEqual(["2026-03-25", "13", "00", "2026-03-27", "14", "00"]);
+});
+
+test.each([
+  ["event", ["2026-03-11", "19", "00", "2026-03-11", "20", "00"]],
+  ["reminder", ["2026-03-11"]],
+])("a closed entry opens on the day of the heading after midnight, and an open one stays: %s", async (kind, expected) => {
+  const shown = () => (kind === "event" ? times() : [field("날짜").value]);
+  await open();
+  await fill("새 할 일이나 일정", "회의");
+  await fill("시작 시간", "19");
+  if (kind === "reminder") await fill("넣을 곳", "reminder");
+  await at("2026-03-11T00:01:00+09:00")();
+  expect(shown()[0]).toBe("2026-03-10");
+
+  await act(async () => toggle().click());
+  expect(where()).toBe("오늘 할 일에 넣습니다.");
+  await act(async () => toggle().click());
+  expect(shown()).toEqual(expected);
+});
+
+test("an end that was set while there was no start day stays when the form is closed over midnight", async () => {
+  await open();
+  await fill("새 할 일이나 일정", "여행");
+  await fill("시작 날짜", "");
+  await fill("끝 날짜", "2026-03-22");
+  await act(async () => toggle().click());
+  expect(where()).toBe("오늘 할 일에 넣습니다.");
+  await at("2026-03-11T00:01:00+09:00")();
+  await act(async () => toggle().click());
+
+  expect(times()).toEqual(["2026-03-11", "13", "00", "2026-03-22", "14", "00"]);
+});
+
+test("an entry whose day was emptied goes along with the month again once it has a day", async () => {
+  await render(0);
+  await choose("3월 12일");
+  await fill("새 할 일이나 일정", "회의");
+  await fill("날짜", "");
+  await choose("3월 13일");
+  await choose("3월 14일");
+  expect(field("날짜").value).toBe("2026-03-14");
+
+  await fill("날짜", "");
+  await act(async () => toggle().click());
+  expect(field("시작 날짜").value).toBe("2026-03-14");
+  await choose("3월 20일");
+  expect(field("시작 날짜").value).toBe("2026-03-20");
+});
+
+test("a todo is for the day on screen, also when the start day of its event is empty", async () => {
+  await open();
+  await choose("3월 12일");
+  await fill("새 할 일이나 일정", "회의");
+  await fill("시작 날짜", "");
+  await act(async () => toggle().click());
+
+  expect([where(), field("날짜").value]).toEqual(["3월 12일 (목) 할 일에 넣습니다.", "2026-03-12"]);
+});
+
+test("an open form keeps its times over midnight when another place is chosen and taken back", async () => {
+  await open();
+  await at("2026-03-11T00:01:00+09:00")();
+  await fill("넣을 곳", "reminder");
+  await fill("넣을 곳", "event");
+
+  expect(times()).toEqual(["2026-03-10", "13", "00", "2026-03-10", "14", "00"]);
+});
+
 test.each<[string, (() => Promise<unknown>)[]]>([
   ["the end day was", [clear("끝 날짜")]],
   ["both days were", [clear("시작 날짜"), clear("끝 날짜")]],
@@ -814,6 +900,31 @@ test("a time that was set before there was a title stays for it, and Enter in th
   expect([added, todos]).toEqual([[], [{ title: "회의", due: null }]]);
 });
 
+test("what is set after the title was emptied is for the next one", async () => {
+  await open();
+  await fill("새 할 일이나 일정", "저녁");
+  await fill("새 할 일이나 일정", "");
+  await fill("시작 시간", "18");
+  await escape();
+  await fill("새 할 일이나 일정", "회의");
+  await act(async () => toggle().click());
+
+  expect(field("시작 시간").value).toBe("18");
+});
+
+test("a day that is set in the closed form does not bring back the time of the title that was emptied", async () => {
+  await open();
+  await fill("새 할 일이나 일정", "저녁");
+  await fill("시작 시간", "18");
+  await fill("새 할 일이나 일정", "");
+  await act(async () => toggle().click());
+  await fill("날짜", "2026-03-20");
+  await fill("새 할 일이나 일정", "회의");
+  await act(async () => toggle().click());
+
+  expect(times()).toEqual(["2026-03-20", "09", "00", "2026-03-20", "10", "00"]);
+});
+
 test("an open event keeps what was set while its title is typed again", async () => {
   await fillAll();
   await fill("새 할 일이나 일정", "");
@@ -946,6 +1057,7 @@ test("without access to the calendar an event asks for it and sends nothing, and
 // In the week in which the clocks go forward in New York.
 test.each(["America/New_York", "Asia/Seoul"])("what is sent is what is on screen, and the clock changes nothing of it: %s", async (zone) => {
   vi.stubEnv("TZ", zone);
+  let sentCount = 0;
   for (let seed = 1; seed <= 25; seed++) {
     let state = seed;
     const random = (count: number) => {
@@ -961,10 +1073,17 @@ test.each(["America/New_York", "Asia/Seoul"])("what is sent is what is on screen
     setClock();
     await open(0);
     await fill("새 할 일이나 일정", "회의");
+    await fill("시작 분", "30");
+    const heading = () =>
+      `2027-03-${document.querySelector("[aria-selected=true] button")!.getAttribute("aria-label")!.match(/월 (\d+)일/)![1]}`;
+    /** The end day that the user set, until something may move it. */
+    let setEnd: string | undefined;
     const log = [`seed ${seed}`, shown().join(" ")];
     for (let count = 0; count < 8; count++) {
-      const name = pick("시작 날짜", "끝 날짜", "시작 시간", "끝 시간", "날", "날", "종일", "시계");
+      const name = pick("시작 날짜", "시작 날짜", "끝 날짜", "시작 시간", "끝 시간", "날", "종일", "시계", "넣을 곳", "닫기");
       const before = shown();
+      const isStartMoved = before[0] !== "" && ["시작 날짜", "시작 시간", "날", "닫기"].includes(name);
+      if (isStartMoved || (name === "종일" && before[4] === "00")) setEnd = undefined;
       const value = name.endsWith("날짜") ? pick("", ...[1, 2, 3].map(() => `2027-03-${someDay()}`)) : pick("00", "02", "09", "23");
       const dayPressed = someDay();
       if (name === "종일") await toggleAllDay();
@@ -973,11 +1092,28 @@ test.each(["America/New_York", "Asia/Seoul"])("what is sent is what is on screen
         setClock();
         await render(count + 1);
         expect(shown(), log.join("\n")).toEqual(before);
-      } else if (field(name)) {
+      } else if (name === "넣을 곳" && before[0] !== "") {
+        setClock();
+        await fill(name, "reminder");
+        await fill(name, "event");
+        expect(shown(), log.join("\n")).toEqual(before);
+      } else if (name === "닫기") {
+        await act(async () => toggle().click());
+        setClock();
+        await render(count + 1);
+        await act(async () => toggle().click());
+        // The day that was typed, or that of the heading, and the same hours.
+        expect([before[0] || heading(), heading()], log.join("\n")).toContain(shown()[0]);
+        expect([1, 2, 4, 5].map((index) => shown()[index]), log.join("\n")).toEqual([1, 2, 4, 5].map((index) => before[index]));
+      } else if (name !== "넣을 곳" && field(name)) {
         await focus(name);
+        // What is mistyped before it is of no account.
+        if (name === "시작 날짜") for (const mistyped of ["2027-03-02", ""]) await fill(name, mistyped);
         await fill(name, value);
+        if (name === "끝 날짜") setEnd = value;
       }
-      log.push(`${name} ${name === "날" ? dayPressed : value}`);
+      log.push(`${name} ${name === "날" ? dayPressed : value} -> ${shown().join(" ")}`);
+      if (setEnd !== undefined) expect(shown()[3], log.join("\n")).toBe(setEnd);
     }
 
     const [startDay, startHour, startMinute, endDay, endHour, endMinute] = shown();
@@ -997,7 +1133,9 @@ test.each(["America/New_York", "Asia/Seoul"])("what is sent is what is on screen
           ? [{ kind: "allDay", firstDay: startDay, lastDay: endDay }]
           : [{ kind: "timed", start: start.toISOString(), end: end.toISOString(), timeZone: zone }],
     );
+    sentCount += added.length;
     await act(async () => root.unmount());
     root = createRoot(document.body.appendChild(document.createElement("div")));
   }
+  expect(sentCount).toBeGreaterThan(5);
 });
