@@ -15,6 +15,8 @@ let more: Partial<EventDetails>;
 let firstWeekday: number;
 /** When set, a command fails with this code. */
 let failures: Record<string, string>;
+/** When set, a command waits for it. */
+let held: Record<string, Promise<null>>;
 let calls: { command: string; args: unknown }[];
 
 const timed = (start: string, end: string): EventTime => ({ kind: "timed", start, end, timeZone: "Asia/Seoul" });
@@ -40,9 +42,11 @@ beforeEach(() => {
   more = {};
   firstWeekday = 0;
   failures = {};
+  held = {};
   calls = [];
   mockIPC((command, args) => {
     calls.push({ command, args });
+    if (command in held) return held[command];
     if (failures[command]) return Promise.reject({ code: failures[command], message: "" });
     if (command === "calendar_access") return { events: "fullAccess", reminders: "denied" };
     if (command === "first_weekday") return firstWeekday;
@@ -437,4 +441,146 @@ test.each([
   expect(document.querySelector(".read-only")!.textContent).toContain(reason);
   expect(button("수정")).toBeUndefined();
   expect(button("회의 삭제")).toBeUndefined();
+});
+
+/** Makes a command wait. Returns what ends it: well, or with an error of this code. */
+function holdUp(command: string) {
+  let end!: (code?: string) => void;
+  held[command] = new Promise((resolve, reject) => {
+    end = (code) => (code ? reject({ code, message: "" }) : resolve(null));
+  });
+  return (code?: string) =>
+    act(async () => {
+      delete held[command];
+      end(code);
+    });
+}
+
+test("the same event is edited again from what it is now, and nothing old is sent", async () => {
+  more = { notes: "옛 메모" };
+  await edit();
+  await fill("제목", "점검");
+  await fill("제목", "회의");
+  // Changed in another app while the form is open and has no changes.
+  more = { notes: "새 메모", location: "별관", alerts: [{ kind: "offset", seconds: -600 }], recurrence: WEEKLY };
+  await render(1);
+  await click(row());
+  await click(button("수정"));
+  expect([field("메모").value, field("장소").value]).toEqual(["새 메모", "별관"]);
+  await fill("제목", "점검");
+  await click(button("저장"));
+  await click(button("이후 모두"));
+
+  expect(sent("edit_event")).toEqual([{ seen: seen(), span: "future", changes: { title: "점검" } }]);
+});
+
+test("an edit is compared with what its fields were filled from", async () => {
+  more = { notes: "옛 메모" };
+  await edit();
+  const before = seen();
+  more = { notes: "새 메모" };
+  await render(1);
+  await fill("제목", "점검");
+  await click(button("저장"));
+
+  expect(sent("edit_event")).toEqual([{ seen: before, span: "this", changes: { title: "점검" } }]);
+});
+
+test("an edit with changes is not left for another event, but leads back to itself", async () => {
+  await edit();
+  await fill("제목", "점검");
+  await click(button("3월 13일"));
+  await click(row());
+  expect(button("수정")).toBeUndefined();
+  expect(button("여행 삭제")).toBeUndefined();
+  expect(document.querySelector(".event-actions")!.textContent).toContain("‘회의’ 수정을 아직 저장하지 않았습니다.");
+  await click(button("이어서 수정"));
+  expect(document.activeElement).toBe(field("제목"));
+  expect(field("제목").value).toBe("점검");
+
+  await click(button("취소"));
+  await click(button("3월 13일"));
+  await click(row());
+  await click(button("수정"));
+  expect(field("제목").value).toBe("여행");
+});
+
+const canEdit = () => !!button("수정") && button("수정").getAttribute("aria-disabled") !== "true";
+
+test.each([undefined, "eventKit"])("a running save cannot be left, and its answer is shown: %s", async (code) => {
+  await edit();
+  await fill("제목", "점검");
+  const end = holdUp("edit_event");
+  await click(button("저장"));
+  await click(button("취소"));
+  field("제목").focus();
+  await press("Escape");
+  await fill("제목", "그 사이에 쓴 글");
+  await click(button("3월 13일"));
+  await click(row());
+  expect(canEdit()).toBe(false);
+  expect(field("제목").value).toBe("점검");
+
+  await end(code);
+  expect(document.querySelector(".edit") === null).toBe(code === undefined);
+  expect(alert() === undefined).toBe(code === undefined);
+  expect(document.querySelector("[role=status]")?.textContent).toBe(code ? undefined : "일정을 저장했습니다.");
+  // The user has gone on to another day meanwhile.
+  expect(chosen()).toContain("3월 13일");
+  expect(sent("edit_event")).toHaveLength(1);
+});
+
+test("a running add cannot be closed or be left for an edit, and its failure is shown", async () => {
+  await render();
+  await click(button("일정 추가"));
+  const input = document.querySelector<HTMLInputElement>(".event-form input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "점심");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const end = holdUp("add_event");
+  await act(async () => document.querySelector<HTMLElement>(".event-form .primary")!.click());
+  await click(button("닫기"));
+  input.focus();
+  await press("Escape");
+  await click(row());
+  expect(canEdit()).toBe(false);
+  expect(button("닫기")).toBeDefined();
+
+  await end("eventKit");
+  expect(alert()).toBeDefined();
+  expect(input.value).toBe("점심");
+  await click(button("수정"));
+  expect(field("제목").value).toBe("회의");
+});
+
+test.each([undefined, "eventKit"])("a running delete lets nothing else be written: %s", async (code) => {
+  await render();
+  await click(row());
+  await click(button("회의 삭제"));
+  const end = holdUp("delete_event");
+  await click([...document.querySelectorAll<HTMLElement>(".confirm button")].at(-1)!);
+  expect(canEdit()).toBe(false);
+  // The user goes on to another event.
+  await click(button("3월 13일"));
+  await click(row());
+  expect(canEdit()).toBe(false);
+
+  await end(code);
+  expect(chosen()).toContain("3월 13일");
+  expect(row().getAttribute("aria-expanded")).toBe("true");
+  if (code) expect(alert()).toContain("‘회의’ 일정을 삭제하지 못했습니다.");
+  else expect(document.querySelector("[role=status]")!.textContent).toBe("‘회의’ 일정을 삭제했습니다.");
+  expect(canEdit()).toBe(true);
+});
+
+test("an end at midnight is back when an all-day edit is taken back", async () => {
+  const time = timed("2026-03-10T11:00:00Z", "2026-03-10T15:00:00Z");
+  events = [{ ...meeting, time }];
+  await edit();
+  await click(field("종일"));
+  await click(field("종일"));
+  expect([field("끝 날짜").value, field("끝 시간").value]).toEqual(["2026-03-11", "00"]);
+  await click(button("저장"));
+  expect(sent("edit_event")).toEqual([]);
 });

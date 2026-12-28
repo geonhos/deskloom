@@ -27,6 +27,9 @@ function toDays({ start, end }: Times): Times {
 
 type Times = { start: Point; end: Point };
 
+/** Runs a write of an event, or does nothing while another one runs. */
+export type Write = (send: () => Promise<unknown>) => Promise<unknown> | undefined;
+
 /**
  * The times before the start was edited. A date is typed, and a time chosen, in several steps, so every
  * step counts from here and never from the step before.
@@ -60,15 +63,27 @@ type EventFormProps = {
   isShown: boolean;
   /** The day that is offered, `YYYY-MM-DD`, if it is not today. */
   day?: string;
-  /** The event to change, as the user saw it. Without one, the form adds events. */
+  /**
+   * The event to change, as the user saw it. Without one, the form adds events. The form is filled
+   * from the first one that it gets, and later ones do not count: give another edit another `key`.
+   */
   edited?: EventDetails;
+  /** Whether any event is being written. Nothing can be entered or left until that has an answer. */
+  isWriting: boolean;
+  write: Write;
+  /** Whether there is something that is lost if the form goes away. Only for an edit. */
+  onDirty?: (isDirty: boolean) => void;
   /** Gets the day on which the event starts now. */
   onSaved: (day: string) => void;
   onCancel?: () => void;
 };
 
 /** Adds an event, or changes one. */
-export function EventForm({ version, isShown, day, edited, onSaved, onCancel }: EventFormProps) {
+export function EventForm(props: EventFormProps) {
+  const { version, isShown, day, isWriting, write, onDirty, onSaved, onCancel } = props;
+  // What the fields are filled from is what they are compared with, so that a change by another app
+  // never looks like one by the user.
+  const [edited] = useState(props.edited);
   const old = edited && timesOf(edited.event.time);
   const wasAllDay = edited?.event.time.kind === "allDay";
   const { data: calendars, error: calendarsError, reload: reloadCalendars } = useLoad(listEventCalendars, version);
@@ -78,8 +93,8 @@ export function EventForm({ version, isShown, day, edited, onSaved, onCancel }: 
   if (calendarId === undefined && defaultCalendar) setCalendarId(defaultCalendar.id);
   const [title, setTitle] = useState(edited?.event.title ?? "");
   const [isAllDay, setIsAllDay] = useState(wasAllDay);
-  /** What the user set. */
-  const [chosen, setChosen] = useState<(Times & { base?: Base }) | undefined>(old);
+  /** What the user set. `timed` is what an all-day event gets back if it stops being one. */
+  const [chosen, setChosen] = useState<(Times & { base?: Base; timed?: Times }) | undefined>(old);
   /** The times that were shown when the title was begun. They stay while there is one. */
   const [held, setHeld] = useState<Times>();
   // Until then the times follow the clock.
@@ -127,14 +142,16 @@ export function EventForm({ version, isShown, day, edited, onSaved, onCancel }: 
   /** The next change of the start counts from what is there now. */
   function forgetBase() {
     // A date that was cleared has no length to count from.
-    if (start.day) setChosen((current) => current && { start: current.start, end: current.end });
+    if (start.day) setChosen((current) => current && { ...current, base: undefined });
   }
 
   function changeAllDay(checked: boolean) {
     setIsAllDay(checked);
     if (!chosen || !start.day || !end.day) return;
     if (checked) {
-      setTimes(toDays({ start, end }));
+      setChosen({ ...toDays({ start, end }), timed: { start, end } });
+    } else if (chosen.timed) {
+      setTimes(chosen.timed);
     } else if (minutesBetween(start, end) <= 0) {
       setTimes({ start, end: addMinutes(start, 60) });
     }
@@ -172,11 +189,16 @@ export function EventForm({ version, isShown, day, edited, onSaved, onCancel }: 
     };
   }
 
+  const isDirty = edited !== undefined && (isMoved || Object.keys(changesOf(edited, undefined)).length > 0);
+  useEffect(() => onDirty?.(isDirty), [isDirty]);
+
   async function save(send: () => Promise<unknown>, onDone: () => void) {
+    const written = write(send);
+    if (!written) return;
     setIsSaving(true);
     setError(undefined);
     try {
-      await send();
+      await written;
       onDone();
     } catch (cause) {
       setError(cause);
@@ -200,7 +222,7 @@ export function EventForm({ version, isShown, day, edited, onSaved, onCancel }: 
   function submit(event: FormEvent) {
     event.preventDefault();
     const form = event.currentTarget;
-    if (isSaving || !calendars || !title.trim() || !start.day || !end.day) return;
+    if (isWriting || !calendars || !title.trim() || !start.day || !end.day) return;
     setAdded(undefined);
     const time = isMoved ? eventTime() : undefined;
     if (typeof time === "string") {
@@ -241,6 +263,10 @@ export function EventForm({ version, isShown, day, edited, onSaved, onCancel }: 
     <form
       className="event-form"
       onSubmit={submit}
+      // What is entered now would be in neither the event nor the form after the write.
+      onChangeCapture={(event) => {
+        if (isWriting) event.stopPropagation();
+      }}
       // The question is about what was in the form.
       onChange={() => setAsked(undefined)}
       onKeyDown={(event) => {
@@ -338,7 +364,7 @@ export function EventForm({ version, isShown, day, edited, onSaved, onCancel }: 
       ) : (
         <div className="actions">
           {onCancel && (
-            <button type="button" onKeyDown={ignoreHeldKey} onClick={onCancel}>
+            <button type="button" disabled={isWriting} onKeyDown={ignoreHeldKey} onClick={onCancel}>
               취소
             </button>
           )}
@@ -349,7 +375,7 @@ export function EventForm({ version, isShown, day, edited, onSaved, onCancel }: 
             }}
             type="submit"
             className="primary"
-            disabled={isSaving || !calendars || !title.trim()}
+            disabled={isWriting || !calendars || !title.trim()}
           >
             {edited ? (isSaving ? "저장하는 중" : "저장") : isSaving ? "추가하는 중" : "추가"}
           </button>
