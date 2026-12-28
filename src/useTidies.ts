@@ -54,8 +54,10 @@ export type TidyResult = {
   isBusy?: boolean;
 };
 
-/** The user took the memo out, or it is gone. Nothing to tell. */
-const TAKEN_OUT = ["excluded", "empty", "memoMissing", "duplicateId"];
+/** The user took the memo out. Nothing to tell. */
+const TAKEN_OUT = ["excluded", "empty"];
+/** Its file cannot be told now, but it can be there again later. */
+const NOT_LISTED = ["memoMissing", "duplicateId"];
 /** Another memo can go well all the same. */
 const OF_THE_MEMO = ["conflict", "unusableAnswer", "partlyApplied", "timeout", "alreadyRunning"];
 
@@ -64,16 +66,17 @@ const onlyOne = (memos: Memo[], id: string) => {
   return sameId.length === 1 ? sameId[0] : undefined;
 };
 
-/** The memo, unless it is gone, tidied already or not for the AI. */
-async function untidied(id: string): Promise<Memo | undefined> {
+/** The memo, if it is listed now, and whether it is tidied already or not for the AI. */
+async function look(id: string) {
   const memo = onlyOne((await listMemos()).memos, id);
   const state = memo && (await tidyState(id));
-  return state && !state.excluded && !state.canUndo ? memo : undefined;
+  return { memo, isDone: state !== undefined && (state.excluded || state.canUndo) };
 }
 
 /**
  * Tidies the memos of the box for which the user asked for it, one after the other. Nothing else
- * starts one, so after a restart what is left waits for the user. `memos` are the listed ones.
+ * starts one, so after a restart what is left waits for the user. `memos` are the listed ones. A list
+ * can leave out a memo for a moment, so that only hides what there is to say about it.
  * `onTidied` is like `onChanged` of the tidy panel, and can be called from an old render.
  */
 export function useTidies(
@@ -92,12 +95,14 @@ export function useTidies(
   const isWorking = useRef(false);
   const isMounted = useRef(false);
 
-  function change(next: Unfinished) {
+  function change({ waiting, stopped, error }: Unfinished) {
+    const next = { waiting, stopped, error: stopped.length > 0 ? error : undefined };
     latest.current = next;
-    storeUnfinished([...next.stopped, ...next.waiting]);
+    storeUnfinished([...stopped, ...waiting]);
     renderUnfinished(next);
   }
 
+  /** Only for what is certain, because it is for good. */
   function drop(id: string) {
     const { waiting, stopped, error } = latest.current;
     const others = (ids: string[]) => ids.filter((other) => other !== id);
@@ -113,9 +118,9 @@ export function useTidies(
     isMounted.current = true;
     // A tidy can have ended right before the app did.
     for (const id of latest.current.stopped) {
-      untidied(id).then(
-        (memo) => {
-          if (!memo) drop(id);
+      look(id).then(
+        ({ isDone }) => {
+          if (isDone) drop(id);
         },
         () => {},
       );
@@ -136,18 +141,22 @@ export function useTidies(
     [],
   );
 
-  // Nothing can be done for a memo that was deleted meanwhile.
-  useEffect(() => {
-    if (!memos) return;
-    const isGone = (id: string) => !onlyOne(memos, id);
-    unfinished.stopped.filter(isGone).forEach(drop);
-    results.forEach(({ id }) => isGone(id) && close(id));
-  }, [memos, unfinished, results]);
+  const isShown = (id: string) => !memos || onlyOne(memos, id) !== undefined;
 
   /** Offers the memo as one whose tidy did not end. */
   function offer(id: string) {
     const { waiting, stopped, error } = latest.current;
     if (!stopped.includes(id)) change({ waiting, stopped: [...stopped, id], error });
+  }
+
+  /** Offers a memo that waits but is not listed, for when it is there again. */
+  function setAside(id: string) {
+    // The user can have taken it over meanwhile.
+    if (!latest.current.waiting.includes(id)) return;
+    drop(id);
+    offer(id);
+    // So that the list on screen does not show it either.
+    onTidied();
   }
 
   /** Gives the memos their turn after those that wait already. */
@@ -171,14 +180,17 @@ export function useTidies(
   }
 
   async function tidyNext(id: string) {
-    let memo: Memo | undefined;
+    let found: Awaited<ReturnType<typeof look>>;
     try {
-      memo = await untidied(id);
+      found = await look(id);
     } catch (error) {
-      return fail(id, memo, error);
+      return fail(id, undefined, error);
     }
+    const { memo, isDone } = found;
+    if (!isMounted.current) return;
+    if (!memo) return setAside(id);
     // The user can have taken it over meanwhile.
-    if (!memo || !isMounted.current || !latest.current.waiting.includes(id) || runOf(id)) return;
+    if (isDone || !latest.current.waiting.includes(id) || runOf(id)) return;
 
     const { revision } = memo;
     const call = tidyMemo(id, revision);
@@ -217,14 +229,15 @@ export function useTidies(
       return put({ id, note });
     }
     if (TAKEN_OUT.includes(code)) return;
+    if (NOT_LISTED.includes(code)) return setAside(id);
     if (!OF_THE_MEMO.includes(code)) {
       return change({ waiting: [], stopped: [...stopped, ...waiting], error });
     }
-    // A deleted memo fails as a changed one.
-    const isGone =
+    // A memo that is not there fails as a changed one.
+    const isMissing =
       code === "conflict" &&
       (await listMemos().then(({ memos }) => !onlyOne(memos, id), () => false));
-    if (isGone) return;
+    if (isMissing) return setAside(id);
     const title = memo && titleOf(memo.title, memo.body);
     put({ id, title, error, canUndo: code === "partlyApplied" });
   }
@@ -267,14 +280,19 @@ export function useTidies(
 
   return {
     ...unfinished,
+    stopped: unfinished.stopped.filter(isShown),
     running,
-    results,
+    results: results.filter(({ id }) => isShown(id)),
     lastSaved,
     saved,
     offer,
     retry,
-    retryStopped: () => void start(latest.current.stopped),
-    closeStopped: () => change({ ...latest.current, stopped: [] }),
+    retryStopped: () => void start(latest.current.stopped.filter(isShown)),
+    closeStopped: () => {
+      const { stopped } = latest.current;
+      change({ ...latest.current, stopped: stopped.filter((id) => !isShown(id)) });
+    },
+    drop,
     undo,
     close,
   };

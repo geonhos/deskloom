@@ -80,13 +80,15 @@ type MemosProps = {
   onTaken: (revision: string) => void;
   /** The memo was saved in the box, but the app quit before the tidy that the user asked for. */
   onUntidied: (id: string) => void;
+  /** The user deleted the only memo with this id. */
+  onDeleted: (id: string) => void;
   /** Gets what the tidies of the home screen must call, like `onChanged` of the tidy panel. */
   tidiedRef: RefObject<((change?: MemoChange) => void) | undefined>;
 };
 
 export function Memos(props: MemosProps) {
   const { version, memos: loaded, keptState, opened: asked, onChange, taken, onTaken } = props;
-  const { onUntidied, tidiedRef } = props;
+  const { onUntidied, onDeleted, tidiedRef } = props;
   const { data, error, reload, update: updateList } = loaded;
   const { kept, latest, setKept } = keptState;
   // What `data` is after the changes so far. A save can end between two renders.
@@ -371,6 +373,7 @@ export function Memos(props: MemosProps) {
       setDeleted({ key, memo, revision });
       setDeleting(undefined);
       setSelected((current) => (current === key ? undefined : current));
+      if (!memo.duplicateId) onDeleted(memo.id);
       onChange();
     } catch (cause) {
       setDeleting({ key, error: cause });

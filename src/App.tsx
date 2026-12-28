@@ -163,6 +163,7 @@ export function App() {
           taken={taken}
           onTaken={setTaken}
           onUntidied={tidies.offer}
+          onDeleted={tidies.drop}
           tidiedRef={tidiedRef}
         />
       </div>

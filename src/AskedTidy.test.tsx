@@ -592,6 +592,148 @@ test("a deleted memo is dropped from the line about what was stopped, and does n
   expect(called("tidy_memo")).toHaveLength(1);
 });
 
+/** Leaves one tidy that did not end, and starts the app again as `prepare` says. */
+async function restartWithUnfinished(prepare: () => void) {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await restart();
+  await unmount();
+  prepare();
+  mount();
+  await open();
+}
+
+test("a memo that is saved before the first list comes does not lose what was not finished", async () => {
+  await restartWithUnfinished(() => (held = { commands: ["list_memos"], answers: [] }));
+  await save("운동");
+  const { answers } = held!;
+  held = undefined;
+  await act(async () => answers.forEach((answer) => answer()));
+  expect(lines()).toEqual([interrupted(1)]);
+  await restart();
+  expect(lines()).toEqual([interrupted(1)]);
+  expect(called("tidy_memo")).toHaveLength(1);
+});
+
+test("a memo that is saved while the list cannot be read does not lose what was not finished", async () => {
+  await restartWithUnfinished(() => (failures = { list_memos: "io" }));
+  await save("운동");
+  failures = {};
+  await focusWindow();
+  expect(lines()).toEqual([interrupted(1)]);
+  await restart();
+  expect(lines()).toEqual([interrupted(1)]);
+  expect(called("tidy_memo")).toHaveLength(1);
+});
+
+const without = (text: string) => (all: Memo[]) => all.filter(({ body }) => body !== text);
+const twice = (text: string) => (all: Memo[]) =>
+  all.flatMap((memo) =>
+    memo.body === text ? [memo, { ...memo, revision: "copy" }].map((one) => ({ ...one, duplicateId: true })) : [memo],
+  );
+
+/** The files are listed as `change` says until the next call without it. */
+async function list(files: Memo[], change = (all: Memo[]) => all) {
+  memos = change(files);
+  await focusWindow();
+}
+
+test.each([
+  ["cannot be read", without],
+  ["has a second file", twice],
+])("a line comes back with its memo, which %s for a moment", async (_, hide) => {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await ask("장보기");
+  await release();
+  failures = { tidy_memo: "usageLimit" };
+  await release();
+  held = undefined;
+  failures = {};
+  const before = lines();
+  expect(before).toEqual([`‘제목 치과’ 메모: ${ADDED}`, expect.stringContaining("사용 한도")]);
+
+  const files = memos;
+  await list(files, hide("장보기"));
+  expect(lines()).toEqual(before.slice(0, 1));
+  await list(files, hide("치과"));
+  expect(lines()).toEqual(before.slice(1));
+  await list(files);
+  expect(lines()).toEqual(before);
+  await click("되돌리기");
+  expect(called("undo_tidy")).toHaveLength(1);
+  await click("다시 시도");
+  expect(sent()).toEqual(["치과", "장보기", "장보기"]);
+});
+
+test.each([
+  ["at its turn", "장보기", ["치과"], ["치과", "장보기"]],
+  ["during its tidy", "치과", ["치과", "장보기"], ["치과", "장보기", "치과"]],
+])("a memo that is not listed %s is offered once it is there again", async (_, text, before, after) => {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await ask("장보기");
+  const file = memos.find(({ body }) => body === text)!;
+  memos = without(text)(memos);
+  const { answers } = held;
+  held = undefined;
+  await act(async () => answers.forEach((answer) => answer()));
+  expect(called("tidy_memo")).toHaveLength(before.length);
+  expect(lines()).toEqual([expect.stringContaining(ADDED)]);
+
+  await list([...memos, file]);
+  expect(lines()).toEqual([expect.stringContaining(ADDED), interrupted(1)]);
+  expect(sent()).toEqual(before);
+  await click("다시 시도");
+  expect(sent()).toEqual(after);
+});
+
+test.each([
+  ["다시 시도", ["치과"]],
+  ["닫기", []],
+])("%s leaves the memos alone that are not listed now", async (name, again) => {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await ask("장보기");
+  failures = { tidy_memo: "usageLimit" };
+  await release();
+  held = undefined;
+  failures = {};
+  const files = memos;
+  await list(files, without("장보기"));
+  expect(lines()).toEqual([expect.stringMatching(/^메모는 저장했지만 정리하지 못했습니다./)]);
+  await click(name);
+  expect(sent()).toEqual(["치과", ...again]);
+  expect(below()).not.toContain("사용 한도");
+
+  await list([...memos, files.find(({ body }) => body === "장보기")!]);
+  expect(lines().at(-1)).toMatch(/^메모는 저장했지만 정리하지 못했습니다. .*사용 한도/);
+  await restart();
+  expect(lines()).toEqual([interrupted(1)]);
+  await click("다시 시도");
+  expect(sent()).toEqual(["치과", ...again, "장보기"]);
+});
+
+test("deleting one of two files of a memo keeps what was not finished", async () => {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await restart();
+  const files = memos;
+  await list(files, twice("치과"));
+  await click("메모");
+  await act(async () => row("치과").click());
+  await click("삭제");
+  expect(called("delete_memo")).toHaveLength(1);
+  await click("오늘");
+  await list(files);
+  expect(lines()).toEqual([interrupted(1)]);
+});
+
 test("a failure of one memo goes away when the memo is deleted", async () => {
   await open();
   failures = { tidy_memo: "timeout" };
