@@ -117,7 +117,8 @@
     font-size: 16px;
   }
 
-  .quick .actions button {
+  .quick .actions button,
+  .quick + .notice button {
     min-width: 44px;
     height: 44px;
     padding: 0 16px;
@@ -178,6 +179,11 @@
     margin: 0;
     font-size: 15px;
   }
+}
+
+.quick + .notice button {
+  margin-left: 4px;
+  color: var(--accent);
 }
 
 .quick + .error {

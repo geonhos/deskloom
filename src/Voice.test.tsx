@@ -102,6 +102,7 @@ const button = (name: string) =>
 const click = (name: string) => act(async () => button(name).click());
 const status = () => document.querySelector(".voice-state")?.textContent;
 const note = () => document.querySelector(".quick + .notice")?.textContent;
+const REMOVED = "말한 내용을 지웠습니다.되돌리기";
 /** What a crash would leave. */
 const kept = () => JSON.parse(localStorage.getItem("deskloom.drafts") ?? "null")?.quick.text;
 
@@ -201,7 +202,7 @@ test.each<[string, () => Promise<void>]>([
   await type("금요일");
   await record("치과");
   await cancel();
-  expect([box().value, kept(), note(), status()]).toEqual(["금요일", "금요일", undefined, undefined]);
+  expect([box().value, kept(), note(), status()]).toEqual(["금요일", "금요일", REMOVED, undefined]);
   await say("늦은 글");
 
   // Also while the last words are on their way.
@@ -221,6 +222,140 @@ test.each<[string, () => Promise<void>]>([
     "cancel_voice 2",
     "start_voice 3",
   ]);
+});
+
+test("removed words come back into the box, unsaved, until something else is written", async () => {
+  await open();
+  await type("금요일");
+  await record("치과");
+  await click("취소");
+  await click("되돌리기");
+  expect([box().value, kept(), note()]).toEqual(["금요일 치과", "금요일 치과", undefined]);
+  expect(calls).toEqual(["start_voice 1", "cancel_voice 1"]);
+
+  const next: [string, () => Promise<void>][] = [
+    ["typing", () => type("장보기")],
+    ["a recording", () => click("말하기")],
+    ["a save", () => click("저장")],
+  ];
+  for (const [what, act] of next) {
+    await type("금요일");
+    await record("치과");
+    await click("취소");
+    expect(note(), what).toBe(REMOVED);
+    await act();
+    expect(note(), what).toBeUndefined();
+    if (what === "a recording") await click("취소");
+  }
+  // There is nothing to bring back.
+  await type("금요일");
+  await record();
+  await click("취소");
+  expect(note()).toBeUndefined();
+});
+
+test("Escape in another field does not end the recording", async () => {
+  await open();
+  await record("치과");
+  const other = document.querySelector<HTMLInputElement>("input[placeholder='할 일 추가']")!;
+  other.focus();
+  await press({ key: "Escape" }, other);
+  expect([box().value, status()]).toEqual(["치과", "녹음 중0:00"]);
+  other.blur();
+  await press({ key: "Escape" }, window);
+  expect([box().value, status()]).toEqual(["", undefined]);
+});
+
+/**
+ * An input method with a syllable that is not finished. It writes the syllable where it began, and
+ * once more if the text around it was changed meanwhile.
+ */
+async function compose(syllable: string) {
+  const before = box().value;
+  let isOver = false;
+  await act(async () => void box().dispatchEvent(new CompositionEvent("compositionstart")));
+  await type(before + syllable);
+  box().addEventListener("blur", () => {
+    if (isOver) return;
+    isOver = true;
+    if (box().value !== before + syllable) box().value += syllable;
+    box().dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return () => isOver;
+}
+
+test.each<[string, () => Promise<void>]>([
+  ["the button", () => click("말하기")],
+  [
+    "the keys",
+    () => press({ key: "ㅡ", metaKey: true, shiftKey: true, isComposing: true, keyCode: 229 }),
+  ],
+])("a syllable that is being composed is kept once, with %s", async (_, start) => {
+  await open();
+  box().focus();
+  await type("금요");
+  const isOver = await compose("일");
+  await start();
+  expect(calls).toEqual(["start_voice 1"]);
+  await hear({ kind: "recording" });
+  expect([isOver(), box().readOnly, box().value]).toEqual([true, true, "금요일"]);
+  expect(document.activeElement).toBe(box());
+  await say("치과");
+  await click("끝내고 저장");
+  await end("finished");
+  expect(calls[2]).toBe("save 금요일 치과");
+});
+
+test("Escape that ends a composition does not end the recording", async () => {
+  await open();
+  await click("말하기");
+  await press({ key: "Escape", isComposing: true });
+  expect(calls).toEqual(["start_voice 1"]);
+});
+
+test("what is typed while the microphone starts stays in front of the speech", async () => {
+  await open();
+  await click("말하기");
+  expect(box().readOnly).toBe(false);
+  await type("금요일");
+  await hear({ kind: "recording" });
+  await say("치과");
+  expect(box().value).toBe("금요일 치과");
+  await click("취소");
+  expect(box().value).toBe("금요일");
+
+  await click("말하기");
+  await type("장보기");
+  await click("취소");
+  expect(box().value).toBe("장보기");
+  // A save calls the start off, because its answer would empty the box under the first words.
+  await click("말하기");
+  await press({ key: "Enter", metaKey: true });
+  expect(calls.slice(5).sort()).toEqual(["cancel_voice 3", "save 장보기", "tidy"]);
+  expect([box().value, status()]).toEqual(["", undefined]);
+});
+
+test("during a download the box is an ordinary one", async () => {
+  await open();
+  await click("말하기");
+  await hear({ kind: "downloading", progress: 0.1 });
+  for (const save of [
+    () => click("저장"),
+    () => press({ key: "Enter", metaKey: true }),
+  ]) {
+    await type("장보기");
+    await save();
+    expect(calls.slice(-2)).toEqual(["save 장보기", "tidy"]);
+    expect(status()).toBe("한국어 음성 인식 모델을 받는 중10%");
+  }
+  await type("우유");
+  await end("modelReady");
+  expect([box().value, kept()]).toEqual(["우유", "우유"]);
+  await click("말하기");
+  await hear({ kind: "downloading", progress: 0.1 });
+  await click("취소");
+  expect(box().value).toBe("우유");
 });
 
 test("the keys start and end a recording, and a second press during the start calls it off", async () => {

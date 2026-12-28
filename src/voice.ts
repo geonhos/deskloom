@@ -61,4 +61,5 @@ export const END_MESSAGES: Record<"left" | "hidden" | Exclude<EndReason, "finish
 };
 
 export const KEPT_MESSAGE = "들은 말은 위에 남겼으며, 아직 저장하지 않았습니다.";
+export const REMOVED = "말한 내용을 지웠습니다.";
 export const NOTHING_HEARD = "들은 말이 없어 저장하지 않았습니다.";

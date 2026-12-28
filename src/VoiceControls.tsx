@@ -3,6 +3,7 @@ import type { useVoice } from "./useVoice.ts";
 
 type VoiceControlsProps = {
   voice: ReturnType<typeof useVoice>;
+  /** Nothing can start now. */
   isDisabled?: boolean;
   /** Takes out what was spoken. */
   onCancel: () => void;
@@ -26,7 +27,7 @@ export function VoiceControls({ voice, isDisabled, onCancel }: VoiceControlsProp
         type="button"
         className={phase === "recording" ? "voice primary" : "voice"}
         title="⌘⇧M"
-        disabled={isDisabled}
+        disabled={isDisabled && !phase}
         aria-disabled={phase === "stopping"}
         // So that the text box keeps the focus.
         onMouseDown={(event) => event.preventDefault()}

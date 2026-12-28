@@ -25,11 +25,13 @@ export function QuickWrite({ quick, onChange, onCreated, box }: QuickWriteProps)
     text,
     isBusy,
     box,
+    part,
     onText: (text) => onChange({ text }),
     onSave: (text) => void save(text),
   });
-  const isSpeaking = voice.session !== undefined;
   const isRecording = voice.session?.phase === "recording";
+  /** The box takes only what is spoken. */
+  const isSpeaking = isRecording || voice.session?.phase === "stopping";
 
   async function save(text: string) {
     if (inFlight.current || !text.trim()) return;
@@ -37,6 +39,7 @@ export function QuickWrite({ quick, onChange, onCreated, box }: QuickWriteProps)
     onChange({ text, isBusy: true, sentAt: new Date().toISOString() });
     setError(undefined);
     voice.clearNote();
+    voice.callOffStart();
     try {
       const created = await createMemo(text);
       onChange({ text: "" });
@@ -105,6 +108,19 @@ export function QuickWrite({ quick, onChange, onCreated, box }: QuickWriteProps)
       {voice.note && (
         <p className="notice" role={voice.note.isProblem ? "alert" : "status"}>
           {voice.note.text}
+          {voice.note.removed !== undefined && (
+            <button
+              type="button"
+              className="quiet"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                if (document.activeElement === event.currentTarget) box.current?.focus();
+                voice.undoCancel();
+              }}
+            >
+              되돌리기
+            </button>
+          )}
         </p>
       )}
       {error !== undefined && <ErrorNotice error={error} />}
