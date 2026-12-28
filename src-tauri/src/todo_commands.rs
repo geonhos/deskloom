@@ -440,6 +440,7 @@ mod tests {
                     "done": false, "deletedAt": "2026-03-09T15:30:00Z",
                 }],
                 "unreadable": 0,
+                "discardIsFinal": false,
             })
         );
         let restore = || invoke(&window, "restore_todo", json!({ "revision": trashed }));
