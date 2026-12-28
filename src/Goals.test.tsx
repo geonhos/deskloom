@@ -530,6 +530,61 @@ test("one task of a plan is open at a time, in its place until it closes", async
   expect(document.activeElement!.textContent).toBe("시험 범위 확인");
 });
 
+test("an open row stays when its week changes, also if nothing else is in its old week", async () => {
+  failures.propose_goal = "notAvailable";
+  await fillNew();
+  await type(field("새 목표", "끝낼 날짜"), "2026-04-30");
+  await click("계획 제안받기");
+  await click("직접 계획하기");
+  await click("할 일 추가");
+  await type(field("할 일 수정", "할 일"), "시험 보기");
+  await type(field("할 일 수정", "주"), "2026-04-27");
+  await click("확인");
+  // Now only the task keeps its week in the plan.
+  await type(field("새 목표", "끝낼 날짜"), "2026-03-20");
+  await openPlanned("시험 보기");
+  await type(field("할 일 수정", "주"), "2026-03-16");
+  expect(field("할 일 수정", "할 일").value).toBe("시험 보기");
+  await click("확인");
+  expect(find(".plan .part").map((part) => part.textContent)).toEqual(["3월 16일 – 3월 20일"]);
+  await click("저장");
+  expect(called("create_goal")[0].tasks).toEqual([{ week: "2026-03-16", title: "시험 보기" }]);
+});
+
+test("Escape gives a task back its title and week, but not during a composition", async () => {
+  await fillNew();
+  await click("계획 제안받기");
+  for (const text of ["다른 제목", ""]) {
+    await retitle("시험 범위 확인", text);
+    await type(field("할 일 수정", "주"), "2026-03-16");
+    await press(field("할 일 수정", "할 일"), { key: "Escape", isComposing: true });
+    expect(field("할 일 수정", "할 일").value).toBe(text);
+    await press(field("할 일 수정", "할 일"), { key: "Escape" });
+    expect(planned()).toEqual(["시험 범위 확인", "기출 풀기"]);
+    expect(document.activeElement!.textContent).toBe("시험 범위 확인");
+  }
+  await click("할 일 추가");
+  await press(field("할 일 수정", "할 일"), { key: "Escape" });
+  expect(document.activeElement).toBe(button("할 일 추가"));
+  await click("승인");
+  expect(called("create_goal")[0].tasks).toEqual(proposed);
+});
+
+test.each(["확인", "기출 풀기", "승인"])(
+  "a task whose title was cleared has its old one after a press on %s",
+  async (next) => {
+    await fillNew();
+    await click("계획 제안받기");
+    await retitle("시험 범위 확인", "");
+    await click(next);
+    if (next !== "승인") {
+      expect(planned()).toEqual(["시험 범위 확인", "기출 풀기"]);
+      await click("승인");
+    }
+    expect(called("create_goal")[0].tasks).toEqual(proposed);
+  },
+);
+
 test("a new task without text goes when its row closes or the plan is approved", async () => {
   await fillNew();
   await click("계획 제안받기");

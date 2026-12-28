@@ -926,22 +926,22 @@ test.each<[string, object, string]>([
   [
     "its end",
     { endDate: "2026-04-30" },
-    "4월 30일 (목)까지 · Claude에 보내 웹에서 찾아 계획합니다",
+    "기사 따기 · 4월 30일 (목)까지목표와 날짜를 Claude에 보내 웹에서 찾아 계획합니다",
   ],
   [
     "its exam",
     { exam: "정보처리기사" },
-    "시험 이름을 Claude에 보내 웹에서 날짜를 찾습니다",
+    "기사 따기시험 이름을 Claude에 보내 웹에서 날짜를 찾습니다",
   ],
   [
     "neither",
     {},
-    "날짜를 정한 뒤 목표를 Claude에 보내 웹에서 찾아 계획합니다",
+    "기사 따기날짜를 정한 뒤 목표를 Claude에 보내 웹에서 찾아 계획합니다",
   ],
 ])("the card of a goal with %s says in one line what goes to Claude and to the web", async (_, more, text) => {
   suggestions = [goal(more)];
   await open();
-  expect(find(".card .detail")[0].textContent).toBe(text);
+  expect(find(".card-text")[0].textContent).toBe(text);
 });
 
 test("a plan is not asked for by itself after the user typed another title", async () => {

@@ -210,19 +210,22 @@ export function PlanEditor(props: PlanEditorProps) {
   const { onChange, onApprove, onDiscard } = props;
   // Plans of other goals stay mounted while they are hidden.
   const id = useId();
-  const weeks = withWeeksOf(plan.tasks, props.weeks, end);
-  const filled = plan.tasks.filter(isFilled);
   /**
-   * The row that is open, and the week that it stays in until it closes, so that it does not jump
-   * away when the user picks another one. A new task has none yet and stays at the end.
+   * The row that is open, and its task from before. The row stays in the week of that until it
+   * closes, so that it does not jump away when the user picks another one. A new task has none
+   * and stays at the end.
    */
-  const [open, setOpen] = useState<{ key: number; week?: string }>();
+  const [open, setOpen] = useState<{ key: number; start?: PlanTask }>();
+  const shown = plan.tasks.flatMap((task) =>
+    task.key === open?.key && open.start ? [task, open.start] : task,
+  );
+  const weeks = withWeeksOf(shown, props.weeks, end);
   /** What gets the focus once the open row is closed: a task, or the button that adds one. */
   const wantsFocus = useRef<number | "add">(undefined);
 
   const isOpen = ({ key }: PlanTask) => key === open?.key;
   const tasksIn = (week?: string) =>
-    plan.tasks.filter((task) => (isOpen(task) ? open?.week : task.week) === week);
+    plan.tasks.filter((task) => (isOpen(task) ? open?.start?.week : task.week) === week);
   const rows = [...weeks.map(({ start }) => start), undefined].flatMap(tasksIn);
 
   const takeFocus = (target: number | "add") => (node: HTMLButtonElement | null) => {
@@ -234,26 +237,51 @@ export function PlanEditor(props: PlanEditorProps) {
   const change = (key: number, changes: Partial<NewTask>) =>
     onChange((tasks) => tasks.map((task) => (task.key === key ? { ...task, ...changes } : task)));
 
-  /** What was typed is in the plan already. A task without text goes when its row closes. */
-  function show(next?: { key: number; week?: string }) {
-    onChange((tasks) => tasks.filter((task) => task.key === next?.key || isFilled(task)));
-    setOpen(next);
+  /** The tasks with the open row closed: only 삭제 deletes a task, and only a new one can be blank. */
+  function settled(tasks: PlanTask[]) {
+    const title = open?.start?.title ?? "";
+    return tasks
+      .map((task) => (isOpen(task) && !isFilled(task) ? { ...task, title } : task))
+      .filter(isFilled);
   }
+
+  const filled = settled(plan.tasks);
 
   function add() {
     if (isBusy) return;
     const key = ++lastKey;
-    onChange((tasks) => [...tasks, { key, week: weeks[0].start, title: "" }]);
-    show({ key });
+    onChange((tasks) => [...settled(tasks), { key, week: weeks[0].start, title: "" }]);
+    setOpen({ key });
   }
 
-  /** Closes the open row, whose task stays only if `isKept`. */
-  function close(task: PlanTask, isKept: boolean) {
+  function show(task: PlanTask) {
+    if (isBusy) return;
+    onChange(settled);
+    setOpen({ key: task.key, start: task });
+  }
+
+  /** Closes the open row. What was typed is in the plan already. */
+  function close(task: PlanTask) {
+    wantsFocus.current = isFilled(task) || open?.start ? task.key : "add";
+    onChange(settled);
+    setOpen(undefined);
+  }
+
+  /** Closes the open row with the task as it was before. */
+  function cancel() {
+    const { key, start } = open!;
+    wantsFocus.current = start ? key : "add";
+    onChange((tasks) => tasks.flatMap((task) => (task.key === key ? (start ?? []) : task)));
+    setOpen(undefined);
+  }
+
+  function remove(task: PlanTask) {
+    if (isBusy) return;
     const at = rows.indexOf(task);
-    const next = open?.week === undefined ? undefined : (rows[at + 1] ?? rows[at - 1]);
-    wantsFocus.current = isKept ? task.key : (next?.key ?? "add");
-    show();
-    if (!isKept) onChange((tasks) => tasks.filter(({ key }) => key !== task.key));
+    const next = open?.start && (rows[at + 1] ?? rows[at - 1]);
+    wantsFocus.current = next?.key ?? "add";
+    onChange((tasks) => tasks.filter(({ key }) => key !== task.key));
+    setOpen(undefined);
   }
 
   const toRow = (task: PlanTask) => (
@@ -264,10 +292,10 @@ export function PlanEditor(props: PlanEditorProps) {
           className="todo-form"
           onSubmit={(event) => {
             event.preventDefault();
-            close(task, isFilled(task));
+            close(task);
           }}
           onKeyDown={(event) => {
-            if (event.key === "Escape" && !isComposing(event)) close(task, isFilled(task));
+            if (event.key === "Escape" && !isComposing(event) && !isBusy) cancel();
           }}
         >
           <label>
@@ -294,7 +322,7 @@ export function PlanEditor(props: PlanEditorProps) {
               type="button"
               aria-disabled={isBusy}
               onKeyDown={ignoreHeldKey}
-              onClick={() => !isBusy && close(task, false)}
+              onClick={() => remove(task)}
             >
               삭제
             </button>
@@ -313,7 +341,7 @@ export function PlanEditor(props: PlanEditorProps) {
           aria-disabled={isBusy}
           ref={takeFocus(task.key)}
           onKeyDown={ignoreHeldKey}
-          onClick={() => !isBusy && show(task)}
+          onClick={() => show(task)}
         >
           <span className="title">{task.title}</span>
         </button>
