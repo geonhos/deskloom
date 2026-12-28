@@ -1,131 +1,299 @@
-import { useRef, useState, type RefObject } from "react";
+import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { formatDue } from "./dates.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
+import { errorCode } from "./calendar.ts";
 import { SuggestionCard, type CardActions } from "./SuggestionCard.tsx";
-import { tidyMessage } from "./tidy.ts";
+import type { Suggestion } from "./suggestions.ts";
+import { tidyMessage, type AddedTodo } from "./tidy.ts";
 import { usePassFocus } from "./usePassFocus.ts";
 import type { Tidies, TidyResult } from "./useTidies.ts";
 import "./after-memo.css";
 
-/** More would push the day out of sight. */
-const MAX_CARDS = 3;
+/** The pages that are not about one memo. Those of a memo have its id. */
+const STOPPED = "stopped tidies";
+const SUGGESTIONS = "all suggestions";
+
+/** How many memos are named before the others are only counted. */
+const MAX_NAMES = 3;
 
 type AfterMemoProps = CardActions & {
   tidies: Tidies;
-  /** Gets the focus when what was pressed here goes away. */
+  /** Gets the focus when nothing is left here. */
   memoBox: RefObject<HTMLTextAreaElement | null>;
 };
 
-/** What a memo leads to, right below the box it was written in. */
+/**
+ * What a memo leads to, right below the box it was written in. One page at a time: a result, what was
+ * stopped, or the suggestions without an answer. The others are behind a button with their number.
+ */
 export function AfterMemo({ tidies, memoBox, ...actions }: AfterMemoProps) {
-  const { suggestions, unreadable, error, reload, note } = actions.state;
-  const [isOpen, setIsOpen] = useState(false);
+  const { state } = actions;
+  const { suggestions, unreadable, error, reload, note, clearNote } = state;
+  const { waiting, stopped, results, lastAsked } = tidies;
+  /** The page that the user went to. */
+  const [chosen, setChosen] = useState<string>();
+  const [seen, setSeen] = useState(lastAsked);
+  if (lastAsked !== seen) {
+    setSeen(lastAsked);
+    setChosen(undefined);
+  }
   const part = useRef<HTMLDivElement>(null);
-  const passFocus = usePassFocus(part, () => memoBox.current);
+  const passFocus = usePassFocus(
+    part,
+    () => part.current!.querySelector<HTMLElement>("h2, .pending") ?? memoBox.current,
+  );
 
-  const count = suggestions.length - MAX_CARDS;
+  const suggestionsOf = (id: string) => suggestions.filter(({ memoId }) => memoId === id);
+  /** Nothing is left to tell once all it suggested has its answer. */
+  const isSpent = ({ id, todos, hasSuggestions }: TidyResult) =>
+    hasSuggestions && todos?.length === 0 && note?.memoId !== id && suggestionsOf(id).length === 0;
+  const pages = results.filter((result) => !isSpent(result)).map(({ id }) => id);
+  if (stopped.length > 0) pages.push(STOPPED);
+
+  const isTidying = waiting.length > 0;
+  const hasList = suggestions.length > 0 || note !== undefined;
+  const isThere = chosen === SUGGESTIONS ? hasList : chosen !== undefined && pages.includes(chosen);
+  if (chosen !== undefined && !isThere) setChosen(undefined);
+  const first = lastAsked !== undefined && pages.includes(lastAsked) ? lastAsked : pages[0];
+  const page = isThere ? chosen : isTidying ? undefined : first;
+  const result = results.find(({ id }) => id === page);
+  const others = pages.filter((other) => other !== page);
+
+  function close() {
+    if (page === STOPPED) tidies.closeStopped();
+    else if (result) tidies.close(result.id);
+    setChosen(undefined);
+    clearNote();
+  }
+
+  const next = others.length > 0 && (
+    <button
+      type="button"
+      className="quiet"
+      onClick={() => {
+        clearNote();
+        setChosen(pages[(pages.indexOf(page!) + 1) % pages.length]);
+      }}
+    >
+      {page ? "다른 결과" : "결과"} {others.length}개
+    </button>
+  );
+  const pending = suggestions.length > 0 && (
+    <button type="button" className="pending" onClick={() => setChosen(SUGGESTIONS)}>
+      확인할 제안 {suggestions.length}개
+    </button>
+  );
+  const shared = {
+    footer: next,
+    note: note && (
+      <p className="notice" role="status">
+        {note.text}
+      </p>
+    ),
+    onClose: close,
+  };
+
   return (
     <div ref={part} className="after-memo" {...passFocus}>
-      <TidyLines tidies={tidies} />
-      {note && (
-        <p className="line" role="status">
-          {note}
-        </p>
+      {(page || isTidying || pending) && (
+        <div className="area">
+          {isTidying && (
+            <div className="working">
+              <p role="status">
+                {waiting.length > 1 ? `메모 ${waiting.length}개를` : "메모를"} 정리하는 중입니다.
+              </p>
+              {!page && (next || pending)}
+            </div>
+          )}
+          {page === SUGGESTIONS && (
+            <Page key={page} title="확인할 제안" {...shared}>
+              <Suggestions suggestions={suggestions} actions={actions} />
+            </Page>
+          )}
+          {page === STOPPED && <StoppedPage key={page} tidies={tidies} {...shared} />}
+          {result && (
+            <ResultPage key={page} result={result} tidies={tidies} {...shared}>
+              <Suggestions suggestions={suggestionsOf(result.id)} actions={actions} />
+            </ResultPage>
+          )}
+          {!page && !isTidying && pending}
+        </div>
       )}
       {error !== undefined && <ErrorNotice error={error} onRetry={reload} />}
       {unreadable > 0 && (
-        <p className="line" role="status">
+        <p className="notice" role="status">
           읽지 못한 파일이 있어 제안이 빠졌을 수 있습니다.
-        </p>
-      )}
-      {suggestions.length > 0 && (
-        <ul className="cards" aria-label="메모에서 찾은 제안">
-          {(isOpen ? suggestions : suggestions.slice(0, MAX_CARDS)).map((suggestion) => (
-            <SuggestionCard key={suggestion.id} suggestion={suggestion} {...actions} />
-          ))}
-        </ul>
-      )}
-      {count > 0 && (
-        <p className="more">
-          <button
-            type="button"
-            className="quiet"
-            tabIndex={0}
-            aria-expanded={isOpen}
-            onClick={() => setIsOpen(!isOpen)}
-          >
-            다른 제안 {count}개
-          </button>
         </p>
       )}
     </div>
   );
 }
 
-/** How the tidies go. The user just wrote the last memo, and only the others need a name. */
-function TidyLines({ tidies }: { tidies: Tidies }) {
-  const { running, waiting, stopped, error, results, lastSaved } = tidies;
+type PageProps = {
+  title: string;
+  /** More about the title. */
+  text?: ReactNode;
+  isProblem?: boolean;
+  /** What became of the last suggestion. */
+  note?: ReactNode;
+  footer?: ReactNode;
+  onClose: () => void;
+  children?: ReactNode;
+};
+
+type Shared = Pick<PageProps, "note" | "footer" | "onClose">;
+
+function Page({ title, text, isProblem, note, footer, onClose, children }: PageProps) {
   return (
-    <>
-      {results.map((result) => (
-        <div key={result.id} className="line">
-          <p role={result.error === undefined ? "status" : "alert"}>
-            {result.title && result.id !== lastSaved && `‘${result.title}’ 메모: `}
-            {textOf(result)}
-          </p>
-          <div className="actions">
-            {result.canUndo ? (
-              <button type="button" aria-disabled={result.isBusy} onClick={() => void tidies.undo(result)}>
-                되돌리기
-              </button>
-            ) : (
-              result.error !== undefined && (
-                <button type="button" onClick={() => tidies.retry(result)}>
-                  다시 시도
-                </button>
-              )
-            )}
-            <button type="button" className="quiet" onClick={() => tidies.close(result.id)}>
-              닫기
-            </button>
-          </div>
+    <section className="page" aria-label="AI 정리 결과">
+      <div className="head">
+        <div role={isProblem ? "alert" : "status"}>
+          <h2 tabIndex={-1}>{title}</h2>
+          {text}
         </div>
-      ))}
-      {stopped.length > 0 && (
-        <div className="line">
-          <p role={error === undefined ? "status" : "alert"}>
-            {error === undefined
-              ? `지난번에 요청한 메모 ${stopped.length}개의 정리를 마치지 못했습니다.`
-              : notTidied(error, stopped.length)}
-          </p>
-          <div className="actions">
-            <button type="button" onClick={tidies.retryStopped}>
+        <button type="button" className="quiet" onClick={onClose}>
+          닫기
+        </button>
+      </div>
+      {children}
+      {note}
+      {footer && <div className="actions">{footer}</div>}
+    </section>
+  );
+}
+
+type ResultPageProps = Shared & {
+  result: TidyResult;
+  tidies: Tidies;
+  /** Its suggestions. */
+  children: ReactNode;
+};
+
+function ResultPage({ result, tidies, children, footer, ...shared }: ResultPageProps) {
+  const { todos, hasSuggestions, note, error, canUndo, isBusy } = result;
+  // After its undo there is nothing of it left.
+  const isApplied = todos !== undefined && note === undefined;
+  return (
+    <Page
+      {...shared}
+      title={titleOf(result)}
+      text={
+        <>
+          {error !== undefined && <p>{tidyMessage(error)}</p>}
+          {note && <p>{note}</p>}
+          {todos?.length === 0 && !hasSuggestions && <p>추가할 것을 찾지 못했습니다.</p>}
+        </>
+      }
+      isProblem={error !== undefined}
+      footer={
+        <>
+          {canUndo && (
+            <div className="undo">
+              <button type="button" aria-disabled={isBusy} onClick={() => void tidies.undo(result)}>
+                정리 취소
+              </button>
+              <p className="detail">추가한 할 일과 남은 제안을 지웁니다. 메모의 글은 그대로 둡니다.</p>
+            </div>
+          )}
+          {error !== undefined && !canUndo && (
+            <button type="button" onClick={() => tidies.retry(result)}>
               다시 시도
             </button>
-            <button type="button" className="quiet" onClick={tidies.closeStopped}>
-              닫기
-            </button>
-          </div>
-        </div>
-      )}
-      {running && (
-        <p className="line" role="status">
-          {waiting.length > 1 ? `메모 ${waiting.length}개를` : "메모를"} 정리하는 중입니다.
-        </p>
-      )}
+          )}
+          {footer}
+        </>
+      }
+    >
+      {isApplied && todos.length > 0 && <AddedTodos todos={todos} />}
+      {isApplied && children}
+    </Page>
+  );
+}
+
+function titleOf({ title, todos, note, error }: TidyResult): string {
+  const memo = title ? `‘${title}’ 메모` : "메모";
+  if (note) return title ? memo : "정리하지 않았습니다.";
+  if (error === undefined) return `${memo}를 정리했습니다.`;
+  // The tidy itself went well, and only its undo did not.
+  if (todos) return `${memo}의 정리를 취소하지 못했습니다.`;
+  if (errorCode(error) === "partlyApplied") return `${memo}를 끝까지 정리하지 못했습니다.`;
+  return `${memo}는 저장했지만 정리하지 못했습니다.`;
+}
+
+function StoppedPage({ tidies, footer, ...shared }: Shared & { tidies: Tidies }) {
+  const { stopped, stoppedTitles, error } = tidies;
+  const count = `메모 ${stopped.length}개`;
+  const names = stoppedTitles.slice(0, MAX_NAMES).map((title) => `‘${title}’`);
+  const more = stoppedTitles.length - names.length;
+  return (
+    <Page
+      {...shared}
+      title={error === undefined ? `${count}의 정리를 마치지 못했습니다.` : `${count}를 정리하지 못했습니다.`}
+      text={
+        <>
+          {names.length > 0 && (
+            <p>
+              {names.join(", ")}
+              {more > 0 && ` 외 ${more}개`}
+            </p>
+          )}
+          <p>
+            {error === undefined
+              ? "메모는 저장되어 있으며, ‘다시 시도’를 누르면 Claude에 보냅니다."
+              : `메모는 저장되어 있습니다. ${tidyMessage(error)}`}
+          </p>
+        </>
+      }
+      isProblem={error !== undefined}
+      footer={
+        <>
+          <button type="button" onClick={tidies.retryStopped}>
+            다시 시도
+          </button>
+          {footer}
+        </>
+      }
+    />
+  );
+}
+
+function AddedTodos({ todos }: { todos: AddedTodo[] }) {
+  return (
+    <Group title="추가한 할 일">
+      {todos.map(({ title, due }, index) => (
+        <li key={index} className="added-todo">
+          {title}
+          {due && <span className="detail"> {formatDue({ kind: "date", date: due })}까지</span>}
+        </li>
+      ))}
+    </Group>
+  );
+}
+
+type SuggestionsProps = { suggestions: Suggestion[]; actions: CardActions };
+
+function Suggestions({ suggestions, actions }: SuggestionsProps) {
+  const cards = (kind: Suggestion["kind"]) =>
+    suggestions
+      .filter((suggestion) => suggestion.kind === kind)
+      .map((suggestion) => (
+        <SuggestionCard key={suggestion.id} suggestion={suggestion} {...actions} />
+      ));
+  const [events, goals] = [cards("event"), cards("goal")];
+  return (
+    <>
+      {events.length > 0 && <Group title="캘린더에 넣을 일정">{events}</Group>}
+      {goals.length > 0 && <Group title="계획할 목표">{goals}</Group>}
     </>
   );
 }
 
-function textOf({ todos, note, error }: TidyResult): string {
-  if (note) return note;
-  if (error !== undefined) {
-    // The tidy itself went well, and only its undo did not.
-    return todos !== undefined ? tidyMessage(error) : notTidied(error, 1);
-  }
-  return todos ? `할 일 ${todos}개를 추가했습니다.` : "추가할 것을 찾지 못했습니다.";
-}
-
-function notTidied(error: unknown, count: number): string {
-  const what = count > 1 ? `메모는 모두 저장했지만 ${count}개를` : "메모는 저장했지만";
-  return `${what} 정리하지 못했습니다. ${tidyMessage(error)}`;
+function Group({ title, children }: { title: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    <div className="group">
+      <h3 id={id}>{title}</h3>
+      <ul aria-labelledby={id}>{children}</ul>
+    </div>
+  );
 }

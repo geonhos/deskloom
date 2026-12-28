@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { opensKeyboard } from "./keys.ts";
 
 /** The screens, in the order of their tabs. */
 export const VIEWS = { main: "메인", agenda: "일정·할 일", goals: "목표", memos: "메모" };
@@ -17,11 +18,6 @@ type Options = {
 
 const isShown = (element: Element | null | undefined) =>
   !!element?.isConnected && !element.closest("[hidden]");
-
-/** With a finger, the focus would open the keyboard. */
-const opensKeyboard = (element: HTMLElement) =>
-  element.matches("input:not([type=checkbox]), textarea") &&
-  window.matchMedia("(pointer: coarse)").matches;
 
 export const idOf = (view: View) => `view-${view}`;
 

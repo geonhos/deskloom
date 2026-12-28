@@ -1,24 +1,131 @@
-.after-memo .line {
+.after-memo > * {
+  margin-top: 16px;
+}
+
+.after-memo .area {
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  background: var(--bg-surface);
+}
+
+.after-memo .working {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  column-gap: 16px;
-  min-height: 32px;
-  margin-top: 8px;
+  gap: 0 16px;
+  min-height: 48px;
+  padding: 4px 16px;
 }
 
-.after-memo .line p {
-  flex: 1 1 200px;
+.after-memo .working p {
+  padding: 8px 0;
+}
+
+/* The text of the button ends, or starts, where the lines do. */
+.after-memo .working button {
+  margin: 0 -12px;
+}
+
+.after-memo .page {
+  padding: 8px 16px;
+}
+
+.after-memo .working + .page {
+  border-top: 1px solid var(--border-hairline);
+}
+
+.after-memo .head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.after-memo .head > div {
   min-width: 0;
+  padding: 6px 0;
 }
 
-/* A reason is longer than a result, and gets a line of its own in a narrow window. */
-.after-memo .line p[role="alert"] {
-  flex-basis: 260px;
+.after-memo .head p {
+  margin-top: 4px;
 }
 
-.after-memo .line .actions {
-  gap: 4px;
-  margin: 0 0 0 auto;
+/* The text of the button ends where the lines end. */
+.after-memo .head > button {
+  flex: none;
+  margin-right: -12px;
+}
+
+.after-memo .group {
+  margin-top: 12px;
+}
+
+.after-memo .added-todo {
+  padding: 4px 0;
+}
+
+.after-memo .card:last-child {
+  border-bottom: 0;
+}
+
+.after-memo .page > .actions {
+  justify-content: flex-start;
+  margin: 8px 0;
+}
+
+.after-memo .page > .actions:empty {
+  display: none;
+}
+
+.after-memo .page > .actions > .quiet {
+  margin-left: auto;
+}
+
+.after-memo .undo {
+  display: flex;
+  flex: 1 1 260px;
+  align-items: center;
+  gap: 12px;
+}
+
+.after-memo .undo button {
+  flex: none;
+}
+
+.after-memo .pending {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 48px;
+  padding: 0 16px;
+  border: 0;
+  background: none;
+}
+
+.after-memo .pending::after {
+  color: var(--text-muted);
+  content: "›" / "";
+}
+
+.after-memo .working .pending {
+  width: auto;
+  height: 40px;
+  padding: 0 12px;
+}
+
+.after-memo .working .pending::after {
+  margin-left: 8px;
+}
+
+@media (pointer: coarse) {
+  .after-memo button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .after-memo .head > div {
+    padding-top: 12px;
+  }
 }

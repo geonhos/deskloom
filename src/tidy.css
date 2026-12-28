@@ -43,6 +43,33 @@
   gap: 8px;
   min-height: 32px;
   margin-top: 16px;
+  scroll-margin-bottom: calc(max(var(--keyboard, 0px), var(--tabs)) + 16px);
+}
+
+.tidy > .detail {
+  margin-top: 8px;
+}
+
+.tidy .more {
+  margin: 0 auto 0 -12px;
+}
+
+.tidy .undo {
+  display: flex;
+  flex: 1 0 100%;
+  align-items: center;
+  gap: 12px;
+}
+
+.tidy .undo button {
+  flex: none;
+}
+
+@media (pointer: coarse) {
+  .tidy button,
+  .tidy label {
+    min-height: 44px;
+  }
 }
 
 .tidy label {

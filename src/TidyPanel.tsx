@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type SyntheticEvent } from "react";
 import { errorCode } from "./calendar.ts";
 import { Consent } from "./Consent.tsx";
 import { formatDue } from "./dates.ts";
+import { ignoreHeldKey } from "./keys.ts";
 import type { Memo } from "./memos.ts";
 import {
   aiState,
@@ -77,7 +78,10 @@ function Panel(props: TidyPanelProps) {
   const [isAsking, setIsAsking] = useState(false);
   const [takenBack, setTakenBack] = useState<Outcome & { stopCodes: string[] }>();
   const [isTakingBack, setIsTakingBack] = useState(false);
+  const [isMoreOpen, setIsMoreOpen] = useState(false);
   const tidyButton = useRef<HTMLButtonElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const options = useRef<HTMLDivElement>(null);
   /** What the user pressed last, if it can go away and take the focus with it. */
   const pressed = useRef<Element>(undefined);
 
@@ -112,11 +116,21 @@ function Panel(props: TidyPanelProps) {
     };
   }, [run, id, reload]);
 
+  // They open below what the user pressed, which can be the end of the screen.
+  const showOptions = () => options.current?.scrollIntoView({ block: "nearest" });
+  useEffect(() => {
+    if (run?.isTidy && run.from === "panel") showOptions();
+  }, [run]);
+  useEffect(() => {
+    if (isMoreOpen) showOptions();
+  }, [isMoreOpen]);
+
   // After each render, because only that takes something away. A user who went elsewhere stays there.
   useEffect(() => {
-    if (!pressed.current || pressed.current.isConnected || !tidyButton.current) return;
+    const next = tidyButton.current ?? moreButton.current;
+    if (!pressed.current || pressed.current.isConnected || !next) return;
     pressed.current = undefined;
-    if (document.activeElement === document.body) tidyButton.current.focus({ preventScroll: true });
+    if (document.activeElement === document.body) next.focus({ preventScroll: true });
   });
 
   /** Runs an action that changes the memo's file, on the saved text. One at a time, and not while
@@ -204,10 +218,16 @@ function Panel(props: TidyPanelProps) {
 
   const cancel = passFocus(() => setIsAsking(false));
 
+  /** So that the options stay as they are when a tidy ends that showed them. */
+  const keepMore = () => setIsMoreOpen(true);
+
   const isBusy = run !== undefined || isTakingBack;
   const canTidy = data !== undefined && !data.excluded && body.trim() !== "";
   // The notice about what stopped a tidy already says so.
   const isStopped = takenBack?.stopCodes.includes(errorCode(outcome?.error) ?? "");
+  // What stops a tidy, or takes back half of one, is in sight while it is needed.
+  const needsMore = run?.isTidy || errorCode(outcome?.error) === "partlyApplied";
+  const isMoreShown = isMoreOpen || needsMore;
   const failure = error ?? takenBack?.error ?? (isStopped ? undefined : outcome?.error);
 
   return (
@@ -231,7 +251,7 @@ function Panel(props: TidyPanelProps) {
       {run?.isTidy && (
         <p className="notice" role="status">
           Claude가 정리하는 중입니다. 계속 적어도 되지만, 그동안 저장한 글이 바뀌면 결과를 반영하지
-          않습니다.
+          않습니다. 중단하려면 아래에서 ‘AI에 보내지 않기’를 선택하십시오.
         </p>
       )}
       {takenBack?.done && (
@@ -271,12 +291,23 @@ function Panel(props: TidyPanelProps) {
       )}
       {data && (
         <>
-          {(data.canUndo || ai?.available) && (
+          {data.excluded && <p className="detail">AI에 보내지 않는 메모입니다.</p>}
+          {(!needsMore || ai?.available) && (
             <div className="actions">
-              {data.canUndo && (
-                <button type="button" aria-disabled={isBusy} onClick={passFocus(undo)}>
-                  정리 되돌리기
-                </button>
+              {!needsMore && (
+                <div className="more">
+                  <button
+                    ref={moreButton}
+                    type="button"
+                    className="quiet"
+                    tabIndex={0}
+                    aria-expanded={isMoreShown}
+                    onKeyDown={ignoreHeldKey}
+                    onClick={() => setIsMoreOpen(!isMoreOpen)}
+                  >
+                    더 보기
+                  </button>
+                </div>
               )}
               {ai?.available && (
                 <button
@@ -292,22 +323,35 @@ function Panel(props: TidyPanelProps) {
             </div>
           )}
           {isAsking && <Consent onAgree={passFocus(() => tidy(true))} onCancel={cancel} />}
-          <div className="options">
-            <label>
-              <input
-                type="checkbox"
-                checked={data.excluded}
-                aria-disabled={isTakingBack || (isBusy && !run?.isTidy)}
-                onChange={(event) => exclude(event.target.checked)}
-              />
-              AI에 보내지 않기
-            </label>
-            {data.consent && (
-              <button type="button" aria-disabled={isTakingBack} onClick={passFocus(withdraw)}>
-                AI 전송 동의 철회
-              </button>
-            )}
-          </div>
+          {isMoreShown && (
+            <div ref={options} className="options" onFocus={keepMore} onClickCapture={keepMore}>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={data.excluded}
+                  aria-disabled={isTakingBack || (isBusy && !run?.isTidy)}
+                  onChange={(event) => exclude(event.target.checked)}
+                />
+                AI에 보내지 않기
+              </label>
+              {data.consent && (
+                <button type="button" aria-disabled={isTakingBack} onClick={passFocus(withdraw)}>
+                  AI 전송 동의 철회
+                </button>
+              )}
+              {data.canUndo && (
+                <div className="undo">
+                  <button type="button" aria-disabled={isBusy} onClick={passFocus(undo)}>
+                    정리 취소
+                  </button>
+                  <p className="detail">
+                    추가한 할 일과 남은 제안을 지우고, 제목·분류·요약을 정리하기 전으로 바꿉니다. 메모의 글과
+                    직접 바꾼 할 일은 그대로 둡니다.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
         </>
       )}
     </section>

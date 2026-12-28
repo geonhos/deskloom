@@ -17,6 +17,11 @@ export function submitOnEnter(event: KeyboardEvent<HTMLInputElement>) {
 export const mayMoveFocus = (part: Element | null | undefined) =>
   document.activeElement === document.body || !!part?.contains(document.activeElement);
 
+/** Whether the focus would open the on-screen keyboard, which nobody asked for. */
+export const opensKeyboard = (element: HTMLElement) =>
+  element.matches("input:not([type=checkbox]), textarea") &&
+  window.matchMedia("(pointer: coarse)").matches;
+
 /** Runs `action` on the key, except while the Korean input method is still composing a syllable. */
 export function onKey(isKey: (event: KeyboardEvent) => boolean, action: () => void) {
   return (event: KeyboardEvent) => {

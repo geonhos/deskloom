@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { errorCode } from "./calendar.ts";
 import { listMemos, titleOf, type Memo } from "./memos.ts";
 import { listSuggestions } from "./suggestions.ts";
-import { memoOfFailure, tidyMemo, tidyState, undoTidy } from "./tidy.ts";
+import { memoOfFailure, tidyMemo, tidyState, undoTidy, type AddedTodo } from "./tidy.ts";
 import type { MemoChange } from "./TidyPanel.tsx";
 import { onRunStart, runOf, startRun, tidied, undone } from "./tidyRuns.ts";
 
@@ -44,8 +44,9 @@ type Unfinished = {
 export type TidyResult = {
   id: string;
   title?: string;
-  /** How many todos it added. */
-  todos?: number;
+  todos?: AddedTodo[];
+  /** It also led to suggestions. */
+  hasSuggestions?: boolean;
   /** What to say in place of that: what the undo did, or that the consent is gone. */
   note?: string;
   error?: unknown;
@@ -89,9 +90,9 @@ export function useTidies(
   }));
   // What `unfinished` is after the changes so far.
   const latest = useRef(unfinished);
-  const [running, setRunning] = useState<Memo>();
   const [results, setResults] = useState<TidyResult[]>([]);
-  const [lastSaved, setLastSaved] = useState<string>();
+  /** The memo that the user saved or tried again last. */
+  const [lastAsked, setLastAsked] = useState<string>();
   const isWorking = useRef(false);
   const isMounted = useRef(false);
 
@@ -111,8 +112,13 @@ export function useTidies(
 
   const close = (id: string) => setResults((all) => all.filter((result) => result.id !== id));
 
+  /** A new one for the same memo takes its place. */
   const put = (result: TidyResult) =>
-    setResults((all) => [...all.filter((other) => other.id !== result.id), result]);
+    setResults((all) =>
+      all.some(({ id }) => id === result.id)
+        ? all.map((other) => (other.id === result.id ? result : other))
+        : [...all, result],
+    );
 
   useEffect(() => {
     isMounted.current = true;
@@ -196,25 +202,20 @@ export function useTidies(
     const call = tidyMemo(id, revision);
     const outcome = call.then(tidied, (error: unknown) => ({ error }));
     startRun(id, { isTidy: true, from: "home", outcome });
-    setRunning(memo);
     try {
       const { memo: changed, todos } = await call;
       onTidied({ from: revision, memo: changed });
       const title = titleOf(changed.title, changed.body);
-      // The suggestions speak for themselves.
-      const isSuggesting =
-        todos.length === 0 &&
-        (await listSuggestions().then(
-          ({ suggestions }) => suggestions.some(({ memoId }) => memoId === id),
-          () => false,
-        ));
-      if (!isSuggesting) put({ id, title, todos: todos.length, canUndo: todos.length > 0 });
+      // Asked here, because the list on screen can be older than the tidy.
+      const hasSuggestions = await listSuggestions().then(
+        ({ suggestions }) => suggestions.some(({ memoId }) => memoId === id),
+        () => false,
+      );
+      put({ id, title, todos, hasSuggestions, canUndo: todos.length > 0 });
     } catch (error) {
       const changed = memoOfFailure(error);
       onTidied(changed && { from: revision, memo: changed });
       await fail(id, memo, error);
-    } finally {
-      setRunning(undefined);
     }
   }
 
@@ -244,13 +245,15 @@ export function useTidies(
 
   /** A memo of the box was saved. */
   function saved(memo: Memo, wantsTidy: boolean) {
-    setLastSaved(memo.id);
-    setResults([]);
+    setLastAsked(memo.id);
+    // What failed stays until the user closes it or tries again.
+    setResults((all) => all.filter(({ error }) => error !== undefined));
     if (wantsTidy) void start([memo.id]);
   }
 
   function retry({ id }: TidyResult) {
     close(id);
+    setLastAsked(id);
     if (!latest.current.waiting.includes(id)) void start([id]);
   }
 
@@ -278,16 +281,25 @@ export function useTidies(
     }
   }
 
+  const stopped = unfinished.stopped.filter(isShown);
   return {
     ...unfinished,
-    stopped: unfinished.stopped.filter(isShown),
-    running,
+    stopped,
+    /** Of those that are listed. */
+    stoppedTitles: stopped.flatMap((id) => {
+      const memo = onlyOne(memos ?? [], id);
+      return memo ? [titleOf(memo.title, memo.body)] : [];
+    }),
     results: results.filter(({ id }) => isShown(id)),
-    lastSaved,
+    lastAsked,
     saved,
     offer,
     retry,
-    retryStopped: () => void start(latest.current.stopped.filter(isShown)),
+    retryStopped: () => {
+      const ids = latest.current.stopped.filter(isShown);
+      setLastAsked(ids[0]);
+      void start(ids);
+    },
     closeStopped: () => {
       const { stopped } = latest.current;
       change({ ...latest.current, stopped: stopped.filter((id) => !isShown(id)) });

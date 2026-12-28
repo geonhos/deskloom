@@ -161,7 +161,8 @@ test("nothing is sent if the consent cannot be stored", async () => {
 
 test("a tidy shows what it did, and can be undone", async () => {
   await open();
-  expect(findButton("정리 되돌리기")).toBeUndefined();
+  await click("더 보기");
+  expect(findButton("정리 취소")).toBeUndefined();
   await click("AI 정리");
   expect(changes).toEqual([{ from: "saved", memo: text(id, "tidied") }]);
   const terms = [...document.querySelectorAll("dd")].map((term) => term.textContent);
@@ -170,13 +171,45 @@ test("a tidy shows what it did, and can be undone", async () => {
   expect(items).toEqual(["치과 가기 3월 11일까지"]);
 
   keptTodos = 1;
-  await click("정리 되돌리기");
+  await click("정리 취소");
   expect(calls.at(-1)).toEqual(["undo_tidy", { id, revision: "saved" }]);
   expect(changes.at(-1)).toEqual({ from: "saved", memo: text(id, "undone") });
-  expect(shown()).toContain("정리를 되돌렸습니다. 직접 바꾼 할 일 1개는 그대로 두었습니다.");
+  expect(shown()).toContain("정리를 취소했습니다. 직접 바꾼 할 일 1개는 그대로 두었습니다.");
   expect(shown()).not.toContain("치과 가기");
   expect(shown()).not.toContain("건강");
-  expect(findButton("정리 되돌리기")).toBeUndefined();
+  expect(findButton("정리 취소")).toBeUndefined();
+});
+
+const labels = () => [...document.querySelectorAll("button, label")].map((control) => control.textContent);
+
+test("everything but AI 정리 is behind 더 보기", async () => {
+  state.canUndo = true;
+  await open();
+  expect(labels()).toEqual(["더 보기", "AI 정리"]);
+  await click("더 보기");
+  expect(labels()).toEqual(["더 보기", "AI 정리", "AI에 보내지 않기", "AI 전송 동의 철회", "정리 취소"]);
+  await click("더 보기");
+  expect(labels()).toEqual(["더 보기", "AI 정리"]);
+  expect(calls).toEqual([]);
+});
+
+test("what stops a tidy is there without a press while it runs, and what undoes half of one after it", async () => {
+  held = [];
+  await open();
+  await click("AI 정리");
+  expect(labels()).toEqual(["정리하는 중", "AI에 보내지 않기", "AI 전송 동의 철회"]);
+
+  state.canUndo = true;
+  failure = { command: "tidy_memo", code: "partlyApplied" };
+  await act(async () => held!.shift()!());
+  expect(labels()).toContain("정리 취소");
+});
+
+test("an excluded memo says so without 더 보기", async () => {
+  state.excluded = true;
+  await open();
+  expect(labels()).toEqual(["더 보기", "AI 정리"]);
+  expect(shown()).toContain("AI에 보내지 않는 메모입니다.");
 });
 
 test("nothing happens if the text could not be saved first", async () => {
@@ -220,7 +253,7 @@ test.each([
     expect(shown()).not.toContain("정리했습니다.");
     expect(shown()).not.toContain("치과");
     expect(shown()).not.toContain("건강");
-    expect(findButton("정리 되돌리기")).toBeUndefined();
+    expect(findButton("정리 취소")).toBeUndefined();
     await open();
   }
   expect(shown()).toContain("치과 가기");
@@ -231,6 +264,7 @@ test.each([
 
 test("an excluded memo cannot be tidied until it is included again", async () => {
   await open();
+  await click("더 보기");
   await act(async () => checkbox().click());
   expect(calls).toEqual([["set_excluded_from_ai", { id, revision: "saved", excluded: true }]]);
   expect(changes).toEqual([{ from: "saved", memo: text(id, "marked") }]);
@@ -247,6 +281,7 @@ test("an excluded memo cannot be tidied until it is included again", async () =>
 
 test("after the consent is withdrawn, the next tidy asks again", async () => {
   await open();
+  await click("더 보기");
   await click("AI 전송 동의 철회");
   expect(calls).toEqual([["set_ai_consent", { consent: false }]]);
   expect(shown()).toContain("동의를 철회했습니다.");
@@ -369,6 +404,7 @@ test("an exclusion that fails, which is told, or is cancelled does not stop the 
 test("a withdrawal that fails is told, and can be tried again", async () => {
   failure = { command: "set_ai_consent", code: "io" };
   await open();
+  await click("더 보기");
   await click("AI 전송 동의 철회");
   expect(alerts()).toEqual([expect.stringContaining("파일을 읽거나 쓰지 못했습니다.")]);
   expect(shown()).not.toContain("동의를 철회했습니다.");
@@ -380,11 +416,12 @@ test("a withdrawal that fails is told, and can be tried again", async () => {
 
 test.each([
   ["tidy_memo", "partlyApplied", "AI 정리"],
-  ["undo_tidy", "io", "정리 되돌리기"],
+  ["undo_tidy", "io", "정리 취소"],
 ])("a failed %s that changed the file hands over the memo before it shows the error", async (command, code, label) => {
   state.canUndo = true;
   failure = { command, code, memo: text(id, "partly") };
   await open();
+  await click("더 보기");
   onChange = () => expect(alerts()).toEqual([]);
   await click(label);
   expect(changes).toEqual([{ from: "saved", memo: text(id, "partly") }]);
@@ -393,7 +430,7 @@ test.each([
 
 test.each([
   ["동의하고 정리", false],
-  ["정리 되돌리기", true],
+  ["정리 취소", true],
   ["AI 전송 동의 철회", true],
 ])("the focus goes from %s to the tidy button, unless the user went elsewhere", async (label, consent) => {
   const editor = document.body.appendChild(document.createElement("textarea"));
@@ -401,6 +438,7 @@ test.each([
     state = { ...EMPTY, consent, canUndo: true };
     await open(text(id, `read-${goesElsewhere}`));
     if (!consent) await click("AI 정리");
+    if (!findButton(label)) await click("더 보기");
     const button = findButton(label)!;
     button.focus();
     await act(async () => {
@@ -449,8 +487,8 @@ test.each([
   ["alreadyRunning", "이 메모를 이미 정리하는 중입니다."],
   ["partlyApplied", "할 일을 모두 추가하지는 못했습니다."],
   ["conflict", "그사이 메모가 바뀌어 반영하지 않았습니다."],
-  ["newerRecord", "더 나중에 정리한 기록이 있어 되돌리지 않았습니다."],
-  ["nothingToUndo", "되돌릴 정리가 없습니다."],
+  ["newerRecord", "더 나중에 정리한 기록이 있어 취소하지 않았습니다."],
+  ["nothingToUndo", "취소할 정리가 없습니다."],
   ["memoMissing", "메모 파일을 찾지 못했습니다."],
   ["duplicateId", "같은 ID를 가진 메모 파일이 여러 개라 처리하지 않았습니다."],
   ["notUtf8", "UTF-8이 아닌 파일이 있어 처리하지 못했습니다."],
@@ -472,8 +510,9 @@ test("where Claude cannot run nothing can be sent, but the rest of the panel sta
   await open();
   expect(findButton("AI 정리")).toBeUndefined();
   expect(shown()).toContain("내일 치과에 간다.");
+  await click("더 보기");
   await act(async () => checkbox().click());
   expect(calls.at(-1)).toEqual(["set_excluded_from_ai", { id, revision: "saved", excluded: true }]);
-  await click("정리 되돌리기");
+  await click("정리 취소");
   expect(calls.map(([command]) => command)).toEqual(["set_excluded_from_ai", "undo_tidy"]);
 });
