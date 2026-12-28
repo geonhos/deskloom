@@ -31,10 +31,6 @@
   padding: 8px 16px;
 }
 
-.after-memo .working + .page {
-  border-top: 1px solid var(--border-hairline);
-}
-
 .after-memo .head {
   display: flex;
   align-items: flex-start;
@@ -82,17 +78,6 @@
   margin-left: auto;
 }
 
-.after-memo .undo {
-  display: flex;
-  flex: 1 1 260px;
-  align-items: center;
-  gap: 12px;
-}
-
-.after-memo .undo button {
-  flex: none;
-}
-
 .after-memo .pending {
   display: flex;
   align-items: center;
@@ -109,14 +94,9 @@
   content: "›" / "";
 }
 
-.after-memo .working .pending {
-  width: auto;
-  height: 40px;
-  padding: 0 12px;
-}
-
-.after-memo .working .pending::after {
-  margin-left: 8px;
+.after-memo .area > * + * {
+  border-top: 1px solid var(--border-hairline);
+  border-radius: 0;
 }
 
 @media (pointer: coarse) {

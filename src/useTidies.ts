@@ -44,11 +44,14 @@ type Unfinished = {
 export type TidyResult = {
   id: string;
   title?: string;
+  /** What it added, unless it failed or was undone. */
   todos?: AddedTodo[];
-  /** It also led to suggestions. */
+  /** Whether it also led to suggestions, if that could be read. */
   hasSuggestions?: boolean;
-  /** What to say in place of that: what the undo did, or that the consent is gone. */
-  note?: string;
+  /** What its undo did. */
+  undone?: string;
+  /** How many memos were not sent, because the consent is gone. */
+  unsentCount?: number;
   error?: unknown;
   /** There is something to undo, also after a tidy that stopped halfway. */
   canUndo?: boolean;
@@ -208,8 +211,9 @@ export function useTidies(
       const title = titleOf(changed.title, changed.body);
       // Asked here, because the list on screen can be older than the tidy.
       const hasSuggestions = await listSuggestions().then(
-        ({ suggestions }) => suggestions.some(({ memoId }) => memoId === id),
-        () => false,
+        ({ suggestions, unreadable }) =>
+          suggestions.some(({ memoId }) => memoId === id) || (unreadable > 0 ? undefined : false),
+        () => undefined,
       );
       put({ id, title, todos, hasSuggestions, canUndo: todos.length > 0 });
     } catch (error) {
@@ -225,9 +229,7 @@ export function useTidies(
     if (code === "noConsent") {
       // A later consent is not about those that wait.
       change({ ...latest.current, waiting: [] });
-      const count = waiting.length > 1 ? `메모 ${waiting.length}개를` : "이 메모를";
-      const note = `AI 전송에 동의하지 않은 상태라 ${count} 정리하지 않았습니다. 메모는 저장되어 있습니다.`;
-      return put({ id, note });
+      return put({ id: waiting.at(-1) ?? id, unsentCount: waiting.length });
     }
     if (TAKEN_OUT.includes(code)) return;
     if (NOT_LISTED.includes(code)) return setAside(id);
@@ -246,8 +248,10 @@ export function useTidies(
   /** A memo of the box was saved. */
   function saved(memo: Memo, wantsTidy: boolean) {
     setLastAsked(memo.id);
-    // What failed stays until the user closes it or tries again.
-    setResults((all) => all.filter(({ error }) => error !== undefined));
+    // What was not done stays until the user closes it or tries again.
+    setResults((all) =>
+      all.filter(({ error, unsentCount }) => error !== undefined || unsentCount !== undefined),
+    );
     if (wantsTidy) void start([memo.id]);
   }
 
@@ -273,7 +277,7 @@ export function useTidies(
     try {
       const { memo } = await call;
       onTidied({ from, memo });
-      put({ id, title: result.title, note: undone(await call).done });
+      put({ id, title: result.title, undone: undone(await call).done });
     } catch (error) {
       const changed = memoOfFailure(error);
       onTidied(changed && { from, memo: changed });

@@ -24,6 +24,7 @@ import {
   untoldOf,
   type Outcome,
 } from "./tidyRuns.ts";
+import { UndoTidy } from "./UndoTidy.tsx";
 import { useLoad } from "./useLoad.ts";
 import "./tidy.css";
 
@@ -339,17 +340,7 @@ function Panel(props: TidyPanelProps) {
                   AI 전송 동의 철회
                 </button>
               )}
-              {data.canUndo && (
-                <div className="undo">
-                  <button type="button" aria-disabled={isBusy} onClick={passFocus(undo)}>
-                    정리 취소
-                  </button>
-                  <p className="detail">
-                    추가한 할 일과 남은 제안을 지우고, 제목·분류·요약을 정리하기 전으로 바꿉니다. 메모의 글과
-                    직접 바꾼 할 일은 그대로 둡니다.
-                  </p>
-                </div>
-              )}
+              {data.canUndo && <UndoTidy isBusy={isBusy} onUndo={passFocus(undo)} />}
             </div>
           )}
         </>

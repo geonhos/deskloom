@@ -674,17 +674,19 @@ test.each([
   await release();
   held = undefined;
   failures = {};
-  const before = [done("치과"), allFailed(1)];
+  // The memo that was asked for last comes first.
+  const before = [allFailed(1), done("치과")];
   expect(await pages()).toEqual(before);
 
   const files = memos;
   await list(files, hide("장보기"));
-  expect(await pages()).toEqual(before.slice(0, 1));
-  await list(files, hide("치과"));
   expect(await pages()).toEqual(before.slice(1));
+  await list(files, hide("치과"));
+  expect(await pages()).toEqual(before.slice(0, 1));
   expect(below()).toContain("사용 한도");
   await list(files);
   expect(await pages()).toEqual(before);
+  await turn();
   await click("정리 취소");
   expect(called("undo_tidy")).toHaveLength(1);
   await turn();
@@ -710,9 +712,11 @@ test.each([
   expect(await pages()).toEqual([other]);
 
   await list([...memos, file]);
-  expect(await pages()).toEqual([other, interrupted(1)]);
+  // The memo that was asked for last comes first.
+  const isLast = text === "장보기";
+  expect(await pages()).toEqual(isLast ? [interrupted(1), other] : [other, interrupted(1)]);
   expect(sent()).toEqual(before);
-  await turn();
+  if (!isLast) await turn();
   await click("다시 시도");
   expect(sent()).toEqual(after);
 });
@@ -1197,6 +1201,112 @@ test("a result lists what came of its memo in groups, and closing it leaves the 
   expect(called("dismiss_suggestion")).toEqual([]);
   await restart();
   expect(below()).toBe("확인할 제안 3개");
+});
+
+const ofAnother = () => ({ ...event("old", "회의"), memoId: "other" });
+
+test.each<[string, string, () => Promise<unknown>]>([
+  [
+    "a stopped tidy after a restart",
+    interrupted(1),
+    async () => {
+      held = { commands: ["tidy_memo"], answers: [] };
+      await ask("치과");
+      await restart();
+    },
+  ],
+  ["a usage limit", allFailed(1), () => ((failures = { tidy_memo: "usageLimit" }), ask("치과"))],
+  ["a timeout of one memo", failed("치과"), () => ((failures = { tidy_memo: "timeout" }), ask("치과"))],
+  [
+    "the result of another memo",
+    done("치과"),
+    () => ((found = { todos: 1, suggestions: [event("e", "진료")] }), ask("치과")),
+  ],
+])("%s leaves a way to the suggestions of other memos, and a way back", async (_, title, prepare) => {
+  suggestions = [ofAnother()];
+  await open();
+  await prepare();
+  failures = {};
+  const before = below();
+  expect(lines()).toEqual([title]);
+  expect(cards()).not.toContain("회의");
+
+  const way = find(".after-memo .pending")[0];
+  way.focus();
+  await act(async () => way.click());
+  expect(cards()).toContain("회의");
+  await click("닫기");
+  expect(below()).toBe(before);
+
+  // Also once the last one there has its answer.
+  await act(async () => find(".after-memo .pending")[0].click());
+  while (cards().length > 0) await click(`${cards()[0]} 넘기기`);
+  expect(lines()).toEqual([title]);
+  if (title !== done("치과")) expect(button("다시 시도")).toBeDefined();
+});
+
+test("a running tidy hides neither a finished result nor the suggestions of other memos", async () => {
+  suggestions = [ofAnother()];
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await ask("장보기");
+  await release();
+  expect(lines()).toEqual([WORKING]);
+  expect(button("결과 1개")).toBeDefined();
+  expect(button("확인할 제안 1개")).toBeDefined();
+});
+
+test("a stopped tidy of the memo that was asked for last comes before an older result", async () => {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await ask("장보기");
+  await release();
+  failures = { tidy_memo: "usageLimit" };
+  await release();
+  expect(lines()).toEqual([allFailed(1)]);
+  expect(await pages()).toEqual([allFailed(1), done("치과")]);
+});
+
+test("what 정리 취소 does is told in full, and in the same words in the panel", async () => {
+  await open();
+  await ask("치과");
+  const text = find(".after-memo .undo .detail")[0].textContent;
+  expect(text).toBe(
+    "추가한 할 일과 남은 제안을 지우고, 제목·분류·요약을 정리 전으로 바꿉니다. 메모의 글과 직접 바꾼 것은 그대로 둡니다.",
+  );
+  await click("메모");
+  await act(async () => row("치과").click());
+  await click("더 보기");
+  expect(find(".tidy .undo .detail")[0].textContent).toBe(text);
+});
+
+test("suggestions that cannot be read are not said to be none", async () => {
+  found = { todos: 0, suggestions: [event("e", "치과")] };
+  await open();
+  failures = { list_suggestions: "io" };
+  await ask("치과");
+  expect(lines()).toEqual([done("치과")]);
+  expect(below()).toContain("추가한 할 일은 없습니다.");
+  expect(below()).not.toContain("찾지 못했습니다");
+  failures = {};
+  await focusWindow();
+  expect(cards()).toEqual(["치과"]);
+  expect(below()).not.toContain("추가한 할 일은 없습니다.");
+});
+
+test("that the consent is gone is told until it is closed, also after another memo is saved", async () => {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await ask("장보기");
+  ai = { ...ai, consent: false };
+  await release();
+  await save("운동");
+  expect(below()).toContain("메모 2개를 정리하지 않았습니다.");
+  await click("닫기");
+  expect(below()).toBe("");
 });
 
 test("a result with only suggestions goes once the last has its answer and the user goes on", async () => {
