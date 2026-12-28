@@ -335,7 +335,7 @@ test.each([
     { ...plain, id: "r", due: null, day: null, ...flags, later: false },
     { ...plain, id: "s", due: { kind: "date", date: LATER }, day: LATER, ...flags },
   ];
-  goals = [{ id: "g", title: "집 정리", end: LATER, tasks: [], weeks: [], hoursPerWeek: null, notes: null }];
+  goals = [{ id: "g", title: "집 정리", end: LATER, tasks: [], weeks: [] }];
   await act(async () => void window.dispatchEvent(new Event("focus")));
   await click(button("집 정리"));
   const shownTitle = () =>
@@ -357,7 +357,7 @@ test.each([
 
 test("a found todo gets the focus from a goal that was opened from a task", async () => {
   todos = [{ id: "t", revision: "1", title: "우유", due: null, ...flags, later: false }];
-  goals = [{ id: "g", title: "집 정리", end: LATER, tasks: [], weeks: [], hoursPerWeek: null, notes: null }];
+  goals = [{ id: "g", title: "집 정리", end: LATER, tasks: [], weeks: [] }];
   tasks = [{ id: "k", goalId: "g", goalTitle: "집 정리", week: "2026-03-09", title: "책장", done: false, carriedOver: false }];
   await act(async () => void window.dispatchEvent(new Event("focus")));
   await click(button("책장"));

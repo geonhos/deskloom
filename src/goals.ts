@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { AI_MESSAGES } from "./ai.ts";
 import { errorCode } from "./calendar.ts";
 import type { Week } from "./dates.ts";
+import type { WebSource } from "./web.ts";
 
 // These types mirror the goal commands in src-tauri/src/goal_commands.rs.
 
@@ -9,8 +10,6 @@ export type GoalDetails = {
   title: string;
   /** The last day, `YYYY-MM-DD`. */
   end: string;
-  hoursPerWeek: number | null;
-  notes: string | null;
 };
 
 export type NewTask = {
@@ -44,6 +43,10 @@ export type TodayGoalTaskList = { tasks: TodayGoalTask[]; unreadable: number };
 export type Proposal = {
   weeks: Week[];
   tasks: NewTask[];
+  /** The pages that the plan is based on, official ones first. Can be empty. */
+  sources: WebSource[];
+  /** Whether a search returned a page, also if it is not in `sources`. */
+  foundPages: boolean;
   /** The tasks of the saved goal that Claude was told are done. */
   done: string[];
 };
@@ -52,7 +55,7 @@ export const listGoals = () => invoke<GoalList>("list_goals");
 
 export const listTodayGoalTasks = () => invoke<TodayGoalTaskList>("list_today_goal_tasks");
 
-/** Sends the goal to Claude. Can take minutes. `requestId` is new for each call. */
+/** Sends the goal to Claude, which searches the web with it. Can take minutes. `requestId` is new for each call. */
 export const proposeGoal = (requestId: string, goal: GoalDetails) =>
   invoke<Proposal>("propose_goal", { requestId, goal });
 
@@ -104,7 +107,6 @@ const MESSAGES: Record<string, string> = {
   ...AI_MESSAGES,
   invalidInput: "입력한 내용을 확인하십시오.",
   emptyTitle: "목표와 할 일의 내용을 적으십시오.",
-  invalidHours: "일주일에 쓸 수 있는 시간은 1부터 168까지의 정수로 적으십시오.",
   weekAfterEnd: "끝낼 날짜보다 뒤에 있는 주에는 할 일을 넣을 수 없습니다. 할 일을 옮기거나 날짜를 고치십시오.",
   endPassed: "끝낼 날짜가 지났습니다. 날짜를 고친 뒤 다시 시도하십시오.",
   tooManyWeeks: "계획은 53주까지 제안받을 수 있습니다. 끝낼 날짜를 앞당기십시오.",
@@ -114,6 +116,7 @@ const MESSAGES: Record<string, string> = {
     "같은 목표 파일이 이미 있어 되돌리지 않았습니다. 삭제한 목표는 휴지통에 그대로 있습니다.",
   conflict: "이 목표가 다른 곳에서 바뀌어 처리하지 않았습니다. 내용을 확인한 뒤 다시 시도하십시오.",
   notAvailable: "이 기기에서는 제안받을 수 없습니다. Mac에서 제안받거나 직접 계획하십시오.",
+  browserFailed: "브라우저를 열지 못했습니다. 다시 시도하십시오.",
   notUtf8: "UTF-8이 아닌 목표 파일이라 읽을 수 없습니다.",
   outsideRoot: "목표 파일 이름이 내용과 맞지 않거나, 폴더나 파일이 심볼릭 링크라 사용할 수 없습니다.",
   io: "목표 파일을 읽거나 쓰지 못했습니다. 파일 내용, 저장 공간, 폴더 권한을 확인한 뒤 다시 시도하십시오.",

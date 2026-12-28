@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { getAccess, listEventCalendars } from "./calendar.ts";
 import { Connect } from "./Connect.tsx";
 import { formatDate } from "./dates.ts";
@@ -12,15 +12,16 @@ import {
   formatWhen,
   isSameTime,
   mayBeAdded,
-  openWebPage,
   toEvent,
   type ExamDates as Answer,
   type ExamEntry,
 } from "./exams.ts";
 import { ListSelect } from "./FormControls.tsx";
 import { ignoreHeldKey, isComposing, mayMoveFocus } from "./keys.ts";
+import { SourceLink } from "./SourceLink.tsx";
 import { useCall } from "./useCall.ts";
 import { useLoad } from "./useLoad.ts";
+import { openWebPage } from "./web.ts";
 
 type Item = ExamEntry & {
   key: number;
@@ -70,9 +71,11 @@ export function useExamSearch(start?: FoundDates, name?: string) {
   /** What the user made of the name. */
   const [typed, setTyped] = useState(name);
   const [result, setResult] = useState<Result | undefined>(start?.found);
+  /** Whether the search is on screen, or only the button that shows it. */
+  const [isOpen, setIsOpen] = useState(name !== undefined || result !== undefined);
   /** The dates of all searches that are in the calendar. */
   const [added, setAdded] = useState(start?.added ?? []);
-  /** The calendar that the user sees as chosen. */
+  /** The one that the user chose, or nothing for the default calendar. */
   const [calendarId, setCalendarId] = useState<string>();
   const [isAdding, setIsAdding] = useState(false);
   const [outcome, setOutcome] = useState<Outcome>();
@@ -97,6 +100,12 @@ export function useExamSearch(start?: FoundDates, name?: string) {
   /** Searches without a press on the button, which gets the focus as if it were pressed. */
   function begin(name: string) {
     find(name);
+    setFocusRequest({ target: "find" });
+  }
+
+  /** Shows the search, whose button takes the place of the one pressed. */
+  function open() {
+    setIsOpen(true);
     setFocusRequest({ target: "find" });
   }
 
@@ -150,6 +159,8 @@ export function useExamSearch(start?: FoundDates, name?: string) {
     ...call,
     typed,
     setTyped,
+    isOpen,
+    open,
     find,
     begin,
     cancel,
@@ -216,6 +227,22 @@ export function ExamDates(props: ExamDatesProps) {
     openWebPage(url).catch(setOpenError);
   }
 
+  if (!exam.isOpen) {
+    return (
+      <p className="exam more">
+        <button
+          type="button"
+          className="quiet"
+          aria-expanded={false}
+          onKeyDown={ignoreHeldKey}
+          onClick={exam.open}
+        >
+          시험 일정 찾기
+        </button>
+      </p>
+    );
+  }
+
   return (
     <section ref={part} className="exam" aria-labelledby={`${id}-title`}>
       <h2 id={`${id}-title`}>시험 일정</h2>
@@ -245,14 +272,12 @@ export function ExamDates(props: ExamDatesProps) {
           {isAsking ? "찾는 중" : "시험 일정 찾기"}
         </button>
       </div>
-      <p>
-        시험 이름과 오늘 날짜를 Claude에 보내고, Claude가 이 내용으로 웹을 검색합니다. 참고할 내용, 메모, 일정은 보내지
-        않습니다.
-      </p>
+      {!isAsking && <p>시험 이름과 오늘 날짜를 Claude에 보내 웹에서 찾습니다(최대 4분).</p>}
       {isAsking && (
         <div className="exam-wait">
           <p className="notice" role="status">
-            Claude가 웹에서 찾는 중입니다. 보통 1분 안에 끝나지만 4분까지 걸릴 수 있으며, 다른 화면을 봐도 계속합니다.
+            시험 이름과 오늘 날짜를 Claude에 보냈습니다. 메모와 일정은 보내지 않았습니다. Claude가 웹에서 찾는
+            중입니다. 보통 1분 안에 끝나지만 4분까지 걸릴 수 있으며, 다른 화면을 봐도 계속합니다.
           </p>
           <button
             type="button"
@@ -381,13 +406,7 @@ function DateRow(props: DateRowProps) {
         )}
         {!inCalendar && note && <p>{note}</p>}
         <p>
-          출처{" "}
-          {/* Without an address in it, so that the window of the app can never go there. */}
-          <button type="button" role="link" className="link" onKeyDown={ignoreHeldKey} onClick={onOpen}>
-            {new URL(source.url).hostname}
-          </button>
-          {" · "}
-          {source.isOfficial ? "공식 페이지로 보임" : "공식 페이지가 아닐 수 있음"}
+          출처 <SourceLink source={source} onOpen={onOpen} />
         </p>
         {!inCalendar && similar !== undefined && (
           <div className="similar">
@@ -522,23 +541,24 @@ function AddOutcome({ outcome, waiting }: AddOutcomeProps) {
 function CalendarChoice({ exam, version, isBusy, onChange }: AddProps) {
   const { data: calendars, error, reload } = useLoad(listEventCalendars, version);
   const { calendarId, setCalendarId } = exam;
-  const defaultId = calendars?.find(({ isDefault }) => isDefault)?.id;
-  // Stays as it is when the calendars change, so that an event never goes to one the user did not see.
-  useLayoutEffect(() => {
-    if (calendarId === undefined) setCalendarId(defaultId);
-  }, [calendarId, defaultId, setCalendarId]);
+  // Stays with what was chosen, also if there is a default calendar later.
+  const isOffered = calendarId !== undefined || !calendars?.some(({ isDefault }) => isDefault);
+  // Without any calendar, the error of the press says so.
+  const mustChoose = isOffered && calendarId === undefined && calendars?.length !== 0;
   const hasChosen = exam.found?.items.some(({ isChosen, inCalendar }) => isChosen && !inCalendar);
-  const canAdd = hasChosen && calendars && !isBusy;
+  const canAdd = hasChosen && calendars && !mustChoose && !isBusy;
   return (
     <>
       <div className="exam-calendar">
-        <ListSelect
-          label="캘린더"
-          gone="없어진 캘린더"
-          lists={calendars}
-          value={calendarId}
-          onChange={setCalendarId}
-        />
+        {isOffered && (
+          <ListSelect
+            label="캘린더"
+            gone={calendarId === undefined ? "캘린더를 고르십시오" : "없어진 캘린더"}
+            lists={calendars}
+            value={calendarId}
+            onChange={setCalendarId}
+          />
+        )}
         <button
           type="button"
           className="primary"

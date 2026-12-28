@@ -20,3 +20,4 @@ pub mod suggestion;
 pub mod tidy;
 pub mod todo;
 pub mod voice;
+pub mod web;

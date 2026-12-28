@@ -4,8 +4,10 @@ import { ConfirmButton } from "./ConfirmButton.tsx";
 import { formatWeek, localDay, mondayOf, weekOf, type Week } from "./dates.ts";
 import { GoalError } from "./GoalError.tsx";
 import { cancelProposal, type NewTask, type Proposal, type Task } from "./goals.ts";
-import { ignoreHeldKey, mayMoveFocus } from "./keys.ts";
+import { ignoreHeldKey, isComposing, mayMoveFocus, submitOnEnter } from "./keys.ts";
+import { SourceLink } from "./SourceLink.tsx";
 import { useCall } from "./useCall.ts";
+import { openWebPage, type WebSource } from "./web.ts";
 
 /** A task that is not saved. */
 type PlanTask = NewTask & { key: number };
@@ -15,6 +17,10 @@ export type Plan = {
   tasks: PlanTask[];
   /** Those that Claude planned. A plan by hand has none of its own. */
   weeks?: Week[];
+  /** The pages that Claude used. A plan by hand has none, not even an empty list. */
+  sources?: WebSource[];
+  /** Whether Claude's search returned a page. */
+  foundPages?: boolean;
   /** The saved goal that the plan was made for. */
   saved?: SavedGoal;
 };
@@ -47,6 +53,8 @@ export function useProposal() {
   const [plan, setPlan] = useState<Plan>();
   const call = useCall(cancelProposal);
   const { setNote, setError } = call;
+  /** Whether Claude was asked. Without a plan or a call now, it led to none that is left. */
+  const [wasAsked, setWasAsked] = useState(false);
   /** Goes up when a plan or a cancellation takes the focus. */
   const [focusRequest, setFocusRequest] = useState<{ target: "plan" | "ask" }>();
   const askPart = useRef<HTMLDivElement>(null);
@@ -58,12 +66,14 @@ export function useProposal() {
     else if (focusRequest && mayMoveFocus(askPart.current)) planTitle.current?.focus();
   }, [focusRequest]);
 
-  const ask = (propose: (requestId: string) => Promise<Proposal>, saved?: SavedGoal) =>
-    call.ask(propose, ({ weeks, tasks }) => {
-      setPlan({ weeks, saved, tasks: tasks.map((task) => ({ ...task, key: ++lastKey })) });
+  function ask(propose: (requestId: string) => Promise<Proposal>, saved?: SavedGoal) {
+    setWasAsked(true);
+    return call.ask(propose, ({ tasks, done: _, ...proposal }) => {
+      setPlan({ ...proposal, saved, tasks: tasks.map((task) => ({ ...task, key: ++lastKey })) });
       setNote("제안을 받았습니다. 확인한 뒤 승인하십시오.");
       setFocusRequest({ target: "plan" });
     });
+  }
 
   function cancel() {
     if (call.cancel()) setFocusRequest({ target: "ask" });
@@ -95,6 +105,7 @@ export function useProposal() {
   return {
     plan,
     isAsking: call.isAsking,
+    hasEndedWithoutPlan: wasAsked && !plan && !call.isAsking,
     note: call.note,
     clearNote: () => setNote(undefined),
     error: call.error,
@@ -111,10 +122,22 @@ export function useProposal() {
   };
 }
 
+/** What is sent and what for, before the call and in full while it runs. */
+const ASK_TEXT = {
+  newGoal: {
+    before: "목표와 날짜를 Claude에 보내 웹에서 찾아 계획합니다(최대 4분).",
+    sent: "목표, 끝낼 날짜와 오늘 날짜를 Claude에 보냈습니다.",
+  },
+  // Claude is told not to search for the tasks, but nothing keeps it from that.
+  savedGoal: {
+    before: "목표, 할 일 제목과 날짜를 Claude에 보내며, 웹 검색에도 쓰일 수 있습니다(최대 4분).",
+    sent: "목표, 끝낼 날짜, 할 일 제목과 오늘 날짜를 Claude에 보냈으며, 웹 검색에도 쓰일 수 있습니다.",
+  },
+};
+
 type AskProps = {
   proposal: ReturnType<typeof useProposal>;
-  /** What is sent. */
-  sent: string;
+  kind: keyof typeof ASK_TEXT;
   label: string;
   isPrimary?: boolean;
   isDisabled: boolean;
@@ -125,19 +148,16 @@ type AskProps = {
 
 /** The button that sends a goal to Claude, what it sends, and how the call goes. */
 export function AskForPlan(props: AskProps) {
-  const { proposal, sent, label, isPrimary, isDisabled, onAsk, children } = props;
+  const { proposal, kind, label, isPrimary, isDisabled, onAsk, children } = props;
   const { plan, isAsking, note, error, cancel, askPart, askButton } = proposal;
   return (
     <div ref={askPart} className="ask">
-      <p>
-        {sent}를 Claude에 보냅니다. 메모와 일정은 보내지 않습니다.
+      <p className={isAsking ? "notice" : undefined} role={isAsking ? "status" : undefined}>
+        {isAsking
+          ? `${ASK_TEXT[kind].sent} 메모와 일정은 보내지 않았습니다. Claude가 웹을 검색해 계획을 만드는 중입니다. 4분까지 걸릴 수 있으며, 다른 화면을 봐도 계속합니다.`
+          : ASK_TEXT[kind].before}
         {plan?.tasks.some(isFilled) && " 새 제안이 오면 지금 계획을 대신합니다."}
       </p>
-      {isAsking && (
-        <p className="notice" role="status">
-          Claude가 계획을 만드는 중입니다. 2분까지 걸릴 수 있으며, 다른 화면을 봐도 계속합니다.
-        </p>
-      )}
       {note && (
         <p className="notice" role="status">
           {note}
@@ -190,79 +210,159 @@ export function PlanEditor(props: PlanEditorProps) {
   const { onChange, onApprove, onDiscard } = props;
   // Plans of other goals stay mounted while they are hidden.
   const id = useId();
-  const weeks = withWeeksOf(plan.tasks, props.weeks, end);
-  const filled = plan.tasks.filter(isFilled);
-  /** The task that takes the focus when it is shown. */
-  const [added, setAdded] = useState<number>();
-  const addButtons = useRef(new Map<string, HTMLButtonElement>());
+  /**
+   * The row that is open, and its task from before. The row stays in the week of that until it
+   * closes, so that it does not jump away when the user picks another one. A new task has none
+   * and stays at the end.
+   */
+  const [open, setOpen] = useState<{ key: number; start?: PlanTask }>();
+  const shown = plan.tasks.flatMap((task) =>
+    task.key === open?.key && open.start ? [task, open.start] : task,
+  );
+  const weeks = withWeeksOf(shown, props.weeks, end);
+  /** What gets the focus once the open row is closed: a task, or the button that adds one. */
+  const wantsFocus = useRef<number | "add">(undefined);
+
+  const isOpen = ({ key }: PlanTask) => key === open?.key;
+  const tasksIn = (week?: string) =>
+    plan.tasks.filter((task) => (isOpen(task) ? open?.start?.week : task.week) === week);
+  const rows = [...weeks.map(({ start }) => start), undefined].flatMap(tasksIn);
+
+  const takeFocus = (target: number | "add") => (node: HTMLButtonElement | null) => {
+    if (!node || wantsFocus.current !== target) return;
+    wantsFocus.current = undefined;
+    node.focus();
+  };
 
   const change = (key: number, changes: Partial<NewTask>) =>
     onChange((tasks) => tasks.map((task) => (task.key === key ? { ...task, ...changes } : task)));
 
-  function add(week: string) {
-    if (isBusy) return;
-    const key = ++lastKey;
-    setAdded(key);
-    onChange((tasks) => [...tasks, { key, week, title: "" }]);
+  /** The tasks with the open row closed: only 삭제 deletes a task, and only a new one can be blank. */
+  function settled(tasks: PlanTask[]) {
+    const title = open?.start?.title ?? "";
+    return tasks
+      .map((task) => (isOpen(task) && !isFilled(task) ? { ...task, title } : task))
+      .filter(isFilled);
   }
 
-  function remove({ key, week }: PlanTask) {
+  const filled = settled(plan.tasks);
+
+  function add() {
     if (isBusy) return;
-    addButtons.current.get(week)?.focus();
-    onChange((tasks) => tasks.filter((task) => task.key !== key));
+    const key = ++lastKey;
+    onChange((tasks) => [...settled(tasks), { key, week: weeks[0].start, title: "" }]);
+    setOpen({ key });
   }
+
+  function show(task: PlanTask) {
+    if (isBusy) return;
+    onChange(settled);
+    setOpen({ key: task.key, start: task });
+  }
+
+  /** Closes the open row. What was typed is in the plan already. */
+  function close(task: PlanTask) {
+    wantsFocus.current = isFilled(task) || open?.start ? task.key : "add";
+    onChange(settled);
+    setOpen(undefined);
+  }
+
+  /** Closes the open row with the task as it was before. */
+  function cancel() {
+    const { key, start } = open!;
+    wantsFocus.current = start ? key : "add";
+    onChange((tasks) => tasks.flatMap((task) => (task.key === key ? (start ?? []) : task)));
+    setOpen(undefined);
+  }
+
+  function remove(task: PlanTask) {
+    if (isBusy) return;
+    const at = rows.indexOf(task);
+    const next = open?.start && (rows[at + 1] ?? rows[at - 1]);
+    wantsFocus.current = next?.key ?? "add";
+    onChange((tasks) => tasks.filter(({ key }) => key !== task.key));
+    setOpen(undefined);
+  }
+
+  const toRow = (task: PlanTask) => (
+    <li key={task.key} className="todo plan-task">
+      {isOpen(task) ? (
+        <form
+          aria-label="할 일 수정"
+          className="todo-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            close(task);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !isComposing(event) && !isBusy) cancel();
+          }}
+        >
+          <label>
+            할 일
+            <input
+              autoFocus
+              value={task.title}
+              readOnly={isBusy}
+              onChange={(event) => change(task.key, { title: event.target.value })}
+              onKeyDown={submitOnEnter}
+            />
+          </label>
+          <label>
+            주
+            <WeekSelect
+              weeks={weeks}
+              value={task.week}
+              isBusy={isBusy}
+              onChange={(week) => change(task.key, { week })}
+            />
+          </label>
+          <div className="actions">
+            <button
+              type="button"
+              aria-disabled={isBusy}
+              onKeyDown={ignoreHeldKey}
+              onClick={() => remove(task)}
+            >
+              삭제
+            </button>
+            <button type="submit" onKeyDown={ignoreHeldKey}>
+              확인
+            </button>
+          </div>
+        </form>
+      ) : (
+        <button
+          type="button"
+          className="item"
+          // WebKit skips a button on Tab without it, unless a system setting says otherwise.
+          tabIndex={0}
+          aria-expanded={false}
+          aria-disabled={isBusy}
+          ref={takeFocus(task.key)}
+          onKeyDown={ignoreHeldKey}
+          onClick={() => show(task)}
+        >
+          <span className="title">{task.title}</span>
+        </button>
+      )}
+    </li>
+  );
 
   // An empty plan would only delete the open tasks of a saved goal.
   const canApprove = !isBusy && (filled.length > 0 || plan.saved === undefined);
 
   // One list, so that a task that moves to another week stays the same element, with its focus.
-  const rows = weeks.flatMap((week) => [
-    <li key={week.start} className="part">
-      <h3>{weekLabel(week)}</h3>
-      <button
-        type="button"
-        ref={(node) => {
-          if (node) addButtons.current.set(week.start, node);
-          else addButtons.current.delete(week.start);
-        }}
-        aria-label={`${weekLabel(week)}에 할 일 추가`}
-        aria-disabled={isBusy}
-        onKeyDown={ignoreHeldKey}
-        onClick={() => add(week.start)}
-      >
-        추가
-      </button>
-    </li>,
-    ...plan.tasks
-      .filter((task) => task.week === week.start)
-      .map((task) => (
-        <li key={task.key} className="plan-task">
-          <input
-            aria-label={`${weekLabel(week)} 할 일`}
-            autoFocus={task.key === added}
-            value={task.title}
-            readOnly={isBusy}
-            onChange={(event) => change(task.key, { title: event.target.value })}
-          />
-          <WeekSelect
-            label={`${task.title || "새 할 일"} 옮길 주`}
-            weeks={weeks}
-            value={task.week}
-            isBusy={isBusy}
-            onChange={(week) => change(task.key, { week })}
-          />
-          <button
-            type="button"
-            aria-label={`${task.title || "새 할 일"} 삭제`}
-            aria-disabled={isBusy}
-            onKeyDown={ignoreHeldKey}
-            onClick={() => remove(task)}
-          >
-            삭제
-          </button>
-        </li>
-      )),
-  ]);
+  const list = weeks.flatMap((week) => {
+    const tasks = tasksIn(week.start);
+    if (tasks.length === 0) return [];
+    return [
+      <li key={week.start} className="part">
+        <h3>{weekLabel(week)}</h3>
+      </li>,
+      ...tasks.map(toRow),
+    ];
+  });
 
   return (
     <section className="plan" aria-labelledby={`${id}-title`}>
@@ -270,12 +370,15 @@ export function PlanEditor(props: PlanEditorProps) {
         {plan.weeks ? "계획 제안" : "직접 만드는 계획"}
       </h2>
       <p>
-        {plan.saved === undefined
-          ? "저장하기 전입니다. 할 일을 고치거나 더할 수 있습니다."
-          : kept.length > 0
-            ? "저장하기 전입니다. 승인하면 그대로 두는 할 일을 뺀 나머지를 이 계획으로 바꿉니다."
-            : "저장하기 전입니다. 승인하면 지금 있는 할 일을 모두 이 계획으로 바꿉니다."}
+        {plan.weeks
+          ? "Claude의 계획이라 틀릴 수 있습니다. 할 일을 누르면 고칠 수 있고, 승인해야 저장합니다."
+          : "아직 저장하지 않았습니다. 할 일 없이 목표만 저장해도 됩니다."}
+        {plan.saved &&
+          (kept.length > 0
+            ? " 승인하면 그대로 두는 할 일을 뺀 나머지를 이 계획으로 바꿉니다."
+            : " 승인하면 지금 있는 할 일을 모두 이 계획으로 바꿉니다.")}
       </p>
+      {plan.sources && <Sources sources={plan.sources} foundPages={plan.foundPages} />}
       {kept.length > 0 && (
         <div className="kept">
           <h3 id={`${id}-kept`}>완료해서 그대로 두는 할 일 {kept.length}개</h3>
@@ -289,49 +392,113 @@ export function PlanEditor(props: PlanEditorProps) {
           </ul>
         </div>
       )}
-      <form
-        onSubmit={(event) => event.preventDefault()}
-        onKeyDown={(event) => {
-          // Enter must not press the first button of the form.
-          if (event.key === "Enter" && (event.target as Element).matches("input")) {
-            event.preventDefault();
-          }
-        }}
+      <ul>
+        {list}
+        {tasksIn(undefined).map(toRow)}
+      </ul>
+      <button
+        ref={takeFocus("add")}
+        type="button"
+        className="quiet"
+        aria-disabled={isBusy}
+        onKeyDown={ignoreHeldKey}
+        onClick={add}
       >
-        <ul>{rows}</ul>
-      </form>
-      {error !== undefined &&
-        (errorCode(error) === "conflict" ? (
-          <p className="notice" role="alert">
-            그사이 목표나 할 일이 바뀌어 저장하지 않았습니다. 계획은 그대로 있습니다. 아래에서 다시
-            제안받으십시오.
-          </p>
-        ) : (
-          <GoalError error={error} />
-        ))}
-      <div className="actions">
-        {filled.length > 0 ? (
-          <ConfirmButton label="버리기" isBusy={isBusy} onConfirm={onDiscard}>
-            이 계획을 버리시겠습니까? 되돌릴 수 없습니다.
-          </ConfirmButton>
-        ) : (
-          <button type="button" aria-disabled={isBusy} onClick={() => !isBusy && onDiscard()}>
-            버리기
+        할 일 추가
+      </button>
+      {/* Stays in view, because a plan can have many weeks. */}
+      <div className="approve">
+        {error !== undefined &&
+          (errorCode(error) === "conflict" ? (
+            <p className="notice" role="alert">
+              그사이 목표나 할 일이 바뀌어 저장하지 않았습니다. 계획은 그대로 있습니다. 아래에서 다시
+              제안받으십시오.
+            </p>
+          ) : (
+            <GoalError error={error} />
+          ))}
+        <div className="actions">
+          {filled.length > 0 ? (
+            <ConfirmButton label="버리기" isBusy={isBusy} onConfirm={onDiscard}>
+              이 계획을 버리시겠습니까? 되돌릴 수 없습니다.
+            </ConfirmButton>
+          ) : (
+            <button type="button" aria-disabled={isBusy} onClick={() => !isBusy && onDiscard()}>
+              버리기
+            </button>
+          )}
+          <button
+            type="button"
+            className="primary"
+            aria-disabled={!canApprove}
+            onKeyDown={ignoreHeldKey}
+            onClick={() => {
+              if (canApprove) onApprove(filled.map(({ week, title }) => ({ week, title })));
+            }}
+          >
+            {isSaving ? "저장하는 중" : plan.weeks ? "승인" : "저장"}
           </button>
-        )}
-        <button
-          type="button"
-          className="primary"
-          aria-disabled={!canApprove}
-          onKeyDown={ignoreHeldKey}
-          onClick={() => {
-            if (canApprove) onApprove(filled.map(({ week, title }) => ({ week, title })));
-          }}
-        >
-          {isSaving ? "저장하는 중" : plan.weeks ? "승인" : "저장"}
-        </button>
+        </div>
       </div>
     </section>
+  );
+}
+
+type SourcesProps = { sources: WebSource[]; foundPages?: boolean };
+
+/** What a plan is based on. It is not saved with the goal. */
+function Sources({ sources, foundPages }: SourcesProps) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [error, setError] = useState<unknown>();
+
+  function open(url: string) {
+    setError(undefined);
+    openWebPage(url).catch(setError);
+  }
+
+  if (sources.length === 0) {
+    return (
+      <p className="notice">
+        {foundPages
+          ? "참고한 자료를 표시하지 못했습니다."
+          : "웹 검색 결과 없이 만든 계획입니다."}{" "}
+        계획의 내용을 직접 확인해 주십시오.
+      </p>
+    );
+  }
+  return (
+    <div className="sources">
+      <p className="more">
+        <button
+          type="button"
+          className="quiet"
+          aria-expanded={isOpen}
+          onKeyDown={ignoreHeldKey}
+          onClick={() => setIsOpen(!isOpen)}
+        >
+          참고한 곳 {sources.length}개
+        </button>
+      </p>
+      {isOpen && (
+        <>
+          <p>
+            공식 페이지 여부는 Claude의 판단이라 틀릴 수 있습니다. 이 목록은 목표에 저장하지 않으니, 필요한
+            페이지는 승인하기 전에 확인하십시오.
+          </p>
+          <ul aria-label="참고한 곳">
+            {sources.map((source) => (
+              <li key={source.url}>
+                <span className="title">{source.title}</span>
+                <span className="detail">
+                  <SourceLink source={source} onOpen={() => open(source.url)} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {error !== undefined && <GoalError error={error} />}
+    </div>
   );
 }
 

@@ -199,7 +199,12 @@ function Card(props: CardProps) {
   return (
     <li className="card">
       <div className="card-text">
-        <p className="title">{title}</p>
+        <p>
+          <span className="title">{title}</span>
+          {suggestion.kind === "goal" && suggestion.endDate && (
+            <span className="detail"> · {formatDueDay(suggestion.endDate)}까지</span>
+          )}
+        </p>
         <p className="detail">
           {suggestion.kind === "event" ? whenOf(suggestion) : aboutPlan(suggestion)}
         </p>
@@ -257,12 +262,9 @@ function Card(props: CardProps) {
   );
 }
 
-/** What is sent, and what for. */
+/** What is sent, and what for. The screen of the goal says the rest. */
 function aboutPlan({ endDate, exam }: GoalSuggestion): string {
-  const sent = "목표 이름, 끝낼 날짜, 오늘 날짜";
-  if (endDate) return `${formatDueDay(endDate)}까지 · ${sent}를 Claude에 보내 계획을 받습니다.`;
-  if (exam) {
-    return `시험 이름과 오늘 날짜를 Claude에 보내 웹에서 시험 날짜를 찾습니다. 날짜를 고르면 ${sent}도 보내 계획을 받습니다.`;
-  }
-  return `끝낼 날짜를 정하고 계획을 요청하면 ${sent}를 Claude에 보냅니다.`;
+  if (endDate) return "목표와 날짜를 Claude에 보내 웹에서 찾아 계획합니다";
+  if (exam) return "시험 이름을 Claude에 보내 웹에서 날짜를 찾습니다";
+  return "날짜를 정한 뒤 목표를 Claude에 보내 웹에서 찾아 계획합니다";
 }
