@@ -15,10 +15,16 @@ let package = Package(
     ],
     targets: [
         .target(name: "DeskloomEventKit"),
+        .target(name: "DeskloomSpeech"),
         .target(
             name: "DeskloomEventKitBridge",
-            dependencies: ["DeskloomEventKit", .product(name: "SwiftRs", package: "swift-rs")]
+            dependencies: [
+                "DeskloomEventKit", "DeskloomSpeech", .product(name: "SwiftRs", package: "swift-rs"),
+            ]
         ),
         .testTarget(name: "DeskloomEventKitTests", dependencies: ["DeskloomEventKit"]),
+        .testTarget(
+            name: "DeskloomSpeechTests", dependencies: ["DeskloomSpeech"], resources: [.copy("Fixtures")]
+        ),
     ]
 )

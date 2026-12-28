@@ -26,11 +26,13 @@
   margin-right: -12px;
 }
 
-/* The button that saves stands in the box, so that nothing moves when it shows. */
+/* The buttons stand in the box, so that nothing moves when they change. */
 .quick {
   border: 1px solid var(--border-strong);
   border-radius: 6px;
   background: var(--bg-surface);
+  /* Above the on-screen keyboard. */
+  scroll-margin: 8px 0 calc(var(--keyboard, 0px) + 8px);
 }
 
 .quick:has(textarea:focus-visible) {
@@ -39,16 +41,149 @@
 }
 
 .quick textarea {
+  min-height: calc(2lh + 16px);
+  max-height: calc(12lh + 16px);
   border: 0;
   outline: 0;
   background: transparent;
   resize: none;
+  /* A long sentence makes it grow too, not only a new line. */
+  field-sizing: content;
 }
 
 .quick .actions {
   min-height: 40px;
   margin: 0;
   padding: 0 8px 8px;
+}
+
+/* A recording is never out of sight, wherever the page is scrolled to. */
+.quick.recording {
+  position: sticky;
+  z-index: 1;
+  top: calc(env(safe-area-inset-top) + 8px);
+  border-color: var(--status-danger);
+}
+
+.voice {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.voice svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-width: 1.5;
+}
+
+.voice-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.quick .voice:first-child:last-child,
+.quick .voice:has(+ .detail),
+.quick .voice-state {
+  margin-right: auto;
+}
+
+.voice-state:has([role="timer"])::before {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--status-danger);
+  content: "";
+}
+
+.voice-state progress {
+  width: 96px;
+  accent-color: var(--accent);
+}
+
+/* For a finger. */
+@media (pointer: coarse) {
+  .quick textarea {
+    /* The keyboard takes half of the screen. */
+    max-height: max(calc(2lh + 16px), 25dvh);
+    /* iOS zooms in on smaller text. */
+    font-size: 16px;
+  }
+
+  .quick .actions button,
+  .quick + .notice button {
+    min-width: 44px;
+    height: 44px;
+    padding: 0 16px;
+  }
+
+  .quick .actions .detail {
+    display: none;
+  }
+}
+
+/* On a phone the buttons stand at the bottom, where the thumb is, and above the keyboard. */
+@media (pointer: coarse) and (max-width: 599px), (pointer: coarse) and (max-height: 500px) {
+  .home > div:has(> .quick) {
+    padding-bottom: 88px;
+  }
+
+  .quick {
+    scroll-margin-bottom: calc(var(--keyboard, 0px) + 72px);
+  }
+
+  .quick.recording {
+    position: static;
+  }
+
+  /* They would cover another box that the keyboard is open for. */
+  .quick .actions:not(:has(button)),
+  .home:has(:is(input:not([type="checkbox"]), textarea, select):focus):not(
+      :has(.quick textarea:focus)
+    )
+    .quick:not(.recording)
+    .actions {
+    display: none;
+  }
+
+  .quick .actions {
+    position: fixed;
+    z-index: 2;
+    right: 0;
+    bottom: var(--keyboard, 0px);
+    left: 0;
+    padding: 8px calc(env(safe-area-inset-right) + 16px)
+      max(8px, env(safe-area-inset-bottom) - var(--keyboard, 0px))
+      calc(env(safe-area-inset-left) + 16px);
+    border-top: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+  }
+
+  .quick .actions button {
+    flex: 1;
+    height: 48px;
+    font-size: 16px;
+  }
+
+  .quick .actions .voice-state {
+    flex: 1 0 100%;
+    order: -1;
+    justify-content: center;
+    margin: 0;
+    font-size: 15px;
+  }
+}
+
+.quick + .notice button {
+  margin-left: 4px;
+  color: var(--accent);
 }
 
 .quick + .error {

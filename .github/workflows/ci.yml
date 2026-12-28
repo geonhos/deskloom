@@ -85,10 +85,11 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
         if: ${{ !cancelled() }}
-      - run: swift test -q
+      # Not quiet, so that the log tells which tests of the speech recognition the runner skipped.
+      - run: swift test
         if: ${{ !cancelled() }}
         working-directory: swift/DeskloomEventKit
       - name: Build for iOS
         if: ${{ !cancelled() }}
         working-directory: swift/DeskloomEventKit
-        run: xcodebuild build -quiet -scheme DeskloomEventKit -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
+        run: xcodebuild build -quiet -scheme DeskloomEventKit-Package -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO

@@ -76,6 +76,7 @@ beforeEach(() => {
       if (command === "calendar_access") return { events: "denied", reminders: "denied" };
       if (command === "list_today_reminders") return { access: "denied", reminders: [] };
       if (command === "auto_tidy_state") return { available: false, consent: false, autoTidy: null };
+      if (command === "voice_supported") return false;
       if (command === "list_suggestions") return { suggestions: [], unreadable: 0 };
       if (command === "list_memos") return { memos: [], unreadable: 0 };
       if (command === "list_todos") return { todos, unreadable: 0 };

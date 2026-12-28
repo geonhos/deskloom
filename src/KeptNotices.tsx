@@ -8,7 +8,7 @@ export function KeptNotices({ kept, setKept, isStoreFailing }: KeptState) {
         <p className="notice" role="alert">
           {kept.isReadFailed
             ? "이전에 임시로 보관한 글을 읽지 못했습니다. 보관한 내용은 그대로 두며, 지금 작성하는 글은 앱을 종료하면 사라집니다."
-            : "작성 중인 글을 이 Mac에 임시로 보관하지 못했습니다. 앱을 종료하면 저장하지 않은 글이 사라집니다."}
+            : "작성 중인 글을 이 기기에 임시로 보관하지 못했습니다. 앱을 종료하면 저장하지 않은 글이 사라집니다."}
         </p>
       )}
       {kept.unreadable.map((raw, index) => (

@@ -1,7 +1,10 @@
-//! [`CalendarProvider`] backed by EventKit, through the Swift package in `swift/DeskloomEventKit`.
+//! [`CalendarProvider`] backed by EventKit, through the Swift package in `swift/DeskloomEventKit`. The
+//! same library also holds [`speech`], because two of them would bring the Swift runtime glue twice.
 //!
 //! Only JSON strings cross the boundary. Every reply is `{"ok": value}` or
 //! `{"error": {"code", "message"}}`.
+
+pub mod speech;
 
 use std::sync::OnceLock;
 
