@@ -55,10 +55,13 @@ test.each([
   ["a long page", 93, 874, "235px"],
   ["a long page that was scrolled to its end", 328, 792, ""],
 ])("the keyboard covers the same part of %s as on screen", (_, offsetTop, innerHeight, covered) => {
+  const isOpen = () => document.documentElement.hasAttribute("data-keyboard");
   show(546, offsetTop, innerHeight);
   expect(inset()).toBe(covered);
+  expect(isOpen()).toBe(true);
   show(874, 0, 874);
   expect(inset()).toBe(covered && "0px");
+  expect(isOpen()).toBe(false);
 });
 
 test.each([

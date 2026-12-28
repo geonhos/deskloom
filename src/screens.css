@@ -181,6 +181,12 @@
     background: var(--bg-surface);
   }
 
+  /* The tabs are hidden, and the page can be scrolled until the keyboard covers none of it. */
+  [data-keyboard] .quick .actions {
+    bottom: var(--keyboard, 0px);
+    padding-bottom: 8px;
+  }
+
   .quick .actions button {
     flex: 1;
     height: 48px;

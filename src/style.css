@@ -305,6 +305,11 @@ nav .search-open {
     background: var(--bg-surface);
   }
 
+  /* iOS lets the page scroll until they come out from under the keyboard. */
+  [data-keyboard] nav {
+    visibility: hidden;
+  }
+
   nav button {
     flex: 1 0 auto;
     padding: 0 4px;
@@ -476,6 +481,15 @@ select {
   input,
   select {
     font-size: 16px;
+  }
+
+  /* The native look of iOS adds the padding to the width. */
+  input[type="date"] {
+    appearance: none;
+  }
+
+  input[type="date"]::-webkit-date-and-time-value {
+    text-align: start;
   }
 }
 
