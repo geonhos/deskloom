@@ -31,7 +31,7 @@ const READS: Record<string, () => unknown> = {
   list_trash: () => ({ items: [], unreadable: 0 }),
   list_memos: () => ({ memos, unreadable: 0 }),
   list_suggestions: () => ({ suggestions: [], unreadable: 0 }),
-  auto_tidy_state: () => ({ available: true, consent: true, autoTidy: true }),
+  ai_state: () => ({ available: true, consent: true }),
   tidy_state: () => ({ category: null, summary: null, excluded: false, canUndo: false, consent: true }),
   voice_supported: () => supported,
 };
@@ -138,7 +138,7 @@ async function record(text?: string) {
 
 const KEPT = "들은 말은 위에 남겼으며, 아직 저장하지 않았습니다.";
 
-test("the user's own end saves the final text once, after what was typed, and it is tidied", async () => {
+test("the user's own end leaves the final text in the box, after what was typed, and saves nothing", async () => {
   await open();
   await type("금요일");
   await click("말하기");
@@ -150,8 +150,8 @@ test("the user's own end saves the final text once, after what was typed, and it
   await act(async () => void vi.advanceTimersByTime(65_000));
   expect(status()).toBe("녹음 중1:05");
 
-  await click("끝내고 저장");
-  await click("끝내고 저장");
+  await click("끝내기");
+  await click("끝내기");
   await pressVoiceKeys();
   expect(calls).toEqual(["start_voice 1", "stop_voice 1"]);
   await say("3시 치과");
@@ -160,10 +160,14 @@ test("the user's own end saves the final text once, after what was typed, and it
   await say("늦은 글");
   await act(async () => void (await vi.advanceTimersByTimeAsync(1)));
 
-  expect(calls).toEqual(["start_voice 1", "stop_voice 1", "save 금요일 3시 치과", "tidy"]);
-  expect(box().value).toBe("");
-  expect(kept()).toBeUndefined();
+  expect(calls).toEqual(["start_voice 1", "stop_voice 1"]);
+  expect([box().value, kept(), note()]).toEqual(["금요일 3시 치과", "금요일 3시 치과", undefined]);
+  expect(box().readOnly).toBe(false);
   expect(button("말하기")).toBeDefined();
+  expect(button("저장")).toBeDefined();
+  await click("AI 정리");
+  expect(calls.slice(2)).toEqual(["save 금요일 3시 치과", "tidy"]);
+  expect([box().value, kept()]).toEqual(["", undefined]);
 });
 
 test.each<[EndReason, string]>([
@@ -183,14 +187,14 @@ test.each<[EndReason, string]>([
   await click("말하기");
   await hear({ kind: "recording" });
   await say("예약");
-  await click("끝내고 저장");
+  await click("끝내기");
   await end(reason);
   expect(box().value).toBe("금요일 치과 예약");
   expect(calls.filter((call) => call.startsWith("save"))).toEqual([]);
   // The user can save it.
   expect(box().readOnly).toBe(false);
   await click("저장");
-  expect(calls.slice(-2)).toEqual(["save 금요일 치과 예약", "tidy"]);
+  expect(calls.at(-1)).toBe("save 금요일 치과 예약");
   expect(note()).toBeUndefined();
 });
 
@@ -207,7 +211,7 @@ test.each<[string, () => Promise<void>]>([
 
   // Also while the last words are on their way.
   await record("병원");
-  await click("끝내고 저장");
+  await click("끝내기");
   await cancel();
   await end("finished");
   await record("서점");
@@ -302,9 +306,9 @@ test.each<[string, () => Promise<void>]>([
   expect([isOver(), box().readOnly, box().value]).toEqual([true, true, "금요일"]);
   expect(document.activeElement).toBe(box());
   await say("치과");
-  await click("끝내고 저장");
+  await click("끝내기");
   await end("finished");
-  expect(calls[2]).toBe("save 금요일 치과");
+  expect(box().value).toBe("금요일 치과");
 });
 
 test("Escape that ends a composition does not end the recording", async () => {
@@ -332,7 +336,7 @@ test("what is typed while the microphone starts stays in front of the speech", a
   // A save calls the start off, because its answer would empty the box under the first words.
   await click("말하기");
   await press({ key: "Enter", metaKey: true });
-  expect(calls.slice(5).sort()).toEqual(["cancel_voice 3", "save 장보기", "tidy"]);
+  expect(calls.slice(5).sort()).toEqual(["cancel_voice 3", "save 장보기"]);
   expect([box().value, status()]).toEqual(["", undefined]);
 });
 
@@ -346,7 +350,7 @@ test("during a download the box is an ordinary one", async () => {
   ]) {
     await type("장보기");
     await save();
-    expect(calls.slice(-2)).toEqual(["save 장보기", "tidy"]);
+    expect(calls.at(-1)).toBe("save 장보기");
     expect(status()).toBe("한국어 음성 인식 모델을 받는 중10%");
   }
   await type("우유");
@@ -374,9 +378,14 @@ test("the keys start and end a recording, and a second press during the start ca
   await hear({ kind: "recording" });
   await say("장보기");
   expect(box().readOnly).toBe(true);
+  // The words are not final yet, so these only end the recording.
   await press({ key: "Enter", metaKey: true });
+  await press({ key: "Enter", metaKey: true, shiftKey: true });
   await end("finished");
-  expect(calls.slice(2)).toEqual(["start_voice 2", "stop_voice 2", "save 장보기", "tidy"]);
+  expect(calls.slice(2)).toEqual(["start_voice 2", "stop_voice 2"]);
+  expect(box().value).toBe("장보기");
+  await press({ key: "Enter", metaKey: true });
+  expect(calls.slice(4)).toEqual(["save 장보기"]);
 });
 
 test("without any words nothing is saved, and the typed text stays", async () => {
@@ -384,9 +393,9 @@ test("without any words nothing is saved, and the typed text stays", async () =>
   for (const spoken of [undefined, " . "]) {
     await type("금요일");
     await record(spoken);
-    await click("끝내고 저장");
+    await click("끝내기");
     await end("finished");
-    expect(note()).toBe("들은 말이 없어 저장하지 않았습니다.");
+    expect(note()).toBe("들은 말이 없습니다.");
     expect(box().value).toBe("금요일");
   }
   expect(calls.filter((call) => call.startsWith("save"))).toEqual([]);
@@ -468,7 +477,7 @@ test.each(["start_voice", "stop_voice"])("when %s fails, the microphone goes off
   if (command === "stop_voice") {
     await hear({ kind: "recording" });
     await say("치과");
-    await click("끝내고 저장");
+    await click("끝내기");
   }
   expect(calls.at(-1)).toMatch(/^cancel_voice/);
   expect(note()).toContain("음성을 글로 옮기는 중에 문제가 생겨 녹음을 멈췄습니다.");
@@ -498,5 +507,5 @@ test("a device without Korean speech recognition has no button, and its keys do 
   // There is a button for a phone without keys.
   await type("장보기");
   await click("저장");
-  expect(calls).toEqual(["save 장보기", "tidy"]);
+  expect(calls).toEqual(["save 장보기"]);
 });

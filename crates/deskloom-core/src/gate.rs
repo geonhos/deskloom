@@ -27,16 +27,8 @@ pub struct AiGate {
     end_limit: Duration,
 }
 
-/// By the id of the memo that is sent.
-type Calls = HashMap<String, Call>;
-
-#[derive(Debug)]
-struct Call {
-    /// The user did not ask for this one, so it also needs the automatic tidy to be on.
-    is_automatic: bool,
-    /// Why it must stop.
-    stop: Option<AiError>,
-}
+/// The ids of the memos that have a call, and why it must stop.
+type Calls = HashMap<String, Option<AiError>>;
 
 impl AiGate {
     pub fn new(root: impl AsRef<Path>) -> Self {
@@ -58,44 +50,17 @@ impl AiGate {
     /// that takes longer than `END_LIMIT` to end, which can still be sending its memo. If the
     /// withdrawal cannot be saved, it fails at once: the consent stays, and the calls still stop.
     pub fn set_consent(&self, consent: bool) -> Result<(), StorageError> {
-        let stop = (!consent).then_some(AiError::NoConsent);
-        self.change(stop, |_| true, || self.settings.set_ai_consent(consent))
-    }
-
-    /// See [`SettingsStore::auto_tidy`].
-    pub fn auto_tidy(&self) -> Option<bool> {
-        self.settings.auto_tidy()
-    }
-
-    /// Turning it on also gives the consent. Turning it off stops the automatic calls as a withdrawal
-    /// does, and leaves those that the user asked for alone.
-    pub fn set_auto_tidy(&self, on: bool) -> Result<(), StorageError> {
-        let stop = (!on).then_some(AiError::AutoTidyOff);
-        let save = || self.settings.set_auto_tidy(on);
-        self.change(stop, |call| call.is_automatic, save)
-    }
-
-    /// Runs `save`. With `stop`, it also stops the calls that `needs` picks, for that reason.
-    fn change(
-        &self,
-        stop: Option<AiError>,
-        needs: impl Fn(&Call) -> bool,
-        save: impl FnOnce() -> Result<(), StorageError>,
-    ) -> Result<(), StorageError> {
         let mut calls = self.lock();
-        let Some(stop) = stop else {
-            return save();
-        };
-        // Before the file, so that they stop even if it cannot be written.
-        for call in calls.values_mut().filter(|call| needs(call)) {
-            call.stop.get_or_insert_with(|| stop.clone());
+        if !consent {
+            // Before the file, so that they stop even if it cannot be written.
+            for stop in calls.values_mut() {
+                stop.get_or_insert(AiError::NoConsent);
+            }
         }
-        save()?;
-        self.wait_for_end(calls, |calls| {
-            calls
-                .values()
-                .any(|call| needs(call) && call.stop.is_some())
-        });
+        self.settings.set_ai_consent(consent)?;
+        if !consent {
+            self.wait_for_end(calls, |calls| calls.values().any(Option::is_some));
+        }
         Ok(())
     }
 
@@ -109,11 +74,9 @@ impl AiGate {
             memo.excluded_from_ai = excluded;
             memo = self.memos.save(&memo, memo.updated_at())?;
         }
-        if let Some(call) = calls.get_mut(memo.id()).filter(|_| excluded) {
-            call.stop.get_or_insert(AiError::ExcludedFromAi);
-            self.wait_for_end(calls, |calls| {
-                calls.get(memo.id()).is_some_and(|call| call.stop.is_some())
-            });
+        if let Some(stop) = calls.get_mut(memo.id()).filter(|_| excluded) {
+            stop.get_or_insert(AiError::ExcludedFromAi);
+            self.wait_for_end(calls, |calls| matches!(calls.get(memo.id()), Some(Some(_))));
         }
         Ok(memo)
     }
@@ -134,19 +97,16 @@ impl AiGate {
     }
 
     /// The call for `memo`, which must be asked before anything is sent. `None` if the memo has one
-    /// already. An automatic call, which the user did not ask for, is only allowed while the automatic
-    /// tidy is on.
-    pub fn start(&self, memo: &Memo, is_automatic: bool) -> Option<AiCall<'_>> {
+    /// already.
+    pub fn start(&self, memo: &Memo) -> Option<AiCall<'_>> {
         let mut calls = self.lock();
         if calls.contains_key(memo.id()) {
             return None;
         }
-        let stop = None;
-        calls.insert(memo.id().to_owned(), Call { is_automatic, stop });
+        calls.insert(memo.id().to_owned(), None);
         Some(AiCall {
             gate: self,
             memo: memo.clone(),
-            is_automatic,
         })
     }
 
@@ -160,7 +120,6 @@ impl AiGate {
 pub struct AiCall<'a> {
     gate: &'a AiGate,
     memo: Memo,
-    is_automatic: bool,
 }
 
 impl AiCall<'_> {
@@ -169,23 +128,17 @@ impl AiCall<'_> {
     /// use the gate.
     pub fn while_allowed<T>(&self, action: impl FnOnce() -> T) -> Result<T, AiError> {
         let calls = self.gate.lock();
-        self.stopped(&calls)?;
+        if let Some(Some(stop)) = calls.get(self.memo.id()) {
+            return Err(stop.clone());
+        }
         if !self.gate.has_consent() {
             return Err(AiError::NoConsent);
-        }
-        if self.is_automatic && self.gate.auto_tidy() != Some(true) {
-            return Err(AiError::AutoTidyOff);
         }
         let saved = self.gate.memos.saved(&self.memo);
         if saved.map_err(|_| AiError::MemoChanged)?.excluded_from_ai {
             return Err(AiError::ExcludedFromAi);
         }
         Ok(action())
-    }
-
-    fn stopped(&self, calls: &Calls) -> Result<(), AiError> {
-        let stop = calls.get(self.memo.id()).and_then(|call| call.stop.clone());
-        stop.map_or(Ok(()), Err)
     }
 }
 
@@ -195,7 +148,10 @@ impl Permission for AiCall<'_> {
     }
 
     fn check(&self) -> Result<(), AiError> {
-        self.stopped(&self.gate.lock())
+        match self.gate.lock().get(self.memo.id()) {
+            Some(Some(stop)) => Err(stop.clone()),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -230,78 +186,25 @@ mod tests {
     #[test]
     fn a_withdrawal_ends_a_running_call_for_good() {
         let (_root, gate, memo) = gate();
-        let call = gate.start(&memo, false).unwrap();
+        let call = gate.start(&memo).unwrap();
         assert_eq!(call.while_allowed(|| 1), Ok(1));
         gate.set_consent(false).unwrap();
         gate.set_consent(true).unwrap();
         assert_eq!(call.while_allowed(|| 1), Err(AiError::NoConsent));
         drop(call);
-        assert_eq!(gate.start(&memo, false).unwrap().while_allowed(|| 1), Ok(1));
+        assert_eq!(gate.start(&memo).unwrap().while_allowed(|| 1), Ok(1));
     }
 
     #[test]
-    fn turning_the_automatic_tidy_off_ends_only_the_automatic_calls_and_for_good() {
-        let (_root, gate, memo) = gate();
-        let now = "2026-03-10T00:00:00Z".parse().unwrap();
-        let other = gate.memos.create("b", now).unwrap();
-        gate.set_auto_tidy(true).unwrap();
-        let automatic = gate.start(&memo, true).unwrap();
-        let asked = gate.start(&other, false).unwrap();
-        assert_eq!(automatic.while_allowed(|| 1), Ok(1));
-
-        gate.set_auto_tidy(false).unwrap();
-        assert_eq!(asked.check(), Ok(()));
-        assert_eq!(asked.while_allowed(|| 1), Ok(1));
-        gate.set_auto_tidy(true).unwrap();
-        assert_eq!(automatic.check(), Err(AiError::AutoTidyOff));
-        assert_eq!(automatic.while_allowed(|| 1), Err(AiError::AutoTidyOff));
-        drop(automatic);
-        let next = gate.start(&memo, true).unwrap();
-        assert_eq!(next.while_allowed(|| 1), Ok(1));
-    }
-
-    #[test]
-    fn an_automatic_call_needs_the_setting_and_the_consent() {
-        let (root, gate, memo) = gate();
-        // Not through the gate, as if another device had changed it.
-        let write = |settings: &str| {
-            std::fs::write(root.path().join("settings.json"), settings).unwrap();
-        };
-        for (settings, automatic, asked) in [
-            (r#"{"aiConsent":true,"autoTidy":true}"#, Ok(1), Ok(1)),
-            (
-                r#"{"aiConsent":true,"autoTidy":false}"#,
-                Err(AiError::AutoTidyOff),
-                Ok(1),
-            ),
-            (r#"{"aiConsent":true}"#, Err(AiError::AutoTidyOff), Ok(1)),
-            (
-                r#"{"aiConsent":false,"autoTidy":true}"#,
-                Err(AiError::NoConsent),
-                Err(AiError::NoConsent),
-            ),
-            ("{", Err(AiError::NoConsent), Err(AiError::NoConsent)),
-        ] {
-            write(settings);
-            for (is_automatic, expected) in [(true, automatic), (false, asked)] {
-                let call = gate.start(&memo, is_automatic).unwrap();
-                assert_eq!(call.while_allowed(|| 1), expected, "{settings}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_change_returns_when_the_call_that_it_stops_has_ended() {
+    fn a_withdrawal_and_an_exclusion_return_when_the_call_has_ended() {
         let (_root, mut gate, memo) = gate();
         gate.end_limit = Duration::from_secs(60);
-        let changes: [&(dyn Fn() + Sync); 3] = [
-            &|| gate.set_consent(false).unwrap(),
-            &|| gate.set_auto_tidy(false).unwrap(),
-            &|| drop(gate.set_excluded(&memo, true).unwrap()),
-        ];
+        let changes: [&(dyn Fn() + Sync); 2] = [&|| gate.set_consent(false).unwrap(), &|| {
+            drop(gate.set_excluded(&memo, true).unwrap())
+        }];
         for change in changes {
-            gate.set_auto_tidy(true).unwrap();
-            let call = gate.start(&memo, true).unwrap();
+            gate.set_consent(true).unwrap();
+            let call = gate.start(&memo).unwrap();
             let (sender, receiver) = mpsc::channel();
             thread::scope(|scope| {
                 scope.spawn(move || {
@@ -326,14 +229,14 @@ mod tests {
         gate.end_limit = Duration::from_secs(60);
         let now = "2026-03-10T00:00:00Z".parse().unwrap();
         let other = gate.memos.create("b", now).unwrap();
-        let panicking = gate.start(&memo, false).unwrap();
+        let panicking = gate.start(&memo).unwrap();
         thread::scope(|scope| {
             let action = move || panicking.while_allowed(|| panic!("expected by the test"));
             assert!(scope.spawn(action).join().is_err());
         });
 
-        let first = gate.start(&memo, false).unwrap();
-        let second = gate.start(&other, false).unwrap();
+        let first = gate.start(&memo).unwrap();
+        let second = gate.start(&other).unwrap();
         let (sender, receiver) = mpsc::channel();
         thread::scope(|scope| {
             let gate = &gate;
@@ -353,16 +256,14 @@ mod tests {
     }
 
     #[test]
-    fn a_change_waits_for_what_was_just_allowed() {
+    fn a_withdrawal_and_an_exclusion_wait_for_what_was_just_allowed() {
         let (_root, gate, memo) = gate();
-        let changes: [&(dyn Fn() + Sync); 3] = [
-            &|| gate.set_consent(false).unwrap(),
-            &|| gate.set_auto_tidy(false).unwrap(),
-            &|| drop(gate.set_excluded(&memo, true).unwrap()),
-        ];
+        let changes: [&(dyn Fn() + Sync); 2] = [&|| gate.set_consent(false).unwrap(), &|| {
+            drop(gate.set_excluded(&memo, true).unwrap())
+        }];
         for change in changes {
-            gate.set_auto_tidy(true).unwrap();
-            let call = gate.start(&memo, true).unwrap();
+            gate.set_consent(true).unwrap();
+            let call = gate.start(&memo).unwrap();
             let (sender, receiver) = mpsc::channel();
             thread::scope(|scope| {
                 let early = call.while_allowed(|| {

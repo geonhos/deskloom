@@ -9,7 +9,7 @@ export type Run = { isTidy: boolean; from: "panel" | "home"; outcome: Promise<Ou
 type Listener = (id: string, run: Run) => void;
 
 /**
- * The action of each memo that runs now. Shared by the panel and the automatic tidy, so that a memo
+ * The action of each memo that runs now. Shared by the panel and the home screen, so that a memo
  * never has two at once.
  */
 const running = new Map<string, Run>();

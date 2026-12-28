@@ -7,7 +7,6 @@ use serde_json::{Map, Value};
 use crate::storage::{self, StorageError, StorageErrorCode};
 
 const AI_CONSENT: &str = "aiConsent";
-const AUTO_TIDY: &str = "autoTidy";
 
 /// Calls block on file access, so never make them on the UI thread.
 #[derive(Debug, Clone)]
@@ -25,46 +24,14 @@ impl SettingsStore {
     /// Whether the user agreed that memos are sent to an AI. A missing, damaged or unreadable file
     /// means no.
     pub fn has_ai_consent(&self) -> bool {
-        has_consent(&self.read())
+        let settings = storage::read(&self.path).map(|data| parse(&data));
+        settings.is_ok_and(|settings| settings.get(AI_CONSENT) == Some(&Value::Bool(true)))
     }
 
-    /// Whether memos are tidied, and so sent, without a request for each. `None` if the user was never
-    /// asked, also if the consent is older than this setting. Never on without the consent.
-    pub fn auto_tidy(&self) -> Option<bool> {
-        auto_tidy(&self.read())
-    }
-
-    /// Keeps the other settings, unless the file is damaged. A withdrawal turns the automatic tidy
-    /// off, and a new consent does not turn it on again.
+    /// Keeps the other settings, unless the file is damaged.
     pub fn set_ai_consent(&self, consent: bool) -> Result<(), StorageError> {
-        self.change(|settings| {
-            if auto_tidy(settings).is_some() {
-                let stays_on = consent && auto_tidy(settings) == Some(true);
-                settings.insert(AUTO_TIDY.into(), stays_on.into());
-            }
-            settings.insert(AI_CONSENT.into(), consent.into());
-        })
-    }
-
-    /// Turning it on also gives the consent. Keeps the other settings, unless the file is damaged.
-    pub fn set_auto_tidy(&self, on: bool) -> Result<(), StorageError> {
-        self.change(|settings| {
-            if on {
-                settings.insert(AI_CONSENT.into(), true.into());
-            }
-            settings.insert(AUTO_TIDY.into(), on.into());
-        })
-    }
-
-    /// Empty if the file is missing, damaged or unreadable.
-    fn read(&self) -> Map<String, Value> {
-        let data = storage::read(&self.path);
-        data.map(|data| parse(&data)).unwrap_or_default()
-    }
-
-    fn change(&self, change: impl Fn(&mut Map<String, Value>)) -> Result<(), StorageError> {
         let render = |mut settings: Map<_, _>| {
-            change(&mut settings);
+            settings.insert(AI_CONSENT.into(), consent.into());
             serde_json::to_vec_pretty(&settings).expect("settings are always valid JSON")
         };
         match storage::create(&self.path, &render(Map::new())) {
@@ -74,16 +41,6 @@ impl SettingsStore {
             created => created,
         }
     }
-}
-
-fn has_consent(settings: &Map<String, Value>) -> bool {
-    settings.get(AI_CONSENT) == Some(&Value::Bool(true))
-}
-
-fn auto_tidy(settings: &Map<String, Value>) -> Option<bool> {
-    let on = settings.get(AUTO_TIDY)?.as_bool()?;
-    // An older version of the app can withdraw the consent and leave this on.
-    Some(on && has_consent(settings))
 }
 
 /// Empty if the file is damaged.
@@ -131,44 +88,20 @@ mod tests {
     }
 
     #[test]
-    fn an_older_consent_does_not_cover_automatic_tidies() {
-        for (content, consent, auto_tidy) in [
-            (r#"{"aiConsent":true}"#, true, None),
-            (r#"{"aiConsent":false}"#, false, None),
-            (r#"{"aiConsent":true,"autoTidy":true}"#, true, Some(true)),
-            (r#"{"aiConsent":true,"autoTidy":"true"}"#, true, None),
-            // Withdrawn by an older version.
-            (r#"{"aiConsent":false,"autoTidy":true}"#, false, Some(false)),
-            ("{", false, None),
+    fn a_file_with_the_old_setting_for_automatic_tidies_still_loads_and_that_gives_no_consent() {
+        for (content, consent) in [
+            (r#"{"aiConsent":true,"autoTidy":true}"#, true),
+            (r#"{"aiConsent":true,"autoTidy":false}"#, true),
+            (r#"{"aiConsent":false,"autoTidy":true}"#, false),
+            (r#"{"autoTidy":true}"#, false),
         ] {
             let root = tempfile::tempdir().unwrap();
             fs::write(root.path().join("settings.json"), content).unwrap();
             let settings = SettingsStore::new(root.path());
             assert_eq!(settings.has_ai_consent(), consent, "{content}");
-            assert_eq!(settings.auto_tidy(), auto_tidy, "{content}");
-            // Agreeing again is no answer about automatic tidies.
-            settings.set_ai_consent(true).unwrap();
-            assert_eq!(settings.auto_tidy(), auto_tidy, "{content}");
+            settings.set_ai_consent(!consent).unwrap();
+            assert_eq!(settings.has_ai_consent(), !consent, "{content}");
         }
-    }
-
-    #[test]
-    fn automatic_tidies_come_with_the_consent_and_end_with_it() {
-        let root = tempfile::tempdir().unwrap();
-        let settings = SettingsStore::new(root.path());
-        let state = || (settings.has_ai_consent(), settings.auto_tidy());
-        assert_eq!(state(), (false, None));
-        settings.set_ai_consent(false).unwrap();
-        assert_eq!(state(), (false, None));
-        settings.set_auto_tidy(true).unwrap();
-        assert_eq!(state(), (true, Some(true)));
-        settings.set_ai_consent(false).unwrap();
-        assert_eq!(state(), (false, Some(false)));
-        settings.set_ai_consent(true).unwrap();
-        assert_eq!(state(), (true, Some(false)));
-        settings.set_auto_tidy(true).unwrap();
-        settings.set_auto_tidy(false).unwrap();
-        assert_eq!(state(), (true, Some(false)));
     }
 
     #[test]

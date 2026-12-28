@@ -1,22 +1,31 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
+import { Consent } from "./Consent.tsx";
 import type { Quick } from "./drafts.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
-import { isSaveKey, onKey } from "./keys.ts";
+import { isSaveKey, mayMoveFocus, onKey } from "./keys.ts";
 import { createMemo, type Memo } from "./memos.ts";
+import { aiState, setAiConsent } from "./tidy.ts";
 import { useKeyboardInset } from "./useKeyboardInset.ts";
+import { useLoad } from "./useLoad.ts";
 import { useVoice } from "./useVoice.ts";
 import { VoiceControls } from "./VoiceControls.tsx";
 
 type QuickWriteProps = {
   quick: Quick;
   onChange: (quick: Quick) => void;
-  onCreated: (memo: Memo) => void;
+  /** The text is stored, and survives the end of the app. */
+  isKept: boolean;
+  onCreated: (memo: Memo, wantsTidy: boolean) => void;
   box: RefObject<HTMLTextAreaElement | null>;
 };
 
-export function QuickWrite({ quick, onChange, onCreated, box }: QuickWriteProps) {
+export function QuickWrite({ quick, onChange, isKept, onCreated, box }: QuickWriteProps) {
   const { text, isBusy } = quick;
   const [error, setError] = useState<unknown>();
+  /** The text that the user wants to send, but without the consent. */
+  const [asked, setAsked] = useState<string>();
+  const { data: ai } = useLoad(aiState, 0);
   // A second Cmd+Enter can arrive before the state above is rendered.
   const inFlight = useRef(false);
   const part = useRef<HTMLDivElement>(null);
@@ -27,30 +36,49 @@ export function QuickWrite({ quick, onChange, onCreated, box }: QuickWriteProps)
     box,
     part,
     onText: (text) => onChange({ text }),
-    onSave: (text) => void save(text),
   });
   const isRecording = voice.session?.phase === "recording";
   /** The box takes only what is spoken. */
   const isSpeaking = isRecording || voice.session?.phase === "stopping";
 
-  async function save(text: string) {
+  // The question is about this text only.
+  if (asked !== undefined && asked !== text) setAsked(undefined);
+
+  /** With `wantsTidy`, the memo is sent to Claude too, which needs the consent first. */
+  async function save(wantsTidy: boolean, isNewlyAgreed = false) {
     if (inFlight.current || !text.trim()) return;
     inFlight.current = true;
-    onChange({ text, isBusy: true, sentAt: new Date().toISOString() });
+    onChange({ text, isBusy: true });
     setError(undefined);
     voice.clearNote();
     voice.callOffStart();
     try {
+      if (isNewlyAgreed) {
+        await setAiConsent(true);
+        setAsked(undefined);
+        box.current?.focus();
+      } else if (wantsTidy && !(await aiState()).consent) {
+        onChange({ text });
+        return setAsked(text);
+      }
+      const sentAt = new Date().toISOString();
+      // Stored before the file is there, so that a crash in between loses neither.
+      flushSync(() => onChange({ text, isBusy: true, sentAt, wantsTidy }));
       const created = await createMemo(text);
       onChange({ text: "" });
-      onCreated(created);
+      onCreated(created, wantsTidy);
+      // The buttons go away.
+      if (mayMoveFocus(part.current)) box.current?.focus({ preventScroll: true });
     } catch (cause) {
       onChange({ text });
       setError(cause);
-    } finally {
-      inFlight.current = false;
     }
   }
+
+  // Not before the answer is on screen, because a press until then would save the same text again.
+  useEffect(() => {
+    if (!isBusy) inFlight.current = false;
+  });
 
   // The words come at the end.
   useEffect(() => {
@@ -73,10 +101,14 @@ export function QuickWrite({ quick, onChange, onCreated, box }: QuickWriteProps)
             voice.clearNote();
             onChange({ text: event.target.value });
           }}
-          onKeyDown={onKey(isSaveKey, () => {
-            if (!isSpeaking) void save(text);
-            else if (isRecording) voice.press();
-          })}
+          onKeyDown={(event) => {
+            const wantsTidy = event.shiftKey;
+            if (wantsTidy && !ai?.available) return;
+            onKey(isSaveKey, () => {
+              if (!isSpeaking) void save(wantsTidy);
+              else if (isRecording) voice.press();
+            })(event);
+          }}
         />
         <div className="actions">
           {voice.isSupported && (
@@ -92,12 +124,25 @@ export function QuickWrite({ quick, onChange, onCreated, box }: QuickWriteProps)
           )}
           {!isSpeaking && text.trim() && (
             <>
-              <span className="detail">⌘+Enter로 저장</span>
+              {/* Not a live region, because it is there from the first letter on. */}
+              {isKept && !voice.session && <span className="detail">임시 보관됨</span>}
+              {ai?.available && (
+                <button
+                  type="button"
+                  className="keys"
+                  data-keys="⌘⇧↩"
+                  disabled={isBusy}
+                  onClick={() => void save(true)}
+                >
+                  AI 정리
+                </button>
+              )}
               <button
                 type="button"
-                className="primary save"
+                className="primary keys"
+                data-keys="⌘↩"
                 disabled={isBusy}
-                onClick={() => void save(text)}
+                onClick={() => void save(false)}
               >
                 {isBusy ? "저장하는 중" : "저장"}
               </button>
@@ -124,6 +169,17 @@ export function QuickWrite({ quick, onChange, onCreated, box }: QuickWriteProps)
         </p>
       )}
       {error !== undefined && <ErrorNotice error={error} />}
+      {asked !== undefined && !isSpeaking && (
+        <Consent
+          onAgree={() => void save(true, true)}
+          onCancel={() => {
+            setAsked(undefined);
+            box.current?.focus();
+          }}
+        >
+          <p>취소하면 저장하지도 보내지도 않으며, 글은 위 칸에 그대로 남습니다.</p>
+        </Consent>
+      )}
     </>
   );
 }

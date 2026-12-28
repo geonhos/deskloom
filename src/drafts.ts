@@ -2,8 +2,11 @@
 
 import type { Memo } from "./memos.ts";
 
-/** `sentAt` is when the text was last sent to become a memo, until the answer comes. */
-export type Quick = { text: string; sentAt?: string; isBusy?: boolean };
+/**
+ * `sentAt` is when the text was last sent to become a memo, until the answer comes. `wantsTidy` tells
+ * that the user asked for the tidy of that memo too.
+ */
+export type Quick = { text: string; sentAt?: string; wantsTidy?: boolean; isBusy?: boolean };
 
 /** `memo` is the version the user started editing from. */
 export type Draft = {
@@ -59,7 +62,8 @@ export function loadKept(): Kept {
     if (Array.isArray(unreadable)) kept.unreadable = unreadable.filter(isString) as string[];
     if (!Array.isArray(unreadable) || !unreadable.every(isString)) isWhole = false;
     if (isObject(quick) && isString(quick.text) && isOptional(quick.sentAt)) {
-      kept.quick = { text: quick.text, sentAt: quick.sentAt } as Quick;
+      const wantsTidy = quick.wantsTidy === true || undefined;
+      kept.quick = { text: quick.text, sentAt: quick.sentAt, wantsTidy } as Quick;
     } else isWhole = false;
     for (const draft of Array.isArray(drafts) ? drafts : [undefined]) {
       if (
@@ -89,7 +93,7 @@ export function storeKept({ quick, drafts, unreadable, isReadFailed }: Kept): bo
       // After a restart nothing is busy, but a save that was on its way can have reached the file.
       const data = {
         version: 1,
-        quick: { text: quick.text, sentAt: quick.sentAt },
+        quick: { text: quick.text, sentAt: quick.sentAt, wantsTidy: quick.wantsTidy },
         drafts: [...drafts.values()].map(({ memo, text, sentAsNewAt, saving, unanswered }) => ({
           memo,
           text,
@@ -106,11 +110,16 @@ export function storeKept({ quick, drafts, unreadable, isReadFailed }: Kept): bo
   }
 }
 
-/** Whether a memo with the text was written at or after `sentAt`. */
-const wasCreated = (memos: Memo[], text: string, sentAt: string | undefined) =>
-  sentAt !== undefined &&
-  // A file time is rounded to the millisecond.
-  memos.some((memo) => memo.body === text && Date.parse(memo.updatedAt) >= Date.parse(sentAt) - 1);
+/** The memo with the text that was written at or after `sentAt`. */
+const createdFrom = (memos: Memo[], text: string, sentAt: string | undefined) =>
+  sentAt === undefined
+    ? undefined
+    : // A file time is rounded to the millisecond.
+      memos.find((memo) => memo.body === text && Date.parse(memo.updatedAt) >= Date.parse(sentAt) - 1);
+
+/** The memo that the text of the box became right before the app quit. */
+export const createdFromQuick = (memos: Memo[], { text, sentAt, isBusy }: Quick) =>
+  isBusy ? undefined : createdFrom(memos, text, sentAt);
 
 /** The memo's file, if it changed since then but holds only text that the user knows. */
 export function knownTextIn(memos: Memo[], { memo, unanswered }: Draft): Memo | undefined {
@@ -133,14 +142,13 @@ export function settle(kept: Kept, memos: Memo[]): Kept {
     const sameId = memos.filter((other) => other.id === memo.id);
     const isSaved = sameId.length === 1 && sameId[0].body === text;
     const current = knownTextIn(memos, draft);
-    if (isSaved || wasCreated(memos, text, sentAsNewAt)) drafts.delete(key);
+    if (isSaved || createdFrom(memos, text, sentAsNewAt)) drafts.delete(key);
     else if (current) {
       drafts.set(key, { ...draft, memo: current, unanswered: undefined });
       isRebased = true;
     }
   }
-  const { text, sentAt, isBusy } = kept.quick;
-  const quick = !isBusy && wasCreated(memos, text, sentAt) ? { text: "" } : kept.quick;
+  const quick = createdFromQuick(memos, kept.quick) ? { text: "" } : kept.quick;
   if (quick === kept.quick && !isRebased && drafts.size === kept.drafts.size) return kept;
   return { ...kept, quick, drafts };
 }

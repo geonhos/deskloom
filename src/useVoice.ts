@@ -23,7 +23,7 @@ type Session = {
   /** From 0 to 1. */
   progress?: number;
   startedAt?: number;
-  /** Who ended it here. Only the user's own end saves. */
+  /** Who ended it here. Only the user's own end needs no reason. */
   endedBy?: "user" | "left" | "hidden";
 };
 
@@ -43,15 +43,13 @@ type VoiceOptions = {
   part: RefObject<HTMLElement | null>;
   /** The box must show this text now. */
   onText: (text: string) => void;
-  /** The user ended the recording, and this is the whole text. */
-  onSave: (text: string) => void;
 };
 
 /**
- * Writes what the user says into the box. Every end but the user's own keeps the text and does not
- * save it. The microphone is never on while the box is out of sight.
+ * Writes what the user says into the box, and saves nothing. The microphone is never on while the box
+ * is out of sight.
  */
-export function useVoice({ text, isBusy, box, part, onText, onSave }: VoiceOptions) {
+export function useVoice({ text, isBusy, box, part, onText }: VoiceOptions) {
   const [isSupported, setIsSupported] = useState(false);
   const [session, renderSession] = useState<Session>();
   /** What `session` is after the events so far. Several can come between two renders. */
@@ -165,8 +163,7 @@ export function useVoice({ text, isBusy, box, part, onText, onSave }: VoiceOptio
     const isHeard = hasWords(spoken);
     if (!isHeard && before !== undefined) onText(before);
     if (reason === "finished" && endedBy === "user") {
-      if (isHeard) onSave(withSpeech(before!, spoken));
-      else setNote({ text: NOTHING_HEARD, isProblem: false });
+      if (!isHeard) setNote({ text: NOTHING_HEARD, isProblem: false });
       return;
     }
     const why = reason !== "finished" ? reason : endedBy === "hidden" ? endedBy : "left";

@@ -7,13 +7,13 @@ import { App } from "./App.tsx";
 import type { AccessStatus } from "./calendar.ts";
 import type { Memo } from "./memos.ts";
 import type { Accepted, Suggestion } from "./suggestions.ts";
-import type { AutoTidyState } from "./tidy.ts";
+import type { AiState } from "./tidy.ts";
 
 let root: Root;
 let memos: Memo[];
 /** The number of the next memo. The tidies are known by the id for as long as the file runs. */
 let count = 0;
-let setting: AutoTidyState;
+let ai: AiState;
 let suggestions: Suggestion[];
 /** How many todos a tidy finds, and what it suggests. */
 let found: { todos: number; suggestions: Suggestion[] };
@@ -70,14 +70,14 @@ const READS: Record<string, (args: Record<string, unknown>) => unknown> = {
   list_trash: () => ({ items: [], unreadable: 0 }),
   list_memos: () => ({ memos, unreadable: 0 }),
   list_suggestions: () => ({ suggestions, unreadable: 0 }),
-  auto_tidy_state: () => setting,
+  ai_state: () => ai,
   voice_supported: () => false,
   tidy_state: ({ id }) => ({
     category: null,
     summary: null,
     excluded: excludedIds.has(id as string),
     canUndo: tidiedIds.has(id as string),
-    consent: setting.consent,
+    consent: ai.consent,
   }),
 };
 
@@ -85,7 +85,7 @@ function run(command: string, args: Record<string, unknown>): unknown {
   const memo = memos.find((other) => other.id === args.id && other.revision === args.revision)!;
   switch (command) {
     case "create_memo": {
-      const id = `auto-${++count}`;
+      const id = `asked-${++count}`;
       const created: Memo = {
         id,
         revision: `${id}-1`,
@@ -106,14 +106,11 @@ function run(command: string, args: Record<string, unknown>): unknown {
     case "delete_memo":
       memos = memos.filter((other) => other !== memo);
       return "trashed";
-    case "set_auto_tidy":
-      setting = { ...setting, consent: args.on === true || setting.consent, autoTidy: args.on as boolean };
-      return null;
     case "set_ai_consent":
-      setting = { ...setting, consent: args.consent as boolean, autoTidy: false };
+      ai = { ...ai, consent: args.consent as boolean };
       return null;
     case "tidy_memo": {
-      if (args.automatic !== false && setting.autoTidy !== true) throw { code: "autoTidyOff", message: "" };
+      if (!ai.consent) throw { code: "noConsent", message: "" };
       if (!memo) throw { code: "conflict", message: "" };
       tidiedIds.add(memo.id);
       suggestions = [...suggestions, ...found.suggestions.map((one) => ({ ...one, memoId: memo.id }))];
@@ -156,7 +153,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers({ now: new Date("2026-03-10T12:00:00+09:00") });
   memos = [];
-  setting = { available: true, consent: true, autoTidy: true };
+  ai = { available: true, consent: true };
   suggestions = [];
   found = { todos: 2, suggestions: [] };
   tidiedIds = new Set();
@@ -211,6 +208,14 @@ const open = () =>
 
 async function restart() {
   await unmount();
+  // What still ran ends with the app.
+  if (held) {
+    const { answers } = held;
+    held = undefined;
+    failures = { tidy_memo: "cliFailed", create_memo: "io" };
+    await act(async () => answers.forEach((answer) => answer()));
+    failures = {};
+  }
   mount();
   await open();
 }
@@ -246,270 +251,545 @@ async function type(element: HTMLElement, value: string) {
   });
 }
 
+const press = (keys: KeyboardEventInit) =>
+  act(async () => {
+    const event = { key: "Enter", metaKey: true, bubbles: true, cancelable: true, ...keys };
+    box().dispatchEvent(new KeyboardEvent("keydown", event));
+  });
+
 async function write(text: string) {
   box().focus();
   await type(box(), text);
-  await act(async () => {
-    const keys = { key: "Enter", metaKey: true, bubbles: true, cancelable: true };
-    box().dispatchEvent(new KeyboardEvent("keydown", keys));
-  });
 }
 
-const QUESTION = "앞으로 메모를 Claude가 알아서 정리하게 하시겠습니까?";
+async function save(text: string) {
+  await write(text);
+  await press({});
+}
+
+/** Saves the text and asks for its tidy. */
+async function ask(text: string) {
+  await write(text);
+  await press({ shiftKey: true });
+}
+
+/** What a crash would leave. */
+const kept = () => JSON.parse(localStorage.getItem("deskloom.drafts") ?? "null")?.quick.text;
+const saved = () => called("create_memo").map(({ body }) => body);
+
+const QUESTION = "메모를 Claude에 보내시겠습니까?";
+const isAsked = () => find("h1, h2, h3").some((heading) => heading.textContent === QUESTION);
 const WORKING = "메모를 정리하는 중입니다.";
 const ADDED = "할 일 2개를 추가했습니다.";
+const interrupted = (count: number) => `지난번에 요청한 메모 ${count}개의 정리를 마치지 못했습니다.`;
 
-test.each([true, false])(
-  "before the first answer nothing is sent, also with an older consent (%s)",
-  async (consent) => {
-    setting = { available: true, consent, autoTidy: null };
-    await open();
-    expect(below()).not.toContain(QUESTION);
+test("the text is only kept, until a press on 저장, which sends nothing", async () => {
+  await open();
+  expect(button("저장")).toBeUndefined();
+  expect(button("AI 정리")).toBeUndefined();
+  await write("치과");
+  expect(find(".quick")[0].textContent).toContain("임시 보관됨");
+  await focusWindow();
+  await click("메모");
+  await click("오늘");
+  await restart();
+  expect([box().value, kept()]).toEqual(["치과", "치과"]);
+  expect(calls).toEqual([]);
 
-    await write("치과");
-    expect(below()).toContain(QUESTION);
-    expect(document.activeElement).toBe(box());
-    await write("장보기");
-    await focusWindow();
-    await restart();
+  await click("저장");
+  expect([saved(), box().value, kept()]).toEqual([["치과"], "", undefined]);
+  expect(find(".quick")[0].textContent).not.toContain("임시 보관됨");
+  expect(document.activeElement).toBe(box());
+  await save("장보기");
+  await focusWindow();
+  await restart();
+  expect(saved()).toEqual(["치과", "장보기"]);
+  expect(called("tidy_memo")).toEqual([]);
+  expect(lines()).toEqual([]);
+});
 
-    expect(called("tidy_memo")).toEqual([]);
-    expect(called("set_auto_tidy")).toEqual([]);
-    // It comes back with the next memo.
-    expect(below()).not.toContain(QUESTION);
-    await write("운동");
-    expect(below()).toContain(QUESTION);
-    expect(called("tidy_memo")).toEqual([]);
-  },
-);
-
-test("a yes is stored first, and then the memo that was just saved is tidied", async () => {
-  setting = { available: true, consent: false, autoTidy: null };
+test("text that cannot be kept is not said to be", async () => {
+  const setItem = () => {
+    throw new Error("full");
+  };
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem, removeItem: () => {} });
   await open();
   await write("치과");
-  await write("장보기");
-  held = { commands: ["set_auto_tidy"], answers: [] };
-  button("켜기").focus();
-  await click("켜기");
-  await click("켜기");
-  expect(called("set_auto_tidy")).toEqual([{ on: true }]);
+  expect(find(".quick")[0].textContent).not.toContain("임시 보관됨");
+});
+
+test.each<[string, () => Promise<void>]>([
+  ["the button", () => click("AI 정리")],
+  ["the keys", () => press({ shiftKey: true })],
+])("a press on AI 정리 with %s saves the memo once and tidies it once", async (_, start) => {
+  await open();
+  await write("치과");
+  held = { commands: ["create_memo"], answers: [] };
+  await start();
+  await start();
+  await press({});
   expect(called("tidy_memo")).toEqual([]);
   await release();
 
-  expect(sent()).toEqual(["장보기"]);
-  expect(below()).not.toContain(QUESTION);
+  expect([saved(), sent(), box().value]).toEqual([["치과"], ["치과"], ""]);
+  expect(lines()).toEqual([ADDED]);
   expect(document.activeElement).toBe(box());
-  await write("운동");
-  expect(sent()).toEqual(["장보기", "운동"]);
 });
 
-test("a no is stored, and the question never comes again", async () => {
-  setting = { available: true, consent: true, autoTidy: null };
+test.each([
+  ["AI 정리", "저장", 1],
+  ["저장", "AI 정리", 0],
+])("of %s and %s right after each other only the first counts", async (first, second, tidies) => {
   await open();
   await write("치과");
-  await click("끄기");
-  expect(called("set_auto_tidy")).toEqual([{ on: false }]);
-  await write("장보기");
-  await restart();
-  await write("운동");
-
-  expect(below()).not.toContain(QUESTION);
-  expect(called("tidy_memo")).toEqual([]);
+  const [one, other] = [button(first), button(second)];
+  await act(async () => {
+    one.click();
+    // Also once the memo is saved, but the box on screen still has its text.
+    for (let turn = 0; turn < 100; turn++) {
+      await Promise.resolve();
+      other.click();
+      box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
+    }
+  });
+  expect(saved()).toEqual(["치과"]);
+  expect(called("tidy_memo")).toHaveLength(tidies);
 });
 
-test("nothing is sent when the yes cannot be stored, and the user can try again", async () => {
-  setting = { available: true, consent: false, autoTidy: null };
-  failures = { set_auto_tidy: "io" };
+test("a memo that cannot be saved stays in the box and is not sent, and can be tried again", async () => {
   await open();
-  await write("치과");
-  await click("켜기");
-
-  expect(below()).toContain("파일을 읽거나 쓰지 못했습니다.");
+  failures = { create_memo: "io" };
+  await ask("치과");
+  expect([box().value, kept()]).toEqual(["치과", "치과"]);
+  expect(find("[role=alert]")[0].textContent).toContain("파일을 읽거나 쓰지 못했습니다.");
   expect(called("tidy_memo")).toEqual([]);
+
   failures = {};
-  await click("켜기");
+  await click("AI 정리");
   expect(sent()).toEqual(["치과"]);
 });
 
-test.each<[string, Partial<AutoTidyState>]>([
-  ["it is off", { autoTidy: false }],
-  ["the device cannot do it", { available: false }],
-  ["the device cannot do it and nobody was asked", { available: false, autoTidy: null }],
-  ["nobody was asked", { autoTidy: null }],
-])("memos that wait are never sent when %s, also not once it is on", async (_, changes) => {
-  setting = { ...setting, ...changes };
+test("the first press asks for the consent, and a no saves and sends nothing", async () => {
+  ai = { available: true, consent: false };
   await open();
-  await write("치과");
-  localStorage.setItem("deskloom.autoTidy", JSON.stringify([memos[0].id]));
-  await restart();
-  expect(called("tidy_memo")).toEqual([]);
+  await save("장보기");
+  expect(isAsked()).toBe(false);
+  await ask("치과");
+  expect(isAsked()).toBe(true);
+  expect(find(".consent")[0].textContent).toContain("취소하면 저장하지도 보내지도 않으며, 글은 위 칸에 그대로 남습니다.");
+  expect(document.activeElement).toBe(find(".consent")[0]);
+  await click("취소");
 
-  setting = { available: true, consent: true, autoTidy: true };
-  await focusWindow();
-  await restart();
+  expect(isAsked()).toBe(false);
+  expect([box().value, kept()]).toEqual(["치과", "치과"]);
+  expect(document.activeElement).toBe(box());
+  expect(saved()).toEqual(["장보기"]);
+  expect([called("set_ai_consent"), called("tidy_memo")]).toEqual([[], []]);
+  await click("저장");
+  expect(saved()).toEqual(["장보기", "치과"]);
   expect(called("tidy_memo")).toEqual([]);
-  await write("장보기");
-  expect(sent()).toEqual(["장보기"]);
 });
 
-test("a memo that waits after a failure is not sent once the user has turned it off", async () => {
-  failures = { tidy_memo: "usageLimit" };
+test("a yes is stored first, the memo is saved and tidied once, and the question never comes again", async () => {
+  ai = { available: true, consent: false };
   await open();
-  await write("치과");
-  expect(called("tidy_memo")).toHaveLength(1);
-  failures = {};
-  setting = { ...setting, autoTidy: false };
-  await focusWindow();
-  setting = { ...setting, autoTidy: true };
-  await focusWindow();
-  await write("장보기");
-
+  await ask("치과");
+  held = { commands: ["set_ai_consent"], answers: [] };
+  await click("동의하고 정리");
+  await click("동의하고 정리");
+  expect(calls).toEqual([["set_ai_consent", { consent: true }]]);
+  await release();
+  expect([saved(), sent()]).toEqual([["치과"], ["치과"]]);
+  expect(isAsked()).toBe(false);
+  expect(document.activeElement).toBe(box());
+  await ask("장보기");
   expect(sent()).toEqual(["치과", "장보기"]);
 });
 
-test("the setting is read right before each memo is sent", async () => {
+test("nothing is saved or sent when the yes cannot be stored, and the user can try again", async () => {
+  ai = { available: true, consent: false };
+  failures = { set_ai_consent: "io" };
   await open();
-  // Elsewhere, so this window does not know.
-  setting = { ...setting, consent: false, autoTidy: false };
-  await write("치과");
-  expect(called("tidy_memo")).toEqual([]);
+  await ask("치과");
+  await click("동의하고 정리");
+  expect(find("[role=alert]")[0].textContent).toContain("파일을 읽거나 쓰지 못했습니다.");
+  expect([saved(), box().value]).toEqual([[], "치과"]);
+  failures = {};
+  await click("동의하고 정리");
+  expect(sent()).toEqual(["치과"]);
+});
 
-  setting = { ...setting, consent: true, autoTidy: true };
+test.each<[string, () => Promise<void>, string[]]>([
+  ["saved", () => press({}), ["치과"]],
+  ["changed", () => write("치과 3시"), []],
+  ["emptied", () => write(""), []],
+])("the question goes away when the text is %s, and nothing is sent", async (_, change, expected) => {
+  ai = { available: true, consent: false };
+  await open();
+  await ask("치과");
+  await change();
+  expect(isAsked()).toBe(false);
+  // Also not when the user writes the same again.
+  await write("치과");
+  expect(isAsked()).toBe(false);
+  expect(saved()).toEqual(expected);
+  expect(called("tidy_memo")).toEqual([]);
+});
+
+test("the consent is read at each press, because it can be withdrawn elsewhere", async () => {
+  await open();
+  ai = { available: true, consent: false };
+  await ask("치과");
+  expect(isAsked()).toBe(true);
+  expect(saved()).toEqual([]);
+});
+
+test("a memo is neither saved nor sent when the consent cannot be read", async () => {
+  await open();
+  failures = { ai_state: "io" };
+  await ask("치과");
+  expect([saved(), box().value]).toEqual([[], "치과"]);
+  expect(find("[role=alert]")[0].textContent).toContain("파일을 읽거나 쓰지 못했습니다.");
+});
+
+test("a withdrawal stops the tidy that runs, says so once, and sends none of those that wait", async () => {
+  await open();
   held = { commands: ["tidy_memo"], answers: [] };
-  await write("장보기");
-  await write("운동");
-  setting = { ...setting, autoTidy: false };
+  await ask("치과");
+  await ask("장보기");
+  await click("메모");
+  await act(async () => row("치과").click());
+  await click("AI 전송 동의 철회");
+  failures = { tidy_memo: "noConsent" };
   await release();
+  // A new consent is not about them.
+  failures = {};
+  ai = { ...ai, consent: true };
+  await click("오늘");
+
+  expect(sent()).toEqual(["치과"]);
+  expect(lines()).toEqual(["AI 전송에 동의하지 않은 상태라 메모 2개를 정리하지 않았습니다. 메모는 저장되어 있습니다."]);
+  expect(find("[role=alert]")).toEqual([]);
+  expect(button("다시 시도")).toBeUndefined();
+  await restart();
+  expect(lines()).toEqual([]);
+  expect(sent()).toEqual(["치과"]);
+});
+
+test("where Claude cannot run there is only 저장", async () => {
+  ai = { available: false, consent: false };
+  await open();
+  await ask("치과");
+  expect(button("AI 정리")).toBeUndefined();
+  expect([saved(), kept()]).toEqual([[], "치과"]);
+  await click("저장");
+  expect(saved()).toEqual(["치과"]);
+  expect(called("tidy_memo")).toEqual([]);
+});
+
+test("memos that waited for an automatic tidy of an older version are never sent", async () => {
+  await open();
+  await save("치과");
+  localStorage.setItem("deskloom.autoTidy", JSON.stringify([memos[0].id]));
+  await restart();
+  await focusWindow();
+  expect(lines()).toEqual([]);
+  expect(localStorage.getItem("deskloom.autoTidy")).toBeNull();
+  await ask("장보기");
   expect(sent()).toEqual(["장보기"]);
 });
 
-test("nothing is sent when the setting cannot be read, and the memo waits", async () => {
-  await open();
-  failures = { auto_tidy_state: "io" };
-  await write("치과");
-  expect(called("tidy_memo")).toEqual([]);
-  expect(below()).toContain("메모는 저장했지만 정리하지 못했습니다.");
-
-  failures = {};
-  await click("다시 시도");
-  expect(sent()).toEqual(["치과"]);
-});
-
-test("the switch in the memo view turns it off, and a withdrawal of the consent does too", async () => {
-  await open();
-  await write("치과");
-  await click("메모");
-  await act(async () => find(".memo-list button")[0].click());
-  const box = () =>
-    find<HTMLInputElement>(".tidy input").find((input) =>
-      input.labels![0].textContent!.includes("새 메모를 알아서 정리하기"),
-    )!;
-  expect(box().checked).toBe(true);
-  await act(async () => box().click());
-  expect(called("set_auto_tidy")).toEqual([{ on: false }]);
-  expect(box().checked).toBe(false);
-  await act(async () => box().click());
-  expect(box().checked).toBe(true);
-
-  await click("AI 전송 동의 철회");
-  expect(box().checked).toBe(false);
-  await click("오늘");
-  await write("장보기");
-  expect(sent()).toEqual(["치과"]);
-  expect(below()).not.toContain(QUESTION);
-});
-
-test("turning it off stops the tidy that runs, which is no error, and sends no more", async () => {
+test("after a restart nothing is sent by itself, and one line offers what was not finished", async () => {
   await open();
   held = { commands: ["tidy_memo"], answers: [] };
-  await write("치과");
-  await write("장보기");
-  expect(called("tidy_memo")).toMatchObject([{ automatic: true }]);
-  await click("메모");
-  await act(async () => row("치과").click());
-  const box = find<HTMLInputElement>(".tidy .auto input")[0];
-  await act(async () => box.click());
-  await release();
-
-  const OFF = "‘새 메모를 알아서 정리하기’를 꺼서 이 메모를 정리하지 않았습니다.";
-  expect(find(".tidy [role=status]").map((status) => status.textContent)).toEqual([
-    expect.stringContaining(OFF),
-  ]);
-  expect(find("[role=alert]")).toEqual([]);
-  await click("오늘");
-  expect(lines()).toEqual([expect.stringContaining(OFF)]);
-  expect(find("[role=alert]")).toEqual([]);
-  expect(button("다시 시도")).toBeUndefined();
+  await ask("치과");
+  await ask("장보기");
+  await save("운동");
+  await restart();
+  await focusWindow();
   expect(sent()).toEqual(["치과"]);
+  expect(lines()).toEqual([interrupted(2)]);
+  expect(find("[role=alert]")).toEqual([]);
+
+  await click("다시 시도");
+  expect(sent()).toEqual(["치과", "치과", "장보기"]);
+  expect(lines()).toEqual([`‘제목 치과’ 메모: ${ADDED}`, `‘제목 장보기’ 메모: ${ADDED}`]);
+  await restart();
+  expect(lines()).toEqual([]);
 });
 
-/** The memos that were sent without a press on 정리. */
-const sentByItself = () =>
-  called("tidy_memo")
-    .filter(({ automatic }) => automatic)
-    .map(({ id }) => memos.find((memo) => memo.id === id)!.body);
-
-test("a memo that the user tidied and undid while the question was open is not part of the answer", async () => {
-  setting = { available: true, consent: true, autoTidy: null };
+test.each([
+  ["AI 정리", [interrupted(1)]],
+  ["저장", []],
+])("a crash after the file of a memo is written, but before the answer, keeps what %s asked for", async (name, expected) => {
   await open();
   await write("치과");
-  await click("메모");
-  await act(async () => row("치과").click());
-  await click("정리");
-  await click("정리 되돌리기");
-  await click("오늘");
-  // It comes back with the next memo.
-  expect(below()).not.toContain(QUESTION);
+  held = { commands: ["create_memo"], answers: [] };
+  await click(name);
+  const updatedAt = new Date().toISOString();
+  memos = [{ id: "written", revision: "1", title: null, body: "치과", updatedAt, duplicateId: false }];
+  await restart();
+  expect([box().value, lines()]).toEqual(["", expected]);
+  await restart();
+  expect(lines()).toEqual(expected);
+  expect(called("tidy_memo")).toEqual([]);
+  if (expected.length === 0) return;
+  await click("다시 시도");
+  expect(called("tidy_memo")).toEqual([{ id: "written", revision: "1" }]);
+});
 
-  await write("장보기");
-  held = { commands: ["set_auto_tidy"], answers: [] };
-  await click("켜기");
-  // Also while the answer is being stored.
-  await click("메모");
-  await act(async () => row("장보기").click());
-  await click("정리");
-  await click("정리 되돌리기");
+test("the wish for a tidy is stored before the memo is created", async () => {
+  await open();
+  await write("치과");
+  let stored: { wantsTidy?: boolean } | undefined;
+  await act(async () => {
+    held = { commands: ["create_memo"], answers: [] };
+    press({ shiftKey: true });
+    while (called("create_memo").length === 0) await Promise.resolve();
+    stored = JSON.parse(localStorage.getItem("deskloom.drafts")!).quick;
+  });
+  expect(stored).toMatchObject({ text: "치과", wantsTidy: true });
   await release();
-  expect(sentByItself()).toEqual([]);
-
-  await click("오늘");
-  await write("운동");
-  expect(sentByItself()).toEqual(["운동"]);
 });
 
-test("a tidy by hand that ended while another memo was open does not hold up the next memos", async () => {
-  memos = [
-    { id: "other", revision: "1", title: null, body: "다른 메모", updatedAt: "2026-03-09T00:00:00Z", duplicateId: false },
-  ];
+test("a crash before the file is written leaves the text, and asks for nothing", async () => {
   await open();
-  held = { commands: ["auto_tidy_state", "tidy_memo"], answers: [] };
   await write("치과");
-  await click("메모");
-  await act(async () => row("치과").click());
-  await click("정리");
-  await act(async () => row("다른 메모").click());
-  await act(async () => held!.answers.pop()!());
-  // Only now does the memo get into the line.
+  held = { commands: ["create_memo"], answers: [] };
+  await click("AI 정리");
+  await restart();
+  expect([box().value, lines()]).toEqual(["치과", []]);
+  expect(called("tidy_memo")).toEqual([]);
+});
+
+test("a deleted memo is dropped from the line about what was stopped, and does not come back with an undo", async () => {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await ask("장보기");
+  await ask("운동");
+  // One is deleted while it waits, and one when all are stopped.
+  const remove = async (text: string) => {
+    await click("메모");
+    await act(async () => row(text).click());
+    await click("삭제");
+    await click("오늘");
+  };
+  const before = memos;
+  await remove("장보기");
+  failures = { tidy_memo: "usageLimit" };
+  await release();
+  expect(lines()).toEqual([expect.stringContaining("메모는 모두 저장했지만 2개를 정리하지 못했습니다.")]);
+  await remove("치과");
+  expect(lines()).toEqual([expect.stringMatching(/^메모는 저장했지만 정리하지 못했습니다./)]);
+  await remove("운동");
+  expect(lines()).toEqual([]);
+
+  memos = before;
+  await focusWindow();
+  await restart();
+  expect(lines()).toEqual([]);
+  expect(called("tidy_memo")).toHaveLength(1);
+});
+
+/** Leaves one tidy that did not end, and starts the app again as `prepare` says. */
+async function restartWithUnfinished(prepare: () => void) {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await restart();
+  await unmount();
+  prepare();
+  mount();
+  await open();
+}
+
+test("a memo that is saved before the first list comes does not lose what was not finished", async () => {
+  await restartWithUnfinished(() => (held = { commands: ["list_memos"], answers: [] }));
+  await save("운동");
+  const { answers } = held!;
+  held = undefined;
+  await act(async () => answers.forEach((answer) => answer()));
+  expect(lines()).toEqual([interrupted(1)]);
+  await restart();
+  expect(lines()).toEqual([interrupted(1)]);
+  expect(called("tidy_memo")).toHaveLength(1);
+});
+
+test("a memo that is saved while the list cannot be read does not lose what was not finished", async () => {
+  await restartWithUnfinished(() => (failures = { list_memos: "io" }));
+  await save("운동");
+  failures = {};
+  await focusWindow();
+  expect(lines()).toEqual([interrupted(1)]);
+  await restart();
+  expect(lines()).toEqual([interrupted(1)]);
+  expect(called("tidy_memo")).toHaveLength(1);
+});
+
+const without = (text: string) => (all: Memo[]) => all.filter(({ body }) => body !== text);
+const twice = (text: string) => (all: Memo[]) =>
+  all.flatMap((memo) =>
+    memo.body === text ? [memo, { ...memo, revision: "copy" }].map((one) => ({ ...one, duplicateId: true })) : [memo],
+  );
+
+/** The files are listed as `change` says until the next call without it. */
+async function list(files: Memo[], change = (all: Memo[]) => all) {
+  memos = change(files);
+  await focusWindow();
+}
+
+test.each([
+  ["cannot be read", without],
+  ["has a second file", twice],
+])("a line comes back with its memo, which %s for a moment", async (_, hide) => {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await ask("장보기");
+  await release();
+  failures = { tidy_memo: "usageLimit" };
+  await release();
+  held = undefined;
+  failures = {};
+  const before = lines();
+  expect(before).toEqual([`‘제목 치과’ 메모: ${ADDED}`, expect.stringContaining("사용 한도")]);
+
+  const files = memos;
+  await list(files, hide("장보기"));
+  expect(lines()).toEqual(before.slice(0, 1));
+  await list(files, hide("치과"));
+  expect(lines()).toEqual(before.slice(1));
+  await list(files);
+  expect(lines()).toEqual(before);
+  await click("되돌리기");
+  expect(called("undo_tidy")).toHaveLength(1);
+  await click("다시 시도");
+  expect(sent()).toEqual(["치과", "장보기", "장보기"]);
+});
+
+test.each([
+  ["at its turn", "장보기", ["치과"], ["치과", "장보기"]],
+  ["during its tidy", "치과", ["치과", "장보기"], ["치과", "장보기", "치과"]],
+])("a memo that is not listed %s is offered once it is there again", async (_, text, before, after) => {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await ask("장보기");
+  const file = memos.find(({ body }) => body === text)!;
+  memos = without(text)(memos);
   const { answers } = held;
   held = undefined;
   await act(async () => answers.forEach((answer) => answer()));
-  expect(called("tidy_memo")).toHaveLength(1);
+  expect(called("tidy_memo")).toHaveLength(before.length);
+  expect(lines()).toEqual([expect.stringContaining(ADDED)]);
 
-  await click("오늘");
-  await write("장보기");
-  expect(sentByItself()).toEqual(["장보기"]);
+  await list([...memos, file]);
+  expect(lines()).toEqual([expect.stringContaining(ADDED), interrupted(1)]);
+  expect(sent()).toEqual(before);
+  await click("다시 시도");
+  expect(sent()).toEqual(after);
+});
+
+test.each([
+  ["다시 시도", ["치과"]],
+  ["닫기", []],
+])("%s leaves the memos alone that are not listed now", async (name, again) => {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await ask("장보기");
+  failures = { tidy_memo: "usageLimit" };
+  await release();
+  held = undefined;
+  failures = {};
+  const files = memos;
+  await list(files, without("장보기"));
+  expect(lines()).toEqual([expect.stringMatching(/^메모는 저장했지만 정리하지 못했습니다./)]);
+  await click(name);
+  expect(sent()).toEqual(["치과", ...again]);
+  expect(below()).not.toContain("사용 한도");
+
+  await list([...memos, files.find(({ body }) => body === "장보기")!]);
+  expect(lines().at(-1)).toMatch(/^메모는 저장했지만 정리하지 못했습니다. .*사용 한도/);
+  await restart();
+  expect(lines()).toEqual([interrupted(1)]);
+  await click("다시 시도");
+  expect(sent()).toEqual(["치과", ...again, "장보기"]);
+});
+
+test("deleting one of two files of a memo keeps what was not finished", async () => {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await restart();
+  const files = memos;
+  await list(files, twice("치과"));
   await click("메모");
   await act(async () => row("치과").click());
-  expect(document.querySelector(".tidy")!.textContent).toContain("정리했습니다.");
+  await click("삭제");
+  expect(called("delete_memo")).toHaveLength(1);
+  await click("오늘");
+  await list(files);
+  expect(lines()).toEqual([interrupted(1)]);
+});
+
+test("a failure of one memo goes away when the memo is deleted", async () => {
+  await open();
+  failures = { tidy_memo: "timeout" };
+  await ask("치과");
+  expect(lines()).toHaveLength(1);
+  memos = [];
+  await focusWindow();
+  expect(lines()).toEqual([]);
+});
+
+test("the line about what was not finished can be closed for good, and another press leaves it alone", async () => {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  await ask("치과");
+  await restart();
+  await ask("장보기");
+  expect(sent()).toEqual(["치과", "장보기"]);
+  expect(lines()).toEqual([ADDED, interrupted(1)]);
+  await act(async () => find<HTMLButtonElement>(".after-memo .quiet").at(-1)!.click());
+  expect(lines()).toEqual([ADDED]);
+  await restart();
+  expect(lines()).toEqual([]);
+  expect(sent()).toEqual(["치과", "장보기"]);
+});
+
+test("what needs no tidy any more is not offered after a restart", async () => {
+  await open();
+  held = { commands: ["tidy_memo"], answers: [] };
+  for (const text of ["첫째", "지운 메모", "뺀 메모", "정리한 메모", "둘로 나뉜 메모", "남은 메모"]) await ask(text);
+  const id = (body: string) => memos.find((memo) => memo.body === body)!.id;
+  excludedIds.add(id("뺀 메모"));
+  tidiedIds.add(id("정리한 메모"));
+  memos.push({ ...memos.find((memo) => memo.body === "둘로 나뉜 메모")!, revision: "copy", duplicateId: true });
+  memos = memos.filter((memo) => memo.body !== "지운 메모");
+
+  await restart();
+  expect(lines()).toEqual([interrupted(2)]);
+  await click("다시 시도");
+  expect(sent()).toEqual(["첫째", "첫째", "남은 메모"]);
+});
+
+test.each(["{", "3", '{"a":1}', "[1,null]"])("a damaged list of what waits (%s) is empty", async (stored) => {
+  localStorage.setItem("deskloom.tidies", stored);
+  await open();
+  expect(lines()).toEqual([]);
+  await ask("치과");
+  expect(sent()).toEqual(["치과"]);
 });
 
 test("memos are tidied one at a time and in order, while the box takes the next one", async () => {
   await open();
   held = { commands: ["tidy_memo"], answers: [] };
-  await write("치과");
+  await ask("치과");
   expect(lines()).toEqual([WORKING]);
-  await write("장보기");
-  await write("운동");
+  await ask("장보기");
+  await ask("운동");
   expect(sent()).toEqual(["치과"]);
   expect(lines()).toEqual(["메모 3개를 정리하는 중입니다."]);
   expect(box().value).toBe("");
@@ -524,51 +804,24 @@ test("memos are tidied one at a time and in order, while the box takes the next 
   expect(lines()).toEqual([`‘제목 치과’ 메모: ${ADDED}`, `‘제목 장보기’ 메모: ${ADDED}`, ADDED]);
   expect(document.activeElement).toBe(box());
 
-  await write("세탁");
+  await ask("세탁");
   expect(lines()).toEqual([WORKING]);
 });
 
-test("a restart goes on with the memos that wait, but not with those that need no tidy", async () => {
+test("the panel shows a tidy from the box, and neither tidies the memo a second time", async () => {
   await open();
   held = { commands: ["tidy_memo"], answers: [] };
-  for (const text of ["첫째", "지운 메모", "뺀 메모", "정리한 메모", "둘로 나뉜 메모", "남은 메모"]) await write(text);
-  const id = (body: string) => memos.find((memo) => memo.body === body)!.id;
-  excludedIds.add(id("뺀 메모"));
-  tidiedIds.add(id("정리한 메모"));
-  memos.push({ ...memos.find((memo) => memo.body === "둘로 나뉜 메모")!, revision: "copy", duplicateId: true });
-  memos = memos.filter((memo) => memo.body !== "지운 메모");
-
-  await restart();
-  await release();
-  await release();
-
-  expect(sent()).toEqual(["첫째", "남은 메모"]);
-  await restart();
-  expect(sent()).toEqual(["첫째", "남은 메모"]);
-});
-
-test.each(["{", "3", '{"a":1}', "[1,null]"])("a damaged list of what waits (%s) is empty", async (stored) => {
-  localStorage.setItem("deskloom.autoTidy", stored);
-  await open();
-  expect(called("tidy_memo")).toEqual([]);
-  await write("치과");
-  expect(sent()).toEqual(["치과"]);
-});
-
-test("the panel shows an automatic tidy, and neither tidies the memo a second time", async () => {
-  await open();
-  held = { commands: ["tidy_memo"], answers: [] };
-  await write("치과");
-  await write("장보기");
+  await ask("치과");
+  await ask("장보기");
   await click("메모");
   await act(async () => row("치과").click());
   expect(document.querySelector(".tidy")!.textContent).toContain("Claude가 정리하는 중입니다.");
   await click("정리하는 중");
   expect(sent()).toEqual(["치과"]);
 
-  // By hand, while it still waits.
+  // In the panel, while it still waits.
   await act(async () => row("장보기").click());
-  await click("정리");
+  await click("AI 정리");
   expect(sent()).toEqual(["치과", "장보기"]);
   await release();
   await release();
@@ -577,20 +830,49 @@ test("the panel shows an automatic tidy, and neither tidies the memo a second ti
   await restart();
 
   expect(sent()).toEqual(["치과", "장보기"]);
+  expect(find(".after-memo .line")).toEqual([]);
 });
 
-test("a memo that the user tidies and undoes right before its turn is left alone", async () => {
+test("a saved memo can be tidied later from the memo view", async () => {
   await open();
-  held = { commands: ["auto_tidy_state"], answers: [] };
-  await write("치과");
-  await release();
+  await save("치과");
+  await click("메모");
+  await act(async () => row("치과").click());
+  await click("AI 정리");
+  expect(sent()).toEqual(["치과"]);
+});
+
+test("a consent from the box also counts in the panel that is open behind it", async () => {
+  ai = { available: true, consent: false };
+  await open();
+  await save("치과");
+  await click("메모");
+  await act(async () => row("치과").click());
+  await click("오늘");
+  await ask("장보기");
+  await click("동의하고 정리");
+  await click("메모");
+  expect(button("AI 전송 동의 철회")).toBeDefined();
+  await click("AI 정리");
+  expect(isAsked()).toBe(false);
+  expect(sent()).toEqual(["장보기", "치과"]);
+});
+
+test("a memo that the user tidies and undoes in the panel right before its turn is left alone", async () => {
+  await open();
+  held = { commands: ["tidy_state"], answers: [] };
+  await ask("치과");
   // The last check before the memo is sent is under way.
   expect(held.answers).toHaveLength(1);
+  const answerPanel = () => act(async () => held!.answers.splice(1).forEach((answer) => answer()));
   await click("메모");
-  await act(async () => find(".memo-list button")[0].click());
-  await click("정리");
+  await act(async () => row("치과").click());
+  await answerPanel();
+  await click("AI 정리");
+  await answerPanel();
   await click("정리 되돌리기");
-  expect(called("tidy_memo")).toHaveLength(1);
+  await answerPanel();
+  expect(called("undo_tidy")).toHaveLength(1);
   await release();
 
   expect(called("tidy_memo")).toHaveLength(1);
@@ -598,7 +880,7 @@ test("a memo that the user tidies and undoes right before its turn is left alone
 
 test("the result goes away when the user undoes the tidy in the panel", async () => {
   await open();
-  await write("치과");
+  await ask("치과");
   expect(lines()).toEqual([ADDED]);
   await click("메모");
   await act(async () => find(".memo-list button")[0].click());
@@ -607,11 +889,11 @@ test("the result goes away when the user undoes the tidy in the panel", async ()
   expect(lines()).toEqual([]);
 });
 
-test("the open panel shows a tidy that starts by itself, and what it did", async () => {
+test("the open panel shows a tidy that starts when its turn comes, and what it did", async () => {
   await open();
   held = { commands: ["tidy_memo"], answers: [] };
-  await write("치과");
-  await write("장보기");
+  await ask("치과");
+  await ask("장보기");
   await click("메모");
   await act(async () => find(".memo-list button")[0].click());
   const panel = () => document.querySelector(".tidy")!.textContent;
@@ -626,7 +908,7 @@ test("the open panel shows a tidy that starts by itself, and what it did", async
 test("an edit is not tidied, and text typed during a tidy is saved to the tidied memo", async () => {
   await open();
   held = { commands: ["tidy_memo"], answers: [] };
-  await write("치과");
+  await ask("치과");
   await click("메모");
   await act(async () => find(".memo-list button")[0].click());
   await type(document.querySelector<HTMLElement>("textarea[aria-label='메모 본문']")!, "치과 3시");
@@ -642,7 +924,7 @@ test("an edit is not tidied, and text typed during a tidy is saved to the tidied
 
 test("the result can be undone once, in the version of now", async () => {
   await open();
-  await write("치과");
+  await ask("치과");
   expect(lines()).toEqual([ADDED]);
   held = { commands: ["undo_tidy"], answers: [] };
   button("되돌리기").focus();
@@ -660,7 +942,7 @@ test("the result can be undone once, in the version of now", async () => {
 
 test("an undo that fails says why, and can be tried again", async () => {
   await open();
-  await write("치과");
+  await ask("치과");
   failures = { undo_tidy: "io" };
   await click("되돌리기");
   expect(below()).toContain("파일을 읽거나 쓰지 못했습니다.");
@@ -673,13 +955,13 @@ test("an undo that fails says why, and can be tried again", async () => {
 test("a tidy that finds nothing says so, but not next to its suggestions", async () => {
   found = { todos: 0, suggestions: [] };
   await open();
-  await write("오늘은 맑음");
+  await ask("오늘은 맑음");
   expect(lines()).toEqual(["추가할 것을 찾지 못했습니다."]);
   await click("닫기");
   expect(lines()).toEqual([]);
 
   found = { todos: 0, suggestions: [event("e", "치과")] };
-  await write("치과");
+  await ask("치과");
   expect(lines()).toEqual([]);
   expect(cards()).toEqual(["치과"]);
   expect(document.activeElement).toBe(box());
@@ -690,9 +972,9 @@ test.each(["usageLimit", "notLoggedIn", "cliNotInstalled", "cliFailed"])(
   async (code) => {
     await open();
     held = { commands: ["tidy_memo"], answers: [] };
-    await write("치과");
-    await write("장보기");
-    await write("운동");
+    await ask("치과");
+    await ask("장보기");
+    await ask("운동");
     failures = { tidy_memo: code };
     await release();
 
@@ -708,11 +990,31 @@ test.each(["usageLimit", "notLoggedIn", "cliNotInstalled", "cliFailed"])(
   },
 );
 
+test("at a usage limit a press sends only its own memo, and there is still one line", async () => {
+  await open();
+  failures = { tidy_memo: "usageLimit" };
+  await ask("치과");
+  expect(lines()).toEqual([expect.stringMatching(/^메모는 저장했지만 정리하지 못했습니다. .*사용 한도/)]);
+  await save("세탁");
+  expect(lines()).toHaveLength(1);
+  await ask("장보기");
+  expect(sent()).toEqual(["치과", "장보기"]);
+  expect(lines()).toEqual([expect.stringContaining("메모는 모두 저장했지만 2개를 정리하지 못했습니다.")]);
+
+  failures = {};
+  await ask("운동");
+  expect(sent().slice(2)).toEqual(["운동"]);
+  await restart();
+  expect(lines()).toEqual([interrupted(2)]);
+  await click("다시 시도");
+  expect(sent().slice(3)).toEqual(["치과", "장보기"]);
+});
+
 test("a failure of one memo leaves the others alone, and is tried again only on request", async () => {
   await open();
   held = { commands: ["tidy_memo"], answers: [] };
-  await write("치과");
-  await write("장보기");
+  await ask("치과");
+  await ask("장보기");
   failures = { tidy_memo: "unusableAnswer" };
   await release();
   failures = {};
@@ -730,7 +1032,7 @@ test("a failure of one memo leaves the others alone, and is tried again only on 
 test("a tidy that stopped halfway offers the undo, and not another tidy", async () => {
   failures = { tidy_memo: "partlyApplied" };
   await open();
-  await write("치과");
+  await ask("치과");
   expect(below()).toContain("할 일을 모두 추가하지는 못했습니다.");
   expect(button("다시 시도")).toBeUndefined();
   expect(button("되돌리기")).toBeDefined();
@@ -739,7 +1041,7 @@ test("a tidy that stopped halfway offers the undo, and not another tidy", async 
 test("a memo that is deleted during its tidy leaves nothing to say", async () => {
   await open();
   held = { commands: ["tidy_memo"], answers: [] };
-  await write("치과");
+  await ask("치과");
   memos = [];
   await release();
   expect(lines()).toEqual([]);
@@ -759,8 +1061,7 @@ test("an event goes into the calendar by one press, and the events are read agai
   expect(cards()).toEqual([]);
   expect(lines()).toEqual(["‘치과’ 일정을 캘린더에 넣었습니다."]);
   expect(eventReads).toBeGreaterThan(reads);
-  setting = { ...setting, autoTidy: false };
-  await write("장보기");
+  await save("장보기");
   expect(lines()).toEqual([]);
 });
 
@@ -825,9 +1126,8 @@ test("three suggestions are shown, and the others behind a control with their co
 
 test("the suggestions are read again after a deleted memo, and when the window gets the focus", async () => {
   suggestions = [event("e", "치과")];
-  setting = { ...setting, autoTidy: false };
   await open();
-  await write("치과");
+  await save("치과");
   await click("메모");
   await act(async () => find(".memo-list button")[0].click());
   suggestions = [];

@@ -8,9 +8,9 @@ import { listMemos, withFirst } from "./memos.ts";
 import { Search, useSearch } from "./Search.tsx";
 import type { MemoHit } from "./search.ts";
 import type { MemoChange } from "./TidyPanel.tsx";
-import { useAutoTidy } from "./useAutoTidy.ts";
 import { useKept } from "./useKept.ts";
 import { useLoad } from "./useLoad.ts";
+import { useTidies } from "./useTidies.ts";
 
 const CHANGE_DELAY_MS = 300;
 const DAY_CHECK_MS = 60_000;
@@ -32,7 +32,7 @@ export function App() {
   const { kept, setKept } = keptState;
   /** Set by the memo view, which knows the unsaved text. */
   const tidiedRef = useRef<(change?: MemoChange) => void>(undefined);
-  const auto = useAutoTidy(version, (change) => tidiedRef.current?.(change));
+  const tidies = useTidies(memos.data?.memos, (change) => tidiedRef.current?.(change));
   const [view, setView] = useState<keyof typeof VIEWS>("home");
   const search = useSearch();
   const { isSearching, close: closeSearch } = search;
@@ -140,12 +140,13 @@ export function App() {
           changes={tidyCount + goalChanges}
           quick={kept.quick}
           onQuickChange={(quick) => setKept((current) => ({ ...current, quick }))}
-          onMemoCreated={(created) => {
+          isKept={!keptState.isStoreFailing}
+          onMemoCreated={(created, wantsTidy) => {
             memos.update(withFirst(created));
             void memos.reload();
-            void auto.saved(created);
+            tidies.saved(created, wantsTidy);
           }}
-          auto={auto}
+          tidies={tidies}
           asked={askedHome}
           onChange={refresh}
           onGoalSaved={countGoalChange}
@@ -161,7 +162,8 @@ export function App() {
           onChange={() => setTidyCount((current) => current + 1)}
           taken={taken}
           onTaken={setTaken}
-          auto={auto}
+          onUntidied={tidies.offer}
+          onDeleted={tidies.drop}
           tidiedRef={tidiedRef}
         />
       </div>

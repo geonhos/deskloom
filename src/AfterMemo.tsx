@@ -6,15 +6,15 @@ import { ErrorNotice } from "./ErrorNotice.tsx";
 import { ignoreHeldKey } from "./keys.ts";
 import { whenOf, type GoalSuggestion, type Suggestion } from "./suggestions.ts";
 import { tidyMessage } from "./tidy.ts";
-import type { AutoTidy, TidyResult } from "./useAutoTidy.ts";
 import type { SuggestionsState } from "./useSuggestions.ts";
+import type { Tidies, TidyResult } from "./useTidies.ts";
 import "./after-memo.css";
 
 /** More would push the day out of sight. */
 const MAX_CARDS = 3;
 
 type AfterMemoProps = {
-  auto: AutoTidy;
+  tidies: Tidies;
   state: SuggestionsState;
   /** The calendar or the access to it can be different now. */
   onChange: () => void;
@@ -30,7 +30,7 @@ type AfterMemoProps = {
 
 /** What a memo leads to, right below the box it was written in. */
 export function AfterMemo(props: AfterMemoProps) {
-  const { auto, state, onChange, hasUnsaved, onDismiss, onPlan, memoBox } = props;
+  const { tidies, state, onChange, hasUnsaved, onDismiss, onPlan, memoBox } = props;
   const { suggestions, unreadable, error, reload, note } = state;
   const [isOpen, setIsOpen] = useState(false);
   const pressed = useRef<Element>(undefined);
@@ -54,8 +54,7 @@ export function AfterMemo(props: AfterMemoProps) {
         pressed.current = (event.target as Element).closest("button") ?? undefined;
       }}
     >
-      {auto.isAsking && <Question onAnswer={auto.answer} />}
-      <TidyLines auto={auto} />
+      <TidyLines tidies={tidies} />
       {note && (
         <p className="line" role="status">
           {note}
@@ -99,72 +98,52 @@ export function AfterMemo(props: AfterMemoProps) {
   );
 }
 
-/** Asked once, and nothing is sent before a yes. It does not take the focus from the box. */
-function Question({ onAnswer }: { onAnswer: (on: boolean) => Promise<void> }) {
-  const [error, setError] = useState<unknown>();
-  const isBusy = useRef(false);
-
-  async function answer(on: boolean) {
-    if (isBusy.current) return;
-    isBusy.current = true;
-    setError(undefined);
-    await onAnswer(on).catch(setError);
-    isBusy.current = false;
-  }
-
-  return (
-    <div className="question" role="group" aria-labelledby="auto-title" aria-describedby="auto-text">
-      <h2 id="auto-title">앞으로 메모를 Claude가 알아서 정리하게 하시겠습니까?</h2>
-      <p id="auto-text">
-        켜면 메모를 저장할 때마다 메모의 글, 분류 이름, 오늘 날짜를 본인의 Claude 구독으로 보내며, API는
-        사용하지 않습니다. ‘메모’ 화면에서 언제든지 끌 수 있습니다.
-      </p>
-      {error !== undefined && (
-        <p className="notice" role="alert">
-          {tidyMessage(error)}
-        </p>
-      )}
-      <div className="actions">
-        <button type="button" onClick={() => void answer(false)}>
-          끄기
-        </button>
-        <button type="button" className="primary" onClick={() => void answer(true)}>
-          켜기
-        </button>
-      </div>
-    </div>
-  );
-}
-
-/** How the automatic tidy goes. The user just wrote the last memo, and only the others need a name. */
-function TidyLines({ auto }: { auto: AutoTidy }) {
-  const { running, waiting, results, lastSaved } = auto;
+/** How the tidies go. The user just wrote the last memo, and only the others need a name. */
+function TidyLines({ tidies }: { tidies: Tidies }) {
+  const { running, waiting, stopped, error, results, lastSaved } = tidies;
   return (
     <>
       {results.map((result) => (
         <div key={result.id} className="line">
           <p role={result.error === undefined ? "status" : "alert"}>
-            {result.title && result.id !== lastSaved && !result.isBlocked && `‘${result.title}’ 메모: `}
-            {textOf(result, waiting.length)}
+            {result.title && result.id !== lastSaved && `‘${result.title}’ 메모: `}
+            {textOf(result)}
           </p>
           <div className="actions">
             {result.canUndo ? (
-              <button type="button" aria-disabled={result.isBusy} onClick={() => void auto.undo(result)}>
+              <button type="button" aria-disabled={result.isBusy} onClick={() => void tidies.undo(result)}>
                 되돌리기
               </button>
             ) : (
               result.error !== undefined && (
-                <button type="button" onClick={() => auto.retry(result)}>
+                <button type="button" onClick={() => tidies.retry(result)}>
                   다시 시도
                 </button>
               )
             )}
-            <button type="button" className="quiet" onClick={() => auto.close(result.id)}>
+            <button type="button" className="quiet" onClick={() => tidies.close(result.id)}>
               닫기
             </button>
           </div>
         </div>
       ))}
+      {stopped.length > 0 && (
+        <div className="line">
+          <p role={error === undefined ? "status" : "alert"}>
+            {error === undefined
+              ? `지난번에 요청한 메모 ${stopped.length}개의 정리를 마치지 못했습니다.`
+              : notTidied(error, stopped.length)}
+          </p>
+          <div className="actions">
+            <button type="button" onClick={tidies.retryStopped}>
+              다시 시도
+            </button>
+            <button type="button" className="quiet" onClick={tidies.closeStopped}>
+              닫기
+            </button>
+          </div>
+        </div>
+      )}
       {running && (
         <p className="line" role="status">
           {waiting.length > 1 ? `메모 ${waiting.length}개를` : "메모를"} 정리하는 중입니다.
@@ -174,16 +153,18 @@ function TidyLines({ auto }: { auto: AutoTidy }) {
   );
 }
 
-function textOf({ todos, note, error, isBlocked }: TidyResult, waiting: number): string {
+function textOf({ todos, note, error }: TidyResult): string {
   if (note) return note;
   if (error !== undefined) {
     // The tidy itself went well, and only its undo did not.
-    if (todos !== undefined) return tidyMessage(error);
-    const many = isBlocked && waiting > 1;
-    const what = many ? `메모는 모두 저장했지만 ${waiting}개를` : "메모는 저장했지만";
-    return `${what} 정리하지 못했습니다. ${tidyMessage(error)}`;
+    return todos !== undefined ? tidyMessage(error) : notTidied(error, 1);
   }
   return todos ? `할 일 ${todos}개를 추가했습니다.` : "추가할 것을 찾지 못했습니다.";
+}
+
+function notTidied(error: unknown, count: number): string {
+  const what = count > 1 ? `메모는 모두 저장했지만 ${count}개를` : "메모는 저장했지만";
+  return `${what} 정리하지 못했습니다. ${tidyMessage(error)}`;
 }
 
 type CardProps = Pick<AfterMemoProps, "state" | "onChange" | "onDismiss" | "onPlan"> & {

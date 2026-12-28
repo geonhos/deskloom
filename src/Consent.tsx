@@ -1,0 +1,53 @@
+import { useEffect, useId, useRef, type ReactNode, type SyntheticEvent } from "react";
+import "./consent.css";
+
+type ConsentProps = {
+  onAgree: (event: SyntheticEvent) => void;
+  onCancel: (event: SyntheticEvent) => void;
+  /** What else there is to say. */
+  children?: ReactNode;
+};
+
+/** Asked once, before the first memo is sent. */
+export function Consent({ onAgree, onCancel, children }: ConsentProps) {
+  const id = useId();
+  const question = useRef<HTMLDivElement>(null);
+
+  // Not one of its buttons, so that a key that is still held down does not answer.
+  useEffect(() => question.current?.focus(), []);
+
+  return (
+    <div
+      ref={question}
+      className="consent"
+      role="group"
+      aria-labelledby={`${id}-title`}
+      aria-describedby={`${id}-text`}
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onCancel(event);
+      }}
+    >
+      <h3 id={`${id}-title`}>메모를 Claude에 보내시겠습니까?</h3>
+      <div id={`${id}-text`}>
+        <p>
+          메모의 글, 사용 중인 분류 이름, 오늘 날짜를 이 Mac에 설치된 본인의 Claude Code로 Anthropic에
+          보냅니다. Claude 구독을 사용하며 API는 사용하지 않습니다.
+        </p>
+        <p>
+          한 번 동의하면 다음부터는 묻지 않고, ‘AI 정리’나 ‘다시 시도’를 누를 때만 보냅니다. 동의는 ‘메모’
+          화면에서 언제든지 철회할 수 있고, 메모마다 ‘AI에 보내지 않기’를 선택할 수 있습니다.
+        </p>
+        {children}
+      </div>
+      <div className="actions">
+        <button type="button" onClick={onCancel}>
+          취소
+        </button>
+        <button type="button" className="primary" onClick={onAgree}>
+          동의하고 정리
+        </button>
+      </div>
+    </div>
+  );
+}
