@@ -91,4 +91,4 @@ jobs:
       - name: Build for iOS
         if: ${{ !cancelled() }}
         working-directory: swift/DeskloomEventKit
-        run: xcodebuild build -quiet -scheme DeskloomEventKit -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
+        run: xcodebuild build -quiet -scheme DeskloomEventKit-Package -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
