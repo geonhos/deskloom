@@ -4,6 +4,7 @@ import { Consent } from "./Consent.tsx";
 import { formatDue } from "./dates.ts";
 import type { Memo } from "./memos.ts";
 import {
+  aiState,
   memoOfFailure,
   setAiConsent,
   setExcludedFromAi,
@@ -70,6 +71,7 @@ function Panel(props: TidyPanelProps) {
   const { memo, beforeTidy, onChanged } = props;
   const { id, revision, body } = memo;
   const { data, error, reload } = useLoad(() => tidyState(id), revision);
+  const { data: ai } = useLoad(aiState, 0);
   const [run, setRun] = useState(() => runOf(id));
   const [outcome, setOutcome] = useState(() => untoldOf(id));
   const [isAsking, setIsAsking] = useState(false);
@@ -269,22 +271,26 @@ function Panel(props: TidyPanelProps) {
       )}
       {data && (
         <>
-          <div className="actions">
-            {data.canUndo && (
-              <button type="button" aria-disabled={isBusy} onClick={passFocus(undo)}>
-                정리 되돌리기
-              </button>
-            )}
-            <button
-              ref={tidyButton}
-              type="button"
-              // Not `disabled` on any of the controls, because that takes the focus away.
-              aria-disabled={isBusy || !canTidy}
-              onClick={press}
-            >
-              {run?.isTidy ? "정리하는 중" : "AI 정리"}
-            </button>
-          </div>
+          {(data.canUndo || ai?.available) && (
+            <div className="actions">
+              {data.canUndo && (
+                <button type="button" aria-disabled={isBusy} onClick={passFocus(undo)}>
+                  정리 되돌리기
+                </button>
+              )}
+              {ai?.available && (
+                <button
+                  ref={tidyButton}
+                  type="button"
+                  // Not `disabled` on any of the controls, because that takes the focus away.
+                  aria-disabled={isBusy || !canTidy}
+                  onClick={press}
+                >
+                  {run?.isTidy ? "정리하는 중" : "AI 정리"}
+                </button>
+              )}
+            </div>
+          )}
           {isAsking && <Consent onAgree={passFocus(() => tidy(true))} onCancel={cancel} />}
           <div className="options">
             <label>

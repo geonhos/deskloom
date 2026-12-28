@@ -55,7 +55,7 @@ beforeEach(() => {
   mockIPC(
     (command, args) => {
       if (command === "calendar_access") return { events: "denied", reminders: "denied" };
-      if (command === "ai_state") return { available: false, consent: false };
+      if (command === "ai_state") return { available: true, consent: true };
       if (command === "voice_supported") return false;
       if (command === "list_suggestions") return { suggestions: [], unreadable: 0 };
       if (command === "list_goals") return { goals: [], unreadable: 0 };

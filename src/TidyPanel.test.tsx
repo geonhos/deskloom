@@ -20,6 +20,8 @@ let root: Root;
 /** The memo of the test. The panel remembers what runs for an id, so each test has its own. */
 let id: string;
 let count = 0;
+/** Whether the device can run Claude. */
+let available: boolean;
 /** What `tidy_state` answers for the memo. Another memo has nothing. */
 let state: TidyState;
 let todos: AddedTodo[];
@@ -49,6 +51,7 @@ const EMPTY: TidyState = {
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   id = `memo-${++count}`;
+  available = true;
   state = { ...EMPTY };
   todos = [{ title: "치과 가기", due: "2026-03-11" }];
   keptTodos = 0;
@@ -60,6 +63,7 @@ beforeEach(() => {
   heldBack = undefined;
   save = async () => text(id, "saved");
   mockIPC(async (command, args) => {
+    if (command === "ai_state") return { available, consent: state.consent };
     if (command !== "tidy_state") calls.push([command, args]);
     if (command === "tidy_memo" && held) await new Promise<void>((resolve) => held!.push(resolve));
     if (command !== "tidy_state" && command !== "tidy_memo" && heldBack) {
@@ -460,4 +464,16 @@ test.each([
   expect(alerts()).toEqual([expect.stringContaining(message)]);
   expect(shown()).not.toContain("정리했습니다.");
   expect(changes).toEqual([undefined]);
+});
+
+test("where Claude cannot run nothing can be sent, but the rest of the panel stays", async () => {
+  available = false;
+  state = { ...EMPTY, category: "건강", summary: "내일 치과에 간다.", canUndo: true, consent: false };
+  await open();
+  expect(findButton("AI 정리")).toBeUndefined();
+  expect(shown()).toContain("내일 치과에 간다.");
+  await act(async () => checkbox().click());
+  expect(calls.at(-1)).toEqual(["set_excluded_from_ai", { id, revision: "saved", excluded: true }]);
+  await click("정리 되돌리기");
+  expect(calls.map(([command]) => command)).toEqual(["set_excluded_from_ai", "undo_tidy"]);
 });

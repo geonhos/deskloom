@@ -87,7 +87,8 @@ pub async fn set_excluded_from_ai(
 }
 
 /// Gives or withdraws the user's consent that memos are sent to the AI. A withdrawal also stops every
-/// tidy that runs, but cannot take back a memo that was sent already.
+/// tidy that runs, but cannot take back a memo that was sent already. It cannot be given where no AI can
+/// run.
 #[tauri::command]
 pub async fn set_ai_consent(
     tidier: State<'_, Tidier>,
@@ -95,6 +96,9 @@ pub async fn set_ai_consent(
 ) -> Result<(), TidyFailure> {
     let consent = consent.0?;
     blocking(&tidier, move |tidier| {
+        if consent {
+            tidier.ask()?;
+        }
         Ok(tidier.gate.set_consent(consent)?)
     })
     .await
@@ -142,6 +146,13 @@ impl Tidier {
         }
     }
 
+    fn ask(&self) -> Result<&AskAi, TidyFailure> {
+        self.ask.as_ref().ok_or_else(|| {
+            let message = "this device cannot run the AI CLI";
+            TidyFailure::new(TidyFailureCode::NotAvailable, message)
+        })
+    }
+
     fn state(&self, id: &str) -> Result<TidyState, TidyFailure> {
         let memos = self.memos.load()?.items;
         let memo = find(&memos, id)?;
@@ -155,10 +166,7 @@ impl Tidier {
     }
 
     fn tidy(&self, id: &str, revision: &str) -> Result<Tidied, TidyFailure> {
-        let ask = self.ask.as_ref().ok_or_else(|| {
-            let message = "this device cannot run the AI CLI";
-            TidyFailure::new(TidyFailureCode::NotAvailable, message)
-        })?;
+        let ask = self.ask()?;
         let memos = self.memos.load()?.items;
         let memo = find_revision(&memos, id, revision)?;
         let call = self.gate.start(memo).ok_or_else(|| {
@@ -949,6 +957,18 @@ mod tests {
         assert_eq!(error["code"], "notAvailable");
         let state = invoke(&window, "ai_state", json!({})).unwrap();
         assert_eq!(state, json!({ "available": false, "consent": false }));
+
+        // It could not be about anything, but one from another device can be withdrawn.
+        let consent = |consent: bool| {
+            invoke(&window, "set_ai_consent", json!({ "consent": consent }))
+                .map_err(|error| error["code"].clone())
+        };
+        assert_eq!(consent(true), Err(json!("notAvailable")));
+        assert!(!folder.path().join("settings.json").exists());
+        write(folder.path(), "settings.json", r#"{"aiConsent":true}"#);
+        consent(false).unwrap();
+        let state = invoke(&window, "ai_state", json!({})).unwrap();
+        assert_eq!(state["consent"], false);
     }
 
     #[test]
