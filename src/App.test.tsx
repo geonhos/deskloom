@@ -5,8 +5,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
-import { Events } from "./Events.tsx";
-import { useEvents } from "./useEvents.ts";
+import { DayScreen } from "./DayScreen.test-helper.tsx";
 
 let root: Root;
 const answers: Record<string, unknown> = {
@@ -46,10 +45,7 @@ afterEach(async () => {
 const render = (node: ReactNode) => act(async () => root.render(node));
 
 test("the events are read again when the version changes, and only then", async () => {
-  function Screen({ version }: { version: number }) {
-    return <Events version={version} state={useEvents(version)} asked={undefined} onChange={() => {}} />;
-  }
-  const list = (version: number) => <Screen version={version} />;
+  const list = (version: number) => <DayScreen version={version} />;
   await render(list(0));
   await render(list(0));
   // One for the next days and one for the month.
@@ -111,9 +107,9 @@ test("the full list shows today's events, and the others behind a control with t
   const titles = () => [...document.querySelectorAll(".event .title")].map((title) => title.textContent);
 
   expect(titles()).toEqual(["여행"]);
-  await click("앞으로 7일 1개");
+  await click("다음 일정·할 일 1개");
   expect(titles()).toEqual(["여행", "발표"]);
-  await click("앞으로 7일 1개");
+  await click("다음 일정·할 일 1개");
   expect(titles()).toEqual(["여행"]);
 
   // The summary of today leads back to today.

@@ -10,15 +10,20 @@ type ItemLineProps = {
   onOpen: () => void;
   /** Gets the focus back when what was open closes. */
   textRef?: Ref<HTMLButtonElement>;
-  /** When it is due and where it comes from. */
+  /** Its time column, which is there even if it is empty. */
+  when?: string;
+  /** Whether that time has passed. */
+  isLate?: boolean;
+  /** Where it comes from. */
   children?: ReactNode;
 };
 
 /** The checkbox and the text of a row. Pressing the text opens the row. */
 export function ItemLine(props: ItemLineProps) {
-  const { title, done, isBusy, isOpen, onToggle, onOpen, textRef, children } = props;
+  const { title, done, isBusy, isOpen, onToggle, onOpen, textRef, when, isLate, children } = props;
   return (
     <>
+      {when !== undefined && <span className={isLate ? "time overdue" : "time"}>{when}</span>}
       <label className="tick">
         <input
           type="checkbox"

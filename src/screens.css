@@ -246,10 +246,6 @@
   rotate: 90deg;
 }
 
-.screen .day {
-  margin-top: 16px;
-}
-
 .goal-list button {
   display: flex;
   flex-wrap: wrap;

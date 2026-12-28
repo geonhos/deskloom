@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { AddTodo } from "./AddTodo.tsx";
 import { errorCode, type TodayReminder } from "./calendar.ts";
-import { Connect } from "./Connect.tsx";
-import { dueText, formatDueDay, localDay } from "./dates.ts";
+import { formatDueDay } from "./dates.ts";
+import { whenText } from "./dayList.ts";
 import type { Goal, NewTask, TodayGoalTask } from "./goals.ts";
 import type { GoalListState } from "./Goals.tsx";
 import { ItemLine } from "./ItemLine.tsx";
@@ -26,7 +26,7 @@ import {
   setTodoDone,
   type Todo,
 } from "./todos.ts";
-import type { Agenda, AgendaItem, Placed } from "./useAgenda.ts";
+import type { Agenda, AgendaItem } from "./useAgenda.ts";
 import "./todos.css";
 
 /** An edit that is not saved yet. */
@@ -41,7 +41,7 @@ type Draft = {
 };
 
 /** The open row of a task, with the version of its goal that is on screen. */
-type OpenTask = { task: TodayGoalTask; goal: Goal };
+type OpenTask = { task: TodayGoalTask; goal: Goal; isTyped?: boolean };
 
 /** The todo that was deleted last. `revision` is the one it has in the trash. */
 type Deleted = {
@@ -57,11 +57,16 @@ type Deleted = {
 /** A delete that is under way, or why it did not happen. */
 type Deleting = { todo: Todo; isBusy?: boolean; error?: unknown };
 
+const isTyped = ({ todo, title, due }: Draft) => title !== todo.title || due !== (todo.due ?? "");
+
 type TodosProps = {
   version: number;
   agenda: Agenda;
-  /** The key of the item that search asked to show. A new object each time. */
-  asked: { key: string } | undefined;
+  /** The day of the list on screen. */
+  day: string;
+  today: string;
+  /** Unfolds what comes after today. */
+  onUnfold: () => void;
   /** The trash, the reminders or the access to them can be different now. */
   onChange: () => void;
   /** The revision of the item that was last taken out of the trash. */
@@ -71,12 +76,17 @@ type TodosProps = {
   onOpenGoal: (id: string, opener: HTMLElement) => void;
 };
 
-export function Todos(props: TodosProps) {
-  const { version, agenda, asked, onChange, taken, goals, onOpenGoal } = props;
-  const { apple, tasks, today, upcoming, undated } = agenda;
+/** The rows of the todos, the reminders and the tasks, what adds them, and what happened to them. */
+export function useTodoRows(props: TodosProps) {
+  const { version, agenda, day, today, onUnfold, onChange, taken, goals, onOpenGoal } = props;
+  const { apple, tasks } = agenda;
   const { data, error, reload, update } = agenda.todos;
   const [openTasks, setOpenTasks] = useState(new Map<string, OpenTask>());
-  const [isLaterOpen, setIsLaterOpen] = useState(false);
+  // A write can end after the user went on to another day.
+  const shownDay = useRef(day);
+  shownDay.current = day;
+  /** What was just changed and went to a list that is not on screen. */
+  const [moved, setMoved] = useState<{ title: string; to: string }>();
   /** The item whose row takes the focus as soon as it is shown. A new object each time. */
   const [wanted, setWanted] = useState<{ key: string }>();
   const [drafts, setDrafts] = useState(new Map<string, Draft>());
@@ -98,25 +108,6 @@ export function Todos(props: TodosProps) {
   const rowElements = useRef(new Map<string, HTMLLIElement>());
 
   const listed = data?.todos ?? [];
-  // An edit stays on screen when its todo leaves the list.
-  const orphans = [...drafts.values()]
-    .map((draft) => draft.todo)
-    .filter((todo) => !listed.some((other) => other.id === todo.id));
-  const orphanTasks = [...openTasks.values()]
-    .map(({ task }) => task)
-    .filter((task) => !tasks.tasks.some((other) => other.id === task.id));
-
-  // Once for each request, as soon as the item is there.
-  const answered = useRef<typeof asked>(undefined);
-  useEffect(() => {
-    if (!asked || answered.current === asked) return;
-    const isLater = [...upcoming, ...undated].some(({ key }) => key === asked.key);
-    if (isLater || today.some(({ key }) => key === asked.key)) {
-      answered.current = asked;
-      if (isLater) setIsLaterOpen(true);
-      setWanted(asked);
-    } else if (data && !apple.isLoading) answered.current = asked;
-  }, [asked, data, apple.reminders]);
 
   useEffect(() => {
     const row = wanted && rowElements.current.get(wanted.key);
@@ -162,7 +153,7 @@ export function Todos(props: TodosProps) {
 
   /** Shows a saved todo at once, then reads the list again for its order. */
   function show(saved: Todo) {
-    showPlaceOf(saved);
+    placeOf(saved);
     update((list) => ({
       unreadable: list?.unreadable ?? 0,
       todos: (list?.todos ?? []).map((todo) => (todo.id === saved.id ? saved : todo)),
@@ -170,10 +161,16 @@ export function Todos(props: TodosProps) {
     void reload();
   }
 
-  /** Unfolds the later items if one goes there that the user just changed. */
-  function showPlaceOf({ done, later }: Pick<Placed, "done" | "later">) {
-    if (later && !done) setIsLaterOpen(true);
+  /** Unfolds the place of an item that the user just changed, or says where it is. */
+  function showPlaceOf({ title, day: due, done }: { title: string; day: string | null; done: boolean }) {
+    const isToday = done || !due || due <= today;
+    setMoved(undefined);
+    if (shownDay.current === today) {
+      if (!isToday) onUnfold();
+    } else if (due !== shownDay.current) setMoved({ title, to: isToday ? "오늘" : formatDueDay(due) });
   }
+
+  const placeOf = ({ title, due, done }: Todo) => showPlaceOf({ title, day: due, done });
 
   async function toggle({ id, done }: Todo) {
     if (inFlight.current.has(id)) return;
@@ -199,8 +196,7 @@ export function Todos(props: TodosProps) {
     setDeleting({ todo, isBusy: true });
     const focused = document.activeElement;
     const open = drafts.get(id);
-    const isTyped = open && (open.title !== open.todo.title || open.due !== (open.todo.due ?? ""));
-    const draft = isTyped ? { todo: open.todo, title: open.title, due: open.due } : undefined;
+    const draft = open && isTyped(open) ? { todo: open.todo, title: open.title, due: open.due } : undefined;
     try {
       const revision = await deleteTodo(id, todo.revision);
       const takesFocus =
@@ -230,7 +226,7 @@ export function Todos(props: TodosProps) {
       const takesFocus = mayMoveFocus(deletedNotice.current);
       if (last.draft) setDraft(restored.id, { ...last.draft, leavesFocus: !takesFocus });
       else if (takesFocus) refocus.current = restored.id;
-      showPlaceOf(restored);
+      placeOf(restored);
       // At once, so that its row can take the focus. The next list has its place.
       update((list) => ({
         unreadable: list?.unreadable ?? 0,
@@ -342,7 +338,7 @@ export function Todos(props: TodosProps) {
     );
   }
 
-  function row(todo: Todo) {
+  function todoRow(todo: Todo, when: string) {
     const { id, title, due, done, overdue } = todo;
     const draft = drafts.get(id);
     return (
@@ -365,29 +361,27 @@ export function Todos(props: TodosProps) {
               if (!busy.has(id)) setDraft(id, { todo, title, due: due ?? "" });
             }}
             textRef={textRef(id)}
-          >
-            {due && (
-              <span className={overdue ? "source overdue" : "source"}>
-                {dueText(todo, due)}
-              </span>
-            )}
-          </ItemLine>
+            when={when}
+            isLate={overdue}
+          />
         )}
       </li>
     );
   }
 
-  function reminderRow(reminder: TodayReminder) {
+  function reminderRow(reminder: TodayReminder, when: string) {
     const key = reminderKey(reminder);
     return (
       <ReminderRow
         key={key}
         reminder={reminder}
+        when={when}
         rowRef={rowRef(key)}
         isBusy={apple.busy.has(key) || apple.deletion.isDeleting}
         onToggle={() => {
           // It goes back there, and keeps the focus only if it is shown.
-          if (reminder.done) showPlaceOf({ done: false, later: reminder.later || !reminder.day });
+          if (reminder.done && !reminder.day) onUnfold();
+          else if (reminder.done) showPlaceOf({ ...reminder, done: false });
           void apple.toggle(reminder);
         }}
         onDelete={() => apple.remove(reminder)}
@@ -408,7 +402,7 @@ export function Todos(props: TodosProps) {
     if (await tasks.remove(goal, id)) closeTask(id);
   }
 
-  function taskRow(task: TodayGoalTask) {
+  function taskRow(task: TodayGoalTask, when: string) {
     const { id, title, done, goalId, goalTitle, carriedOver } = task;
     const isBusy = tasks.busy.has(id);
     const open = openTasks.get(id);
@@ -425,6 +419,7 @@ export function Todos(props: TodosProps) {
             onSave={(changes) => void saveTask(goal, id, changes)}
             onDelete={() => void removeTask(goal, id)}
             onClose={() => closeTask(id)}
+            onTyped={() => setOpenTasks((all) => new Map(all).set(id, { ...open, isTyped: true }))}
           >
             <button
               type="button"
@@ -446,6 +441,7 @@ export function Todos(props: TodosProps) {
               if (goal && !isBusy) setOpenTasks((all) => new Map(all).set(id, { task, goal }));
             }}
             textRef={textRef(id)}
+            when={when}
           >
             <span className="source">
               목표 · {goalTitle}
@@ -457,61 +453,47 @@ export function Todos(props: TodosProps) {
     );
   }
 
-  function itemRow(item: AgendaItem) {
-    if (item.kind === "todo") return row(item.todo);
-    return item.kind === "reminder" ? reminderRow(item.reminder) : taskRow(item.task);
+  /** `shown` is the day of the list that it stands in. */
+  function row(item: AgendaItem, shown: string) {
+    const when = whenText(item, shown);
+    if (item.kind === "todo") return todoRow(item.todo, when);
+    return item.kind === "reminder" ? reminderRow(item.reminder, when) : taskRow(item.task, when);
   }
 
-  // One array, so that a row that moves between the parts stays the same element, with its focus.
-  const laterCount = upcoming.length + undated.length;
-  const rows = [
-    ...orphans.map(row),
-    ...orphanTasks.map(taskRow),
-    ...today.map(itemRow),
-    ...(laterCount > 0
-      ? [
-          <li key="later" className="more">
-            <button
-              type="button"
-              className="quiet"
-              tabIndex={0}
-              aria-expanded={isLaterOpen}
-              onKeyDown={ignoreHeldKey}
-              onClick={() => setIsLaterOpen(!isLaterOpen)}
-            >
-              나중에 할 일 {laterCount}개
-            </button>
-          </li>,
-        ]
-      : []),
-    // One that is being edited stays on screen.
-    ...upcoming.filter(({ key }) => isLaterOpen || drafts.has(key)).map(itemRow),
-    ...(isLaterOpen && undated.length > 0
-      ? [
-          <li key="undated" className="part">
-            <h3>마감일 없는 미리 알림</h3>
-          </li>,
-          ...undated.map(itemRow),
-        ]
-      : []),
-  ];
+  /** What is being edited and not in `listed`: it is gone, or in the list of another day. */
+  function strays(listed: Set<string>) {
+    const edits = [...drafts.values()].map(({ todo }) => todo).filter(({ id }) => !listed.has(id));
+    const tasks = [...openTasks.values()].map(({ task }) => task).filter(({ id }) => !listed.has(id));
+    return [...edits.map((todo) => todoRow(todo, "")), ...tasks.map((task) => taskRow(task, ""))];
+  }
 
-  return (
-    <section className="todos" aria-labelledby="todos-title">
-      <header>
-        <h2 id="todos-title">할 일</h2>
-      </header>
+  /** Closes the edits that would lose nothing, because the user goes on to another day. */
+  function leave() {
+    setMoved(undefined);
+    setDrafts((all) => new Map([...all].filter(([, draft]) => isTyped(draft) || draft.isBusy || draft.error)));
+    setOpenTasks((all) => new Map([...all].filter(([id, { isTyped }]) => isTyped || tasks.busy.has(id))));
+  }
+
+  const parts = (
+    <>
       <AddTodo
         version={version}
         canRemind={apple.access === "fullAccess"}
         titleInput={addInput}
+        day={day === today ? undefined : day}
         onSubmit={dismiss}
         onAdded={show}
-        onReminderAdded={(day) => {
-          showPlaceOf({ done: false, later: !day || day > localDay(new Date()) });
+        onReminderAdded={(title, due) => {
+          showPlaceOf({ title, day: due, done: false });
+          if (!due) onUnfold();
           void apple.reload();
         }}
       />
+      {moved && (
+        <p className="notice" role="status">
+          ‘{moved.title}’ 할 일은 {moved.to} 목록에 있습니다.
+        </p>
+      )}
       {deleted && (
         <div ref={deletedNotice} className="deleted">
           <p role="status">‘{deleted.todo.title}’ 할 일을 휴지통으로 옮겼습니다.</p>
@@ -561,28 +543,8 @@ export function Todos(props: TodosProps) {
           할 일 파일 {data.unreadable}개를 읽지 못했습니다. 나머지 할 일은 정상으로 표시됩니다.
         </p>
       )}
-      {!data && error === undefined ? (
-        <p role="status">할 일을 불러오는 중입니다.</p>
-      ) : (
-        orphans.length + orphanTasks.length + today.length === 0 &&
-        data?.unreadable === 0 &&
-        error === undefined &&
-        // After a failed read, it is not known whether there is something to do.
-        apple.error === undefined &&
-        tasks.error === undefined &&
-        tasks.unreadable === 0 &&
-        (apple.isLoading ? (
-          <p role="status">미리 알림을 불러오는 중입니다.</p>
-        ) : tasks.isLoading ? (
-          <p role="status">목표 할 일을 불러오는 중입니다.</p>
-        ) : (
-          <p>오늘 할 일이 없습니다.</p>
-        ))
-      )}
-      {rows.length > 0 && <ul>{rows}</ul>}
-      {apple.access && apple.access !== "fullAccess" && (
-        <Connect kind="reminders" status={apple.access} onAnswer={onChange} />
-      )}
-    </section>
+    </>
   );
+
+  return { parts, row, strays, leave, focusOn: (key: string) => setWanted({ key }) };
 }

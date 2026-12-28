@@ -13,17 +13,21 @@ type AddTodoProps = {
   /** Whether a reminder can be added too. */
   canRemind: boolean;
   titleInput: RefObject<HTMLInputElement | null>;
+  /** The day that is offered, `YYYY-MM-DD`, if it is not today. */
+  day?: string;
   onSubmit: () => void;
   onAdded: (todo: Todo) => void;
-  /** Gets the due day, or nothing without one. */
-  onReminderAdded: (day: string) => void;
+  /** Gets the title and the due day, which is empty without one. */
+  onReminderAdded: (title: string, day: string) => void;
 };
 
 /** One text field. What else can be set shows while the field is in use or something is filled in. */
 export function AddTodo(props: AddTodoProps) {
-  const { version, canRemind, titleInput, onSubmit, onAdded, onReminderAdded } = props;
+  const { version, canRemind, titleInput, day = "", onSubmit, onAdded, onReminderAdded } = props;
   const [title, setTitle] = useState("");
-  const [date, setDate] = useState("");
+  /** What the user set. Until then it is the day on screen. */
+  const [chosenDate, setDate] = useState<string>();
+  const date = chosenDate ?? day;
   const [isReminder, setIsReminder] = useState(false);
   const {
     data: lists,
@@ -47,7 +51,7 @@ export function AddTodo(props: AddTodoProps) {
   const [failure, setFailure] = useState<{ isReminder: boolean; error: unknown }>();
   const form = useRef<HTMLFormElement>(null);
   const [isEntered, setIsEntered] = useState(false);
-  const isInUse = isEntered || [title, date, time, repeats].some((value) => value !== "");
+  const isInUse = isEntered || [title, chosenDate ?? "", time, repeats].some((value) => value !== "");
 
   // Not on a blur, because then the rows below would move away from under a mouse press.
   useEffect(() => {
@@ -87,12 +91,12 @@ export function AddTodo(props: AddTodoProps) {
         await addReminder({ title, due, listId: listId ?? null, repeats: repeats || null });
       } else added = await addTodo(title, date || null);
       setTitle("");
-      setDate("");
+      setDate(undefined);
       setTime("");
       setRepeats("");
       if (mayMoveFocus(form.current)) titleInput.current?.focus();
       if (added) onAdded(added);
-      else onReminderAdded(date);
+      else onReminderAdded(title.trim(), date);
     } catch (error) {
       setFailure({ isReminder, error });
       if (isReminder && errorCode(error) === "noReminderList") void reloadLists();

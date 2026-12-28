@@ -176,8 +176,10 @@ const rows = () => [...document.querySelectorAll(".todo")].map((row) => row.text
 /** The rows below today's. */
 const upcoming = () =>
   [...document.querySelectorAll(".more ~ .todo")].map((row) => row.textContent);
+/** The days of what comes after today. */
+const headings = () => [...document.querySelectorAll(".more ~ .part h2")].map((heading) => heading.textContent);
 const later = () =>
-  [...document.querySelectorAll<HTMLElement>(".more button")].find((b) => b.textContent!.startsWith("나중에"));
+  [...document.querySelectorAll<HTMLElement>(".more button")].find((b) => b.textContent!.startsWith("다음 일정·할 일"));
 const checkbox = (index: number) =>
   document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[index];
 const text = () => document.body.textContent;
@@ -190,7 +192,7 @@ const newDue = () => field("할 일 추가", "마감일 (선택)");
 test("the list shows overdue and done todos", async () => {
   await open();
 
-  expect(rows()).toEqual(["보고서기한 지남 · 3월 8일 (일)", "우유", "운동"]);
+  expect(rows()).toEqual(["3월 8일보고서", "우유", "운동"]);
   expect([0, 1, 2].map((index) => checkbox(index).checked)).toEqual([false, false, true]);
   expect(document.querySelectorAll(".todo")[2].className).toBe("todo done");
 });
@@ -214,7 +216,8 @@ test("Enter adds a todo and clears the input", async () => {
 
   expect(writes).toEqual([["add_todo", { title: "빨래", due: null }]]);
   expect(newTitle().value).toBe("");
-  expect(rows().at(-1)).toBe("빨래");
+  // Above what is done.
+  expect(rows()).toEqual(["3월 8일보고서", "우유", "빨래", "운동"]);
 });
 
 test.each([
@@ -236,13 +239,14 @@ test("each due day is shown, and later todos are folded away with their count", 
   ];
   await open();
 
-  expect(rows()).toEqual(["회의오늘까지", "발표3월 11일 (수)까지"]);
+  expect(rows()).toEqual(["회의", "3월 11일발표"]);
   expect(upcoming()).toEqual([]);
-  expect(later()!.textContent).toBe("나중에 할 일 1개");
+  expect(later()!.textContent).toBe("다음 일정·할 일 1개");
   expect(later()!.getAttribute("aria-expanded")).toBe("false");
 
   await click(later()!);
-  expect(upcoming()).toEqual(["여행3월 20일 (금)까지"]);
+  expect(upcoming()).toEqual(["여행"]);
+  expect(headings()).toEqual(["3월 20일 금요일"]);
   await click(later()!);
   expect(upcoming()).toEqual([]);
 });
@@ -263,9 +267,9 @@ test("a later todo keeps the focus on its checkbox when it is done and when it i
   await click(later()!);
   const box = () =>
     [...document.querySelectorAll(".todo")]
-      .find((row) => row.textContent!.startsWith("여행"))!
+      .find((row) => row.textContent!.includes("여행"))!
       .querySelector("input")!;
-  for (const expected of [[], ["여행3월 20일 (금)까지"]]) {
+  for (const expected of [[], ["여행"]]) {
     box().focus();
     await click(box());
     expect(upcoming()).toEqual(expected);
@@ -343,7 +347,8 @@ test("a todo added for a later day is shown in the list below", async () => {
   await type(newDue(), "2026-03-20");
   await press(newTitle());
 
-  expect(upcoming()).toEqual(["여행3월 20일 (금)까지"]);
+  expect(upcoming()).toEqual(["여행"]);
+  expect(headings()).toEqual(["3월 20일 금요일"]);
 });
 
 test("a failed add keeps the typed text", async () => {
@@ -366,7 +371,8 @@ test("a todo that is edited to a later day moves to the list below", async () =>
   await press(field("할 일 수정", "할 일"));
 
   expect(writes).toEqual([["edit_todo", { id: "b", title: "두유", due: "2026-03-20" }]]);
-  expect(upcoming()).toEqual(["두유3월 20일 (금)까지"]);
+  expect(upcoming()).toEqual(["두유"]);
+  expect(headings()).toEqual(["3월 20일 금요일"]);
 });
 
 test("a failed edit keeps the typed text, even when the todo leaves the list", async () => {
@@ -479,13 +485,14 @@ test("a checkbox keeps the focus while it is saved and after its row moves", asy
 test("a due day of another year is shown with the year", async () => {
   stored.todos = [todo("a", "보고서", { due: "2025-12-30", overdue: true })];
   await open();
-  expect(rows()).toEqual(["보고서기한 지남 · 2025년 12월 30일 (화)"]);
+  expect(rows()).toEqual(["2025년 12월 30일보고서"]);
 
   await type(newTitle(), "여행");
   await type(newDue(), "2027-01-05");
   await press(newTitle());
 
-  expect(upcoming()).toEqual(["여행2027년 1월 5일 (화)까지"]);
+  expect(upcoming()).toEqual(["여행"]);
+  expect(headings()).toEqual(["2027년 1월 5일 화요일"]);
 });
 
 test.each([{ isComposing: true }, { keyCode: 229 }])(

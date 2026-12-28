@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
+import { formatDay } from "./dates.ts";
 
 const memo = (id: string, body: string) => ({
   id,
@@ -353,11 +354,17 @@ test.each([
   await click(document.querySelector<HTMLElement>("[role=search] li button")!);
 
   expect(shownTitle()).not.toContain("집 정리");
-  const position = { t: 0, s: 1, r: 2 }[found.id];
+  // One with a day is shown on that day, and one without among all that comes after today.
+  const [title, position, count] = {
+    t: ["2099년 12월 24일 목요일", 0, 2] as const,
+    s: ["2099년 12월 24일 목요일", 1, 2] as const,
+    r: [formatDay(new Date()), 2, 3] as const,
+  }[found.id]!;
+  expect(shownTitle()).toEqual([title]);
   const rows = [...document.querySelectorAll(".todo .item")];
-  expect(rows).toHaveLength(3);
-  expect(document.activeElement).toBe(rows[position!]);
-  expect(rows[position!].closest("[hidden]")).toBeNull();
+  expect(rows).toHaveLength(count);
+  expect(document.activeElement).toBe(rows[position]);
+  expect(rows[position].closest("[hidden]")).toBeNull();
 });
 
 test("a found todo gets the focus from a goal that was opened from a task", async () => {

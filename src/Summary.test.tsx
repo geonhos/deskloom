@@ -136,7 +136,7 @@ test("after midnight nothing of yesterday is told as today's, until the new day 
   await act(async () => void (await vi.advanceTimersByTimeAsync(31_000)));
   expect(lines("일정")).toEqual([LOADING]);
   await click(row("일정"));
-  expect(find("[aria-labelledby='events-title']")[0].textContent).not.toContain("일정이 없습니다");
+  expect(find("[aria-labelledby='day-title']")[0].textContent).not.toContain("없습니다");
   await shortcut("1");
 
   silent = [];
@@ -260,7 +260,7 @@ test("the first screen has the memo box, the summary and the memos, and nothing 
 });
 
 test.each([
-  ["일정", "일정", "일정"],
+  ["일정", "일정", "3월 10일 화요일"],
   ["목표", "목표", "목표"],
 ])("the row %s opens %s at its heading, and the way back finds the row again", async (name, view, heading) => {
   await open();
@@ -270,6 +270,19 @@ test.each([
   expect(document.activeElement!.textContent).toBe(heading);
   await shortcut("1");
   expect(document.activeElement).toBe(row(name));
+});
+
+test("the row of today leads back to today when another day was chosen", async () => {
+  await open();
+  await shortcut("2");
+  await click(find("[aria-label^='3월 12일']")[0]);
+  expect(find("#day-title")[0].textContent).toBe("3월 12일 목요일");
+  await shortcut("1");
+  await click(row("일정"));
+
+  expect(document.activeElement).toBe(find("#day-title")[0]);
+  expect(document.activeElement!.textContent).toBe("3월 10일 화요일");
+  expect(find("[aria-selected=true] button")[0].getAttribute("aria-label")).toContain("3월 10일");
 });
 
 test("each view keeps its focus and its scroll position", async () => {

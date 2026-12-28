@@ -150,7 +150,7 @@ test("goal tasks stand below what is due by today, and above what is done and wh
     { id: "2", revision: "1", title: "세금", due: "2026-03-20", later: true, ...flags },
   ];
   await open();
-  await click(button("나중에 할 일 1개"));
+  await click(button("다음 일정·할 일 1개"));
 
   expect(outline()).toEqual([
     "우유",
@@ -158,8 +158,9 @@ test("goal tasks stand below what is due by today, and above what is done and wh
     "1장 읽기목표 · 자격증 따기",
     "청소",
     "책장 비우기목표 · 집 정리",
-    "나중에 할 일 1개",
-    "세금3월 20일 (금)까지",
+    "다음 일정·할 일 1개",
+    "3월 20일 금요일",
+    "세금",
   ]);
   expect(row("책장 비우기").classList).toContain("done");
   expect(checkbox("책장 비우기").checked).toBe(true);
