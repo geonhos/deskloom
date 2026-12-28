@@ -70,6 +70,7 @@ afterEach(async () => {
   clearMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 function Screen({ version }: { version: number }) {
@@ -583,4 +584,15 @@ test("an end at midnight is back when an all-day edit is taken back", async () =
   expect([field("끝 날짜").value, field("끝 시간").value]).toEqual(["2026-03-11", "00"]);
   await click(button("저장"));
   expect(sent("edit_event")).toEqual([]);
+});
+
+test("a journey to another time zone while the form is open is no change of the event", async () => {
+  // Still the day before in New York.
+  events = [{ ...meeting, time: timed("2026-03-10T02:00:00Z", "2026-03-10T03:00:00Z") }];
+  await edit();
+  vi.stubEnv("TZ", "America/New_York");
+  await fill("제목", "점검");
+  await click(button("저장"));
+
+  expect((sent("edit_event")[0] as { changes: object }).changes).toEqual({ title: "점검" });
 });

@@ -84,7 +84,7 @@ export function EventForm(props: EventFormProps) {
   // What the fields are filled from is what they are compared with, so that a change by another app
   // never looks like one by the user.
   const [edited] = useState(props.edited);
-  const old = edited && timesOf(edited.event.time);
+  const [old] = useState(edited && timesOf(edited.event.time));
   const wasAllDay = edited?.event.time.kind === "allDay";
   const { data: calendars, error: calendarsError, reload: reloadCalendars } = useLoad(listEventCalendars, version);
   /** Stays as it is when the calendars change, so that an event never goes to one the user did not see. */
