@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { indexOf } from "./links.ts";
+import { AskNotes, useAskNotes } from "./AskNotes.tsx";
 import { DayView } from "./DayView.tsx";
 import { Goals, useGoalForms, useGoalList, type AskedGoal } from "./Goals.tsx";
 import { KeptNotices } from "./KeptNotices.tsx";
 import { singleClicks } from "./keys.ts";
 import { MemoBox } from "./MemoBox.tsx";
 import { Memos } from "./Memos.tsx";
-import { listMemos, withFirst } from "./memos.ts";
+import { listMemos, withFirst, type Memo } from "./memos.ts";
 import { Search, useSearch } from "./Search.tsx";
-import type { MemoHit } from "./search.ts";
 import type { GoalSuggestion } from "./suggestions.ts";
 import { Summary } from "./Summary.tsx";
 import type { MemoChange } from "./TidyPanel.tsx";
@@ -29,6 +29,8 @@ const BACK = {
   memos: "메모로 돌아가기",
   agenda: "할 일로 돌아가기",
 };
+
+type OpenedMemo = Pick<Memo, "id" | "revision" | "duplicateId">;
 
 /** What the user asked to see: the todo with a key, or today. */
 type Wanted = { key?: string };
@@ -59,9 +61,10 @@ export function App() {
   const { view, show } = useViews();
   const [boxHold, setBoxHold] = useState<BoxHold>({ isInUse: false });
   const search = useSearch();
+  const asking = useAskNotes();
   const { isSearching, close: closeSearch } = search;
   /** The memo that search asked to open. */
-  const [openedMemo, setOpenedMemo] = useState<MemoHit>();
+  const [openedMemo, setOpenedMemo] = useState<OpenedMemo>();
   /** A new object each time. */
   const [wanted, setWanted] = useState<Wanted>();
   const [askedGoal, setAskedGoal] = useState<AskedGoal>();
@@ -78,6 +81,12 @@ export function App() {
     },
     [closeSearch, show],
   );
+
+  function openFromSearch({ id, revision, duplicateId }: OpenedMemo) {
+    closeSearch();
+    show("memos", { target: null });
+    setOpenedMemo({ id, revision, duplicateId });
+  }
 
   function openGoal(
     goal: { id: string } | { suggestion: GoalSuggestion },
@@ -155,12 +164,21 @@ export function App() {
       {isSearching && (
         <Search
           version={version}
+          ask={(typed) => (
+            <AskNotes
+              typed={typed}
+              asking={asking}
+              memos={memos.data?.memos ?? []}
+              index={index}
+              onOpen={openFromSearch}
+              onSaved={(memo) => {
+                memos.update(withFirst(memo));
+                openFromSearch(memo);
+              }}
+            />
+          )}
           onClose={search.back}
-          onOpenMemo={(memo) => {
-            closeSearch();
-            show("memos", { target: null });
-            setOpenedMemo({ ...memo });
-          }}
+          onOpenMemo={openFromSearch}
           onOpenTodo={(key) => {
             closeSearch();
             show("agenda", { target: null });

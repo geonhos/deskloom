@@ -3,6 +3,7 @@
 mod commands;
 mod exam_commands;
 mod goal_commands;
+mod note_commands;
 mod search_commands;
 mod suggestion_commands;
 mod tidy_commands;
@@ -35,7 +36,9 @@ pub fn run() {
         .setup(|app| {
             // The folder that holds the user's files.
             let root = app.path().app_data_dir()?;
-            app.manage(tidy_commands::Tidier::new(&root));
+            let tidier = tidy_commands::Tidier::new(&root);
+            app.manage(note_commands::NoteSearch::new(&root, tidier.gate()));
+            app.manage(tidier);
             app.manage(suggestion_commands::Suggestions::new(&root));
             app.manage(TodoStore::new(&root));
             app.manage(GoalStore::new(&root));

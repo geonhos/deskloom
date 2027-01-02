@@ -11,16 +11,40 @@ export type Memo = {
   updatedAt: string;
   /** Other files have the same id, so none of them can be saved. */
   duplicateId: boolean;
+  // A draft that was kept before there were folders has none of these.
+  /** Below the folder of the memos, with `/` between the names. Empty outside of all folders. */
+  folder?: string;
+  /** The name of the file without its extension. */
+  name?: string;
+  /** Whether the file is named by the title. */
+  isNamedByTitle?: boolean;
+  /** Other titles that links can use. */
+  aliases?: string[];
 };
 
 export type MemoList = { memos: Memo[]; unreadable: number };
 
 export const listMemos = () => invoke<MemoList>("list_memos");
 
-export const createMemo = (body: string) => invoke<Memo>("create_memo", { body });
+/** In a folder, or outside of all. */
+export const createMemo = (body: string, folder?: string) => invoke<Memo>("create_memo", { body, folder });
 
 export const saveMemo = (id: string, revision: string, body: string) =>
   invoke<Memo>("save_memo", { id, revision, body });
+
+/** Moves the file to a folder, which is made if it is missing. `""` leads out of all folders. */
+export const moveMemo = (id: string, revision: string, folder: string) =>
+  invoke<Memo>("move_memo", { id, revision, folder });
+
+/**
+ * The title was `old` before. The file gets the name of the new one, if it had that of the old one, and
+ * keeps the old one as an alias, if it `isLinked`.
+ */
+export const followTitle = (id: string, revision: string, old: string, isLinked: boolean) =>
+  invoke<Memo>("follow_title", { id, revision, old, isLinked });
+
+/** Gives the file the name of the title, whatever name it has. */
+export const nameByTitle = (id: string, revision: string) => invoke<Memo>("name_by_title", { id, revision });
 
 /** Moves the memo to the app's trash. Resolves to the revision it has there. */
 export const deleteMemo = (id: string, revision: string) =>

@@ -17,8 +17,8 @@ use tauri::{
 };
 
 use crate::{
-    exam_commands, goal_commands, search_commands, suggestion_commands, tidy_commands,
-    todo_commands, trash, voice_commands,
+    exam_commands, goal_commands, note_commands, search_commands, suggestion_commands,
+    tidy_commands, todo_commands, trash, voice_commands,
 };
 
 /// Moves a file to the system trash, or deletes it on a device that has none.
@@ -31,6 +31,9 @@ pub fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         list_memos,
         create_memo,
         save_memo,
+        move_memo,
+        follow_title,
+        name_by_title,
         delete_memo,
         restore_memo,
         list_trash,
@@ -72,6 +75,8 @@ pub fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         exam_commands::find_exam_dates,
         exam_commands::cancel_exam_search,
         exam_commands::open_web_page,
+        note_commands::ask_notes,
+        note_commands::cancel_question,
         search_commands::search_files,
         voice_commands::voice_supported,
         voice_commands::start_voice,
@@ -106,13 +111,61 @@ async fn list_memos(store: State<'_, MemoStore>) -> Result<MemoList, MemoError> 
 async fn create_memo(
     store: State<'_, MemoStore>,
     body: Arg<String>,
+    folder: Arg<Option<String>>,
 ) -> Result<MemoView, MemoError> {
-    let body = non_empty(body.0?)?;
+    let (body, folder) = (non_empty(body.0?)?, folder.0?.unwrap_or_default());
     with_store(&store, move |store| {
-        Ok(MemoView::new(
-            &store.create(&body, SystemTime::now().into())?,
-            false,
-        ))
+        let created = store.create_in(&folder, &body, SystemTime::now().into())?;
+        Ok(MemoView::new(&created, false))
+    })
+    .await
+}
+
+/// Moves the memo's file to a folder, whose name the user chose or typed.
+#[tauri::command]
+async fn move_memo(
+    store: State<'_, MemoStore>,
+    id: Arg<String>,
+    revision: Arg<String>,
+    folder: Arg<String>,
+) -> Result<MemoView, MemoError> {
+    let (id, revision, folder) = (id.0?, revision.0?, folder.0?);
+    with_store(&store, move |store| {
+        let memo = find_only(store, &id, &revision)?;
+        Ok(MemoView::new(&store.move_to(&memo, &folder)?, false))
+    })
+    .await
+}
+
+/// The title was `old` before the user changed it. See [`MemoStore::follow_title`].
+#[tauri::command]
+async fn follow_title(
+    store: State<'_, MemoStore>,
+    id: Arg<String>,
+    revision: Arg<String>,
+    old: Arg<String>,
+    is_linked: Arg<bool>,
+) -> Result<MemoView, MemoError> {
+    let (id, revision, old, is_linked) = (id.0?, revision.0?, old.0?, is_linked.0?);
+    with_store(&store, move |store| {
+        let memo = find_only(store, &id, &revision)?;
+        let memo = store.follow_title(&memo, &old, is_linked)?;
+        Ok(MemoView::new(&memo, false))
+    })
+    .await
+}
+
+/// Renames the memo's file because the user asked for it.
+#[tauri::command]
+async fn name_by_title(
+    store: State<'_, MemoStore>,
+    id: Arg<String>,
+    revision: Arg<String>,
+) -> Result<MemoView, MemoError> {
+    let (id, revision) = (id.0?, revision.0?);
+    with_store(&store, move |store| {
+        let memo = find_only(store, &id, &revision)?;
+        Ok(MemoView::new(&store.name_by_title(&memo)?, false))
     })
     .await
 }
@@ -128,16 +181,7 @@ async fn save_memo(
 ) -> Result<MemoView, MemoError> {
     let (id, revision, body) = (id.0?, revision.0?, non_empty(body.0?)?);
     with_store(&store, move |store| {
-        let mut found = store.load()?.items;
-        found.retain(|memo| memo.id() == id);
-        if found.len() > 1 {
-            let message = "several files have this id";
-            return Err(MemoError::new(MemoErrorCode::DuplicateId, message));
-        }
-        let Some(mut memo) = found.pop().filter(|memo| memo.revision() == revision) else {
-            let message = "the memo changed or disappeared since it was read";
-            return Err(MemoError::new(MemoErrorCode::Conflict, message));
-        };
+        let mut memo = find_only(store, &id, &revision)?;
         // The UI edits with `\n` only.
         // A mixed file follows the majority, which changes the fewest lines the user did not touch.
         let breaks = memo.body.matches('\n').count();
@@ -234,6 +278,21 @@ async fn discard_memo(
     .await
 }
 
+/// The memo with this id, if only one file has it and that is as it was read.
+fn find_only(store: &MemoStore, id: &str, revision: &str) -> Result<Memo, MemoError> {
+    let mut found = store.load()?.items;
+    found.retain(|memo| memo.id() == id);
+    if found.len() > 1 {
+        let message = "several files have this id";
+        return Err(MemoError::new(MemoErrorCode::DuplicateId, message));
+    }
+    let is_same = |memo: &Memo| memo.revision() == revision;
+    found.pop().filter(is_same).ok_or_else(|| {
+        let message = "the memo changed or disappeared since it was read";
+        MemoError::new(MemoErrorCode::Conflict, message)
+    })
+}
+
 fn find_trashed(store: &MemoStore, revision: &str) -> Result<TrashedMemo, MemoError> {
     let mut found = store.load_trash()?.items.into_iter();
     found
@@ -251,7 +310,7 @@ struct MemoList {
     unreadable: usize,
 }
 
-/// What the UI knows about a memo. It has no path: the UI addresses memos by id.
+/// What the UI knows about a memo. The UI addresses memos by id, not by their place.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MemoView {
@@ -261,6 +320,13 @@ pub(crate) struct MemoView {
     body: String,
     updated_at: DateTime<Utc>,
     duplicate_id: bool,
+    /// Below the folder of the memos, with `/` between the names. Empty outside of all folders.
+    folder: String,
+    /// The name of the file without its extension.
+    name: String,
+    /// Whether the file is named by the title.
+    is_named_by_title: bool,
+    aliases: Vec<String>,
 }
 
 impl MemoView {
@@ -272,6 +338,10 @@ impl MemoView {
             body: memo.body.replace("\r\n", "\n"),
             updated_at: memo.updated_at(),
             duplicate_id,
+            folder: memo.folder().to_owned(),
+            name: memo.name(),
+            is_named_by_title: memo.is_named_by_title(),
+            aliases: memo.aliases(),
         }
     }
 }
@@ -530,6 +600,38 @@ mod tests {
         assert_eq!(saved["body"], "edited");
         assert_eq!(list(&window)["memos"][0], saved);
         assert!(read_memo(root.path(), "old.md").ends_with("---\nedited"));
+    }
+
+    #[test]
+    fn a_memo_is_made_in_a_folder_moved_and_renamed() {
+        let root = tempfile::tempdir().unwrap();
+        let window = memo_window(root.path());
+        let call = |command: &str, memo: &Value, more: Value| {
+            let mut args = json!({ "id": memo["id"], "revision": memo["revision"] });
+            args.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            invoke(&window, command, args)
+        };
+        let args = json!({ "body": "# 치과", "folder": "일" });
+        let memo = invoke(&window, "create_memo", args).unwrap();
+        assert_eq!(
+            [&memo["folder"], &memo["name"], &memo["isNamedByTitle"]],
+            [&json!("일"), &json!("치과"), &json!(true)]
+        );
+
+        let saved = save(&window, &memo, "# 병원").unwrap();
+        let more = json!({ "old": "치과", "isLinked": true });
+        let followed = call("follow_title", &saved, more).unwrap();
+        assert_eq!(followed["name"], "병원");
+        assert_eq!(followed["aliases"], json!(["치과"]));
+
+        let moved = call("move_memo", &followed, json!({ "folder": "" })).unwrap();
+        assert_eq!(moved["folder"], "");
+        assert_eq!(list(&window)["memos"], json!([moved]));
+        let error = call("name_by_title", &followed, json!({})).unwrap_err();
+        assert_eq!(error["code"], "conflict");
+        assert_eq!(call("name_by_title", &moved, json!({})).unwrap(), moved);
     }
 
     #[test]

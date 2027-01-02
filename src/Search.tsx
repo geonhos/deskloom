@@ -141,13 +141,15 @@ function useAnswer<T>(search: (query: string) => Promise<T>, query: string, vers
 }
 
 type SearchProps = {
+  /** What asks Claude the question in the box. */
+  ask: (typed: string) => ReactNode;
   version: number;
   onClose: () => void;
   onOpenMemo: (memo: MemoHit) => void;
   onOpenTodo: (id: string) => void;
 };
 
-export function Search({ version, onClose, onOpenMemo, onOpenTodo }: SearchProps) {
+export function Search({ version, ask, onClose, onOpenMemo, onOpenTodo }: SearchProps) {
   const [query, setQuery] = useState("");
   const files = useAnswer(searchFiles, query, version);
   const hasNothing =
@@ -164,7 +166,12 @@ export function Search({ version, onClose, onOpenMemo, onOpenTodo }: SearchProps
   // Arrow keys, because Tab can skip buttons on macOS.
   function onKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     if (isComposing(event.nativeEvent)) return;
-    const items = [...event.currentTarget.querySelectorAll<HTMLElement>("input, li button")];
+    if (event.key === "Enter" && event.metaKey) {
+      event.preventDefault();
+      if (!event.repeat) event.currentTarget.querySelector<HTMLElement>("[data-asks]")?.click();
+      return;
+    }
+    const items = [...event.currentTarget.querySelectorAll<HTMLElement>("input, [aria-labelledby] li button")];
     const index = items.indexOf(event.target as HTMLElement);
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (step && index >= 0) {
@@ -192,6 +199,7 @@ export function Search({ version, onClose, onOpenMemo, onOpenTodo }: SearchProps
         value={query}
         onChange={(event) => setQuery(event.target.value)}
       />
+      {ask(query)}
       {files.error !== undefined && (
         <div className="error" role="alert">
           <p>메모와 할 일을 검색하지 못했습니다.</p>

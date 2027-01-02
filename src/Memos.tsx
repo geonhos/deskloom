@@ -12,12 +12,17 @@ import { errorCode } from "./errors.ts";
 import { formatDay, formatUpdated } from "./dates.ts";
 import { createdFromQuick, knownTextIn, settle, type Draft } from "./drafts.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
+import { Folders } from "./Folders.tsx";
+import { foldersOf, isInFolder } from "./folders.ts";
 import { ignoreHeldKey, isDeleteKey, isSaveKey, onKey } from "./keys.ts";
 import { hasTag, sameTag, type NoteIndex } from "./links.ts";
 import {
   createMemo,
   deleteMemo,
+  followTitle,
   listMemos,
+  moveMemo,
+  nameByTitle,
   restoreMemo,
   saveMemo,
   titleOf,
@@ -26,8 +31,10 @@ import {
   type MemoList,
 } from "./memos.ts";
 import { NoteView } from "./NoteView.tsx";
+import { Place } from "./Place.tsx";
 import { Tags } from "./Tags.tsx";
 import { TidyPanel, type MemoChange } from "./TidyPanel.tsx";
+import { runOf } from "./tidyRuns.ts";
 import { Trash } from "./Trash.tsx";
 import { useBoxAway, type BoxHold } from "./useBoxAway.ts";
 import type { KeptState } from "./useKept.ts";
@@ -143,6 +150,11 @@ export function Memos(props: MemosProps) {
   /** The memos from which links were followed to the open one, with the last at the end. */
   const [trail, setTrail] = useState<string[]>([]);
   const [chosenTag, setChosenTag] = useState<string>();
+  const [chosenFolder, setChosenFolder] = useState<string>();
+  /** The memo whose file gets another place or name, or why it did not. */
+  const [moving, setMoving] = useState<{ key: string; isBusy?: boolean; isTidying?: boolean; error?: unknown }>();
+  /** What each memo was named when it was opened, until its file follows a new title. */
+  const titles = useRef(new Map<string, { title: string; isNamed: boolean }>());
   /** Why a memo for a link was not made, and for which memo it was. */
   const [linkError, setLinkError] = useState<{ key: string; error: unknown }>();
   /** A new memo for a link gets the cursor below its title. */
@@ -172,11 +184,16 @@ export function Memos(props: MemosProps) {
   useEffect(() => {
     const left = openKey.current;
     openKey.current = selected;
-    if (left !== selected) autosave(left);
+    if (left === selected) return;
+    autosave(left);
+    void takeTitle(left);
   }, [selected]);
 
   useEffect(() => {
-    const onBlur = () => autosave(openKey.current);
+    const onBlur = () => {
+      autosave(openKey.current);
+      void latestTakeTitle.current(openKey.current);
+    };
     window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("blur", onBlur);
@@ -186,6 +203,13 @@ export function Memos(props: MemosProps) {
 
   useEffect(() => {
     refocus.current = undefined;
+  });
+
+  const latestTakeTitle = useRef(takeTitle);
+  useEffect(() => {
+    latestTakeTitle.current = takeTitle;
+    if (selected === undefined || !item || titles.current.has(selected)) return;
+    titles.current.set(selected, { title: titleOf(item.title, item.body), isNamed: item.isNamedByTitle === true });
   });
 
   // The trash and the other view hide the text box, which does not always send it a blur event.
@@ -235,7 +259,13 @@ export function Memos(props: MemosProps) {
     .map(([, draft]) => draft.memo);
   const rows = [...orphans, ...listed];
   const tag = index.tags.find(({ name }) => chosenTag !== undefined && sameTag(name, chosenTag))?.name;
-  const hidden = tag === undefined ? [] : listed.filter((memo) => keyOf(memo) !== selected && !hasTag(index.tagsOf(memo), tag));
+  const folders = foldersOf(listed);
+  const folder = folders.find(({ path }) => path === chosenFolder)?.path;
+  const hidden = listed.filter(
+    (memo) =>
+      keyOf(memo) !== selected &&
+      ((tag !== undefined && !hasTag(index.tagsOf(memo), tag)) || (folder !== undefined && !isInFolder(memo, folder))),
+  );
   const shownRows = rows.filter((row) => !hidden.includes(row));
 
   const draft = selected === undefined ? undefined : drafts.get(selected);
@@ -277,12 +307,12 @@ export function Memos(props: MemosProps) {
   }
 
   /** Makes the memo that a link leads to. */
-  async function createFor(title: string, from: string) {
+  async function createFor(title: string, from: string, folder?: string) {
     if (isCreating.current) return;
     isCreating.current = true;
     setLinkError(undefined);
     try {
-      const created = await createMemo(`# ${title}\n\n`);
+      const created = await createMemo(`# ${title}\n\n`, folder);
       update(withFirst(created));
       // The user can have gone to another memo.
       if (openKey.current === from) {
@@ -355,6 +385,7 @@ export function Memos(props: MemosProps) {
     setDeleting((current) => (current?.isBusy ? current : undefined));
     setUnsent(undefined);
     setLinkError(undefined);
+    setMoving((current) => (current?.isBusy ? current : undefined));
   }
 
   function edit(key: string, shown: Memo, text: string) {
@@ -511,6 +542,54 @@ export function Memos(props: MemosProps) {
     }
   }
 
+  /** Gives the file of a memo another place or name, because the user asked for it. */
+  async function relocate(key: string, action: (memo: Memo) => Promise<Memo>) {
+    if (moving?.isBusy) return;
+    // Its answer would not fit the file any more.
+    if (runOf(key)) return setMoving({ key, isTidying: true });
+    setMoving({ key, isBusy: true });
+    const saved = await saveForTidy(key);
+    if (!saved) return setMoving(undefined);
+    try {
+      showTidied({ from: saved.revision, memo: await action(saved) });
+      setMoving(undefined);
+    } catch (error) {
+      setMoving({ key, error });
+      void reload();
+    }
+  }
+
+  /**
+   * Has the file of a memo follow a title that the user changed. Not while they type, because each
+   * letter would rename it. Without a word if it fails, because nothing is lost: it is tried again when
+   * the memo is left the next time, and the old name still works.
+   */
+  async function takeTitle(key: string | undefined) {
+    const before = key === undefined ? undefined : titles.current.get(key);
+    if (key === undefined || !before) return;
+    titles.current.delete(key);
+    await saves.current.get(key);
+    // A tidy answers for the file as it is.
+    await runOf(key)?.outcome;
+    await saves.current.get(key);
+    const memo = storedMemo(key);
+    if (!memo || memo.duplicateId || latest.current.drafts.has(key)) {
+      // Still to do, but not for a memo that is gone.
+      if (memo) titles.current.set(key, before);
+      return;
+    }
+    if (titleOf(memo.title, memo.body) === before.title) return;
+    const other = index.find(before.title);
+    const isLinked = index.isLinked(before.title) && (!other || other.id === memo.id);
+    if (!before.isNamed && !isLinked) return;
+    try {
+      const named = await followTitle(memo.id, memo.revision, before.title, isLinked);
+      if (named.revision !== memo.revision) showTidied({ from: memo.revision, memo: named });
+    } catch {
+      titles.current.set(key, before);
+    }
+  }
+
   async function undoDelete(last: Deleted) {
     if (isTrashBusy.current) return;
     isTrashBusy.current = true;
@@ -625,7 +704,7 @@ export function Memos(props: MemosProps) {
             text={text}
             index={index}
             onOpen={(other) => keyOf(other) !== key && follow(keyOf(other), key)}
-            onCreate={(title) => void createFor(title, key)}
+            onCreate={(title) => void createFor(title, key, memo.folder)}
             onTag={showTag}
             onClose={close}
           />
@@ -657,6 +736,25 @@ export function Memos(props: MemosProps) {
             />
             {picker.list}
           </>
+        )}
+        {item && !isDuplicate && !isConflict && (
+          <Place
+            key={`place ${key}`}
+            folder={memo.folder ?? ""}
+            folders={folders}
+            otherName={
+              draft || memo.isNamedByTitle !== false || titles.current.get(key)?.isNamed ? undefined : memo.name
+            }
+            isBusy={Boolean(isBusy || moving?.isBusy)}
+            onMove={(folder) => void relocate(key, ({ id, revision }) => moveMemo(id, revision, folder))}
+            onName={() => void relocate(key, ({ id, revision }) => nameByTitle(id, revision))}
+          />
+        )}
+        {moving?.key === key && moving.error !== undefined && <ErrorNotice error={moving.error} />}
+        {moving?.key === key && moving.isTidying && (
+          <p className="notice" role="alert">
+            Claude가 이 메모를 정리하는 중이라 옮기거나 이름을 바꾸지 않았습니다. 끝난 뒤 다시 시도하십시오.
+          </p>
         )}
         {linkError?.key === key && <ErrorNotice error={linkError.error} />}
         {isDuplicate && (
@@ -863,6 +961,7 @@ export function Memos(props: MemosProps) {
         )}
         <div className={openEditor ? "memos editing" : "memos"}>
           <div className="memo-list">
+            <Folders folders={folders} chosen={folder} onChoose={setChosenFolder} />
             <Tags tags={index.tags} chosen={tag} onChoose={setChosenTag} />
             {!data && error === undefined ? (
               <p role="status">메모를 불러오는 중입니다.</p>
@@ -887,6 +986,7 @@ export function Memos(props: MemosProps) {
                         <span className="title">{titleOf(row.title, row.body)}</span>
                         <span className="detail">
                           {formatUpdated(row.updatedAt)}
+                          {row.folder && row.folder !== folder && ` · ${row.folder}`}
                           {isMarked && <span className="unsaved"> · 저장 안 함</span>}
                           {row.duplicateId && " · ID 중복"}
                         </span>

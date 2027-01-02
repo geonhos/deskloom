@@ -146,6 +146,11 @@ impl Tidier {
         }
     }
 
+    /// Decides for every call that sends memos.
+    pub fn gate(&self) -> AiGate {
+        self.gate.clone()
+    }
+
     fn ask(&self) -> Result<&AskAi, TidyFailure> {
         self.ask.as_ref().ok_or_else(|| {
             let message = "this device cannot run the AI CLI";

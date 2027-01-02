@@ -103,3 +103,13 @@ test.each([
 ])("in %j at %i the open link is %j", (text, caret, expected) => {
   expect(openLinkAt(text, caret)).toEqual(expected);
 });
+
+test("a link finds a memo by its file, its folder and a former title, but a title goes first", () => {
+  const moved = { ...memo("a", "# 병원\n[[약국]]"), folder: "일/건강", name: "병원 2", aliases: ["치과", "약국"] };
+  const other = { ...memo("b", "약국"), name: "약국" };
+  const index = indexOf([moved, other]);
+  for (const target of ["병원", "병원 2", "일/건강/병원 2.md", "치과"]) expect(index.find(target)).toBe(moved);
+  expect(index.find("약국")).toBe(other);
+  expect(index.isLinked("약국")).toBe(true);
+  expect(index.isLinked("치과")).toBe(false);
+});

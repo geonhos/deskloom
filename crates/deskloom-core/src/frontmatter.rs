@@ -129,6 +129,42 @@ impl Frontmatter {
         (!value.is_empty()).then_some(value)
     }
 
+    /// The values of a list, written as `[a, b]` or with each on a line of its own. A single value is
+    /// a list too.
+    pub(crate) fn list(&self, key: &str) -> Vec<String> {
+        let mut entries = self.entries.iter();
+        let Some(entry) = entries.rfind(|entry| entry.key.as_deref() == Some(key)) else {
+            return Vec::new();
+        };
+        let below = entry.lines[1..].iter().filter_map(|line| {
+            let item = line.trim().strip_prefix('-')?;
+            item.starts_with([' ', '\t']).then(|| item.trim())
+        });
+        let mut items: Vec<_> = below.map(unquote).collect();
+        if items.is_empty() {
+            items = match self.get(key) {
+                Some(value) => split_list(&value),
+                None => Vec::new(),
+            };
+        }
+        items.retain(|item| !item.is_empty());
+        items
+    }
+
+    /// Writes the list with each value on a line of its own.
+    pub(crate) fn add_to_list(&mut self, key: &str, value: &str) {
+        let mut values = self.list(key);
+        values.push(value.to_owned());
+        let matches = |entry: &Entry| entry.key.as_deref() == Some(key);
+        let end = self.entries.len();
+        let position = self.entries.iter().position(matches).unwrap_or(end);
+        self.entries.retain(|entry| !matches(entry));
+        let items = values.iter().map(|value| format!("  - {}", quote(value)));
+        let lines = std::iter::once(format!("{key}:")).chain(items).collect();
+        let key = Some(key.to_owned());
+        self.entries.insert(position, Entry { key, lines });
+    }
+
     pub(crate) fn set(&mut self, key: &str, value: Option<&str>) {
         if value == self.get(key).as_deref() {
             return;
@@ -171,6 +207,32 @@ fn key_of(line: &str) -> Option<&str> {
     separated.then(|| trim_blanks(key))
 }
 
+/// The values of `[a, "b, c"]`, or the whole text if it is no such list.
+fn split_list(text: &str) -> Vec<String> {
+    let inner = text
+        .strip_prefix('[')
+        .and_then(|text| text.strip_suffix(']'));
+    let Some(inner) = inner else {
+        return vec![text.to_owned()];
+    };
+    let (mut items, mut item, mut mark) = (Vec::new(), String::new(), None);
+    for c in inner.chars() {
+        match mark {
+            None if c == ',' => items.push(std::mem::take(&mut item)),
+            _ => {
+                if mark == Some(c) {
+                    mark = None;
+                } else if mark.is_none() && "\"'".contains(c) && item.trim().is_empty() {
+                    mark = Some(c);
+                }
+                item.push(c);
+            }
+        }
+    }
+    items.push(item);
+    items.iter().map(|item| unquote(item.trim())).collect()
+}
+
 /// A JSON string is also a valid YAML double-quoted string.
 fn quote(value: &str) -> String {
     serde_json::Value::from(value).to_string()
@@ -193,4 +255,31 @@ fn unquote(value: &str) -> String {
         previous = Some((index, c));
     }
     value.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_reads_in_every_way_that_it_is_written_and_keeps_its_values_when_one_is_added() {
+        for written in [
+            "aliases: [치과, \"a, b\"]",
+            "aliases:\n  - 치과\n  - \"a, b\"",
+            "aliases:\n- 치과\n- 'a, b'",
+        ] {
+            let text = format!("---\nid: x\n{written}\ntags: [q]\n---\nbody");
+            let (mut matter, body) = Frontmatter::split(&text);
+            assert_eq!(matter.list("aliases"), ["치과", "a, b"], "{written}");
+
+            matter.add_to_list("aliases", "새: 것");
+            let text = matter.render(body);
+            let (again, _) = Frontmatter::split(&text);
+            assert_eq!(again.list("aliases"), ["치과", "a, b", "새: 것"]);
+            assert!(text.ends_with("tags: [q]\n---\nbody"), "{text}");
+        }
+        let (matter, _) = Frontmatter::split("---\naliases: 하나\n---\n");
+        assert_eq!(matter.list("aliases"), ["하나"]);
+        assert!(matter.list("none").is_empty());
+    }
 }

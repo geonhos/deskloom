@@ -1,5 +1,5 @@
-//! File storage, search, the AI that tidies memos, plans goals and
-//! finds exam dates, and the rules of a voice recording. Knows nothing about Tauri or Apple frameworks.
+//! File storage, search, the AI that tidies memos, plans goals,
+//! finds exam dates and answers questions about the memos, and the rules of a voice recording. Knows nothing about Tauri or Apple frameworks.
 
 pub mod ai;
 #[cfg(not(target_os = "ios"))]
@@ -11,6 +11,7 @@ pub mod goal;
 pub mod goal_ai;
 pub mod local_time;
 pub mod memo;
+pub mod note_ai;
 pub mod search;
 pub mod settings;
 pub mod storage;

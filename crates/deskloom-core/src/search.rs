@@ -108,18 +108,6 @@ impl Words {
     }
 }
 
-/// A line without the `#` of a Markdown heading. The front end shows titles the same way.
-fn heading_text(line: &str) -> &str {
-    let line = line.trim();
-    let text = line.trim_start_matches('#');
-    let marks = line.len() - text.len();
-    if (1..=6).contains(&marks) && text.starts_with(char::is_whitespace) {
-        text.trim_start()
-    } else {
-        line
-    }
-}
-
 fn fold(text: &str) -> String {
     let lower = text.nfc().flat_map(char::to_lowercase);
     // The Greek sigma has another form at the end of a word.
@@ -167,13 +155,7 @@ fn search_memos(words: &Words, store: &MemoStore) -> Group<MemoHit> {
     let total = found.len();
     // Only for the hits that are returned.
     let hits = found.into_iter().take(LIMIT).map(|memo| {
-        let title = memo.title.as_deref().or_else(|| {
-            memo.body
-                .lines()
-                .map(heading_text)
-                .find(|text| !text.is_empty())
-        });
-        let title = line(title.unwrap_or_default());
+        let title = line(memo.shown_title().unwrap_or_default());
         let body = line(&memo.body);
         let snippet = excerpt(words, &body)
             .or_else(|| excerpt(words, &line(memo.summary.as_deref()?)))

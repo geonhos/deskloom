@@ -275,3 +275,86 @@
     height: 44px;
   }
 }
+
+/* The same rows of buttons as the tags have. */
+.folders {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.folders .path {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+}
+
+.folders .path strong {
+  padding: 0 8px;
+  color: var(--text-primary);
+}
+
+.memo-list .folders button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  height: 32px;
+  padding: 0 12px;
+}
+
+.memo-list .folders .path button {
+  padding: 0 8px;
+}
+
+.memo-list .folders .folder {
+  border: 1px solid var(--border-strong);
+}
+
+.place {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  margin-top: 8px;
+}
+
+.place label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.place select {
+  width: auto;
+  max-width: 220px;
+}
+
+.new-folder {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.new-folder input {
+  flex: 1 1 140px;
+  width: auto;
+}
+
+.place .detail {
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse) {
+  .memo-list .folders button {
+    height: 44px;
+  }
+}

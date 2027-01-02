@@ -38,8 +38,9 @@ type Actions = {
   index: NoteIndex;
   onOpen: (memo: Memo) => void;
   /** For a link to a note that is not there. */
-  onCreate: (title: string) => void;
-  onTag: (tag: string) => void;
+  onCreate?: (title: string) => void;
+  /** Without it, a tag is only text. */
+  onTag?: (tag: string) => void;
 };
 
 /** Not in the components below, which must stay the same for the buttons to keep the focus. */
@@ -48,6 +49,7 @@ const ActionsContext = createContext<(Actions & { onWeb: (url: string) => void }
 function NoteButton({ target, children }: { target: string; children: ReactNode }) {
   const { index, onOpen, onCreate } = useContext(ActionsContext)!;
   const memo = index.find(target);
+  if (!memo && !onCreate) return <span>{children}</span>;
   return (
     <button
       type="button"
@@ -55,7 +57,7 @@ function NoteButton({ target, children }: { target: string; children: ReactNode 
       className={memo ? "link" : "link missing"}
       title={memo ? undefined : "아직 없는 메모입니다. 누르면 만듭니다."}
       onKeyDown={ignoreHeldKey}
-      onClick={() => (memo ? onOpen(memo) : onCreate(target))}
+      onClick={() => (memo ? onOpen(memo) : onCreate!(target))}
     >
       {children}
     </button>
@@ -64,6 +66,7 @@ function NoteButton({ target, children }: { target: string; children: ReactNode 
 
 function TagButton({ tag, children }: { tag: string; children: ReactNode }) {
   const { onTag } = useContext(ActionsContext)!;
+  if (!onTag) return <span>{children}</span>;
   return (
     <button type="button" className="tag" onKeyDown={ignoreHeldKey} onClick={() => onTag(tag)}>
       {children}
@@ -106,12 +109,22 @@ const COMPONENTS: Components = {
   ),
 };
 
+type NoteViewProps = Actions & {
+  text: string;
+  /** What the text is. */
+  label?: string;
+  /** For Escape. Without it, the text does not take the focus either. */
+  onClose?: () => void;
+};
+
 /** A note as it reads, not as it is typed. HTML in it is shown as text, and no picture is loaded. */
-export function NoteView({ text, onClose, ...actions }: Actions & { text: string; onClose: () => void }) {
+export function NoteView({ text, label = "메모 내용", onClose, ...actions }: NoteViewProps) {
   const part = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<unknown>();
 
-  useEffect(() => part.current?.focus(), []);
+  useEffect(() => {
+    if (onClose) part.current?.focus();
+  }, []);
 
   function openWeb(url: string) {
     setError(undefined);
@@ -124,10 +137,10 @@ export function NoteView({ text, onClose, ...actions }: Actions & { text: string
         ref={part}
         className="note"
         role="document"
-        aria-label="메모 내용"
+        aria-label={label}
         tabIndex={-1}
         onKeyDown={(event) => {
-          if (event.key === "Escape") onClose();
+          if (event.key === "Escape") onClose?.();
         }}
       >
         <ActionsContext value={{ ...actions, onWeb: openWeb }}>

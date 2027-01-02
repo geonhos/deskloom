@@ -641,6 +641,10 @@ pub(crate) enum GoalFailureCode {
     NotAvailable,
     AlreadyRunning,
     Cancelled,
+    /// Only of a question about the memos, like the two below.
+    NoConsent,
+    Excluded,
+    NoMemos,
     CliNotInstalled,
     NotLoggedIn,
     NotSubscription,
@@ -721,11 +725,10 @@ impl From<AiError> for GoalFailure {
             AiError::Timeout => GoalFailureCode::Timeout,
             AiError::CliFailed(_) => GoalFailureCode::CliFailed,
             AiError::UnusableAnswer => GoalFailureCode::UnusableAnswer,
-            // Only a call about a memo can fail with these.
-            AiError::NoConsent
-            | AiError::MemoChanged
-            | AiError::ExcludedFromAi
-            | AiError::EmptyMemo => GoalFailureCode::Internal,
+            AiError::NoConsent => GoalFailureCode::NoConsent,
+            AiError::ExcludedFromAi => GoalFailureCode::Excluded,
+            AiError::EmptyMemo => GoalFailureCode::NoMemos,
+            AiError::MemoChanged => GoalFailureCode::Conflict,
         };
         Self::new(code, ai_message(&error))
     }

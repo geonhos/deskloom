@@ -18,6 +18,8 @@ export type Backlink = { memo: Memo; line: string };
 export type NoteIndex = {
   /** The note that a link leads to. */
   find: (target: string) => Memo | undefined;
+  /** Whether any note has a link with this title, also if it leads nowhere. */
+  isLinked: (title: string) => boolean;
   backlinksOf: (memo: Memo) => Backlink[];
   tagsOf: (memo: Memo) => string[];
   /** All tags, with the most used first. */
@@ -60,6 +62,9 @@ const withoutCode = (text: string) =>
 /** Korean from a Mac can come in parts of syllables, which look the same. */
 const normal = (text: string) => text.trim().normalize("NFC").toLowerCase();
 
+const nameIn = (target: string) => normal(target).replace(/\.md$/, "");
+const withoutFolder = (name: string) => name.slice(name.lastIndexOf("/") + 1);
+
 export const sameTag = (one: string, other: string) => normal(one) === normal(other);
 
 /** Whether a tag is the other one or below it, as `#일/회의` is below `#일`. */
@@ -97,28 +102,39 @@ export function indexOf(memos: Memo[], cache: Map<string, Parsed> = new Map()): 
   cache.clear();
   for (const [key, value] of parsed) cache.set(key, value);
 
-  // A title counts more than a first line, and that more than an id, which can be a file name. Of two
+  // A title counts more than a first line, and that more than the name of the file, a former title and
+  // an id. Of two
   // notes with the same name it is always the same one, also after the other was changed.
   const names = new Map<string, Memo>();
+  const add = (text: string, memo: Memo) => {
+    const name = normal(text);
+    if (name && !names.has(name)) names.set(name, memo);
+  };
   const inOrder = [...memos].sort((one, other) => (keyOf(one) < keyOf(other) ? -1 : 1));
-  for (const nameOf of [(memo: Memo) => memo.title ?? "", (memo: Memo) => titleOf(null, memo.body), (memo: Memo) => memo.id]) {
-    for (const memo of inOrder) {
-      const name = normal(nameOf(memo));
-      if (name && !names.has(name)) names.set(name, memo);
-    }
+  const ways: ((memo: Memo) => string[])[] = [
+    ({ title }) => [title ?? ""],
+    ({ body }) => [titleOf(null, body)],
+    ({ name = "", folder }) => (folder ? [`${folder}/${name}`, name] : [name]),
+    ({ aliases = [] }) => aliases,
+    ({ id }) => [id],
+  ];
+  for (const way of ways) {
+    for (const memo of inOrder) for (const text of way(memo)) add(text, memo);
   }
   const find = (target: string) => {
-    const name = normal(target).replace(/\.md$/, "");
+    const name = nameIn(target);
     // Obsidian can write the folder too.
-    return names.get(name) ?? names.get(name.slice(name.lastIndexOf("/") + 1));
+    return names.get(name) ?? names.get(withoutFolder(name));
   };
 
+  const targets = new Set<string>();
   const backlinks = new Map<string, Backlink[]>();
   const counts = new Map<string, { name: string; count: number }>();
   for (const memo of memos) {
     const { links, tags } = parsed.get(keyOf(memo))!;
     const linked = new Set<string>();
     for (const { target, line } of links) {
+      targets.add(nameIn(target)).add(withoutFolder(nameIn(target)));
       const to = find(target);
       if (!to || to === memo || linked.has(keyOf(to))) continue;
       linked.add(keyOf(to));
@@ -152,6 +168,7 @@ export function indexOf(memos: Memo[], cache: Map<string, Parsed> = new Map()): 
 
   return {
     find,
+    isLinked: (title) => targets.has(nameIn(title)),
     backlinksOf: (memo) => backlinks.get(keyOf(memo)) ?? [],
     tagsOf: (memo) => parsed.get(keyOf(memo))?.tags ?? [],
     tags: [...counts.values()].sort((one, other) => other.count - one.count || one.name.localeCompare(other.name)),
