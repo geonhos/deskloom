@@ -48,6 +48,7 @@ beforeEach(async () => {
       if (command === "search_files") return files(query);
       if (command === "ai_state") return { available: false, consent: false };
       if (command === "voice_supported") return false;
+      if (command === "sync_status") return null;
       if (command === "list_suggestions") return { suggestions: [], unreadable: 0 };
       if (command === "list_memos") return list();
       if (command === "list_today_goal_tasks") return { tasks, unreadable: 0 };

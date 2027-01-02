@@ -18,7 +18,7 @@ use tauri::{
 
 use crate::{
     exam_commands, goal_commands, note_commands, search_commands, suggestion_commands,
-    tidy_commands, todo_commands, trash, voice_commands,
+    sync_commands, tidy_commands, todo_commands, trash, voice_commands,
 };
 
 /// Moves a file to the system trash, or deletes it on a device that has none.
@@ -78,6 +78,9 @@ pub fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         note_commands::ask_notes,
         note_commands::cancel_question,
         search_commands::search_files,
+        sync_commands::sync_status,
+        sync_commands::turn_on_sync,
+        sync_commands::turn_off_sync,
         voice_commands::voice_supported,
         voice_commands::start_voice,
         voice_commands::stop_voice,

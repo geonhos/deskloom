@@ -11,6 +11,8 @@ import { listMemos, withFirst, type Memo } from "./memos.ts";
 import { Search, useSearch } from "./Search.tsx";
 import type { GoalSuggestion } from "./suggestions.ts";
 import { Summary } from "./Summary.tsx";
+import { onFilesChange } from "./syncStatus.ts";
+import { Sync } from "./Sync.tsx";
 import type { MemoChange } from "./TidyPanel.tsx";
 import { useAgenda } from "./useAgenda.ts";
 import type { BoxHold } from "./useBoxAway.ts";
@@ -121,6 +123,12 @@ export function App() {
     // The files and the day can change while the app is in the background.
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
+  }, [refresh]);
+
+  // Another device changed something.
+  useEffect(() => {
+    const unlisten = onFilesChange(refresh);
+    return () => void unlisten.then((stop) => stop());
   }, [refresh]);
 
   // Compares dates instead of waiting until midnight, because a timer does not run during sleep.
@@ -237,6 +245,7 @@ export function App() {
           onDeleted={tidies.drop}
           tidiedRef={tidiedRef}
         />
+        <Sync />
       </div>
       <div id={idOf("agenda")} hidden={isSearching || view !== "agenda"}>
         <DayView

@@ -1,0 +1,16 @@
+.sync {
+  max-width: 640px;
+  margin-top: 24px;
+}
+
+.sync > header {
+  align-items: center;
+}
+
+.sync > header .quiet {
+  margin-right: -12px;
+}
+
+.sync > :is(p, .actions) {
+  margin-top: 8px;
+}

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -40,10 +41,13 @@ afterEach(async () => {
 
 const render = (node: ReactNode) => act(async () => root.render(node));
 
-test("the files are read again when the window gets focus", async () => {
+test.each([
+  ["the window gets focus", async () => void window.dispatchEvent(new Event("focus"))],
+  ["another device changed a file", async () => emit("files-changed")],
+])("the files are read again when %s", async (_, happen) => {
   await render(<App />);
   expect(calls).toMatchObject({ list_memos: 1, list_todos: 1, list_goals: 1 });
-  await act(async () => void window.dispatchEvent(new Event("focus")));
+  await act(happen);
   expect(calls).toMatchObject({ list_memos: 2, list_todos: 2, list_goals: 2 });
 });
 

@@ -16,6 +16,7 @@ pub mod search;
 pub mod settings;
 pub mod storage;
 pub mod suggestion;
+pub mod sync;
 pub mod tidy;
 pub mod todo;
 pub mod voice;

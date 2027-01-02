@@ -60,6 +60,7 @@ beforeEach(async () => {
       const input = args as { id: string; body: string; folder?: string; consent: boolean };
       if (command in QUIET) return QUIET[command];
       if (command === "ai_state") return { ...ai };
+      if (command === "sync_status") return null;
       if (command === "list_memos") return { memos: structuredClone(memos), unreadable: 0 };
       calls.push([command, args as Record<string, unknown>]);
       if (failure) return Promise.reject({ code: failure, message: "" });
