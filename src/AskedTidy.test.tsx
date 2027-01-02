@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
 import type { Memo } from "./memos.ts";
 import type { Accepted, Suggestion } from "./suggestions.ts";
-import type { AiState } from "./tidy.ts";
+import type { AiState, TidiedBody } from "./tidy.ts";
 
 let root: Root;
 let memos: Memo[];
@@ -15,7 +15,7 @@ let count = 0;
 let ai: AiState;
 let suggestions: Suggestion[];
 /** How many todos a tidy finds, and what it suggests. */
-let found: { todos: number; suggestions: Suggestion[] };
+let found: { todos: number; suggestions: Suggestion[]; body?: TidiedBody };
 /** The memos that were tidied, or excluded from it. */
 let tidiedIds: Set<string>;
 let excludedIds: Set<string>;
@@ -110,7 +110,14 @@ function run(command: string, args: Record<string, unknown>): unknown {
       tidiedIds.add(memo.id);
       suggestions = [...suggestions, ...found.suggestions.map((one) => ({ ...one, memoId: memo.id }))];
       const todos = Array.from({ length: found.todos }, (_, index) => ({ title: `할 일 ${index}`, due: null }));
-      return { memo: next(memo, `제목 ${memo.body}`), category: null, summary: null, todos };
+      return { memo: next(memo, `제목 ${memo.body}`), category: null, summary: null, todos, body: found.body };
+    }
+    case "use_tidied_text": {
+      if (!memo) throw { code: "conflict", message: "" };
+      const body = args.tidied ? found.body!.text : "글";
+      const changed = { ...next(memo, memo.title), body };
+      memos = memos.map((other) => (other.id === changed.id ? changed : other));
+      return changed;
     }
     case "undo_tidy":
       if (!memo) throw { code: "conflict", message: "" };
@@ -1230,7 +1237,7 @@ test("what 정리 취소 does is told in full, and in the same words in the pane
   await ask("치과");
   const text = find(".after-memo .undo .detail")[0].textContent;
   expect(text).toBe(
-    "추가한 할 일과 남은 제안을 지우고, 제목·분류·요약을 정리 전으로 바꿉니다. 메모의 글과 직접 바꾼 것은 그대로 둡니다.",
+    "추가한 할 일과 남은 제안을 지우고, 제목·분류·요약과 다듬은 본문을 정리 전으로 바꿉니다. 직접 바꾼 것은 그대로 둡니다.",
   );
   await click("메모");
   await act(async () => row("치과").click());
@@ -1591,4 +1598,23 @@ test("the box of the memo view shows the tidy and its result there, and the way 
   await click("계획 받기");
   await click("메모로 돌아가기");
   expect(button("메모").getAttribute("aria-current")).toBe("page");
+});
+
+test("the page of a result shows the tidied text, which the memo gets only on a press", async () => {
+  found = { todos: 0, suggestions: [], body: { text: "## 치과\n", isUsed: false } };
+  await open();
+  await ask("글");
+  expect(lines()).toEqual([done("글")]);
+  expect(find(".after-memo .preview h4")[0].textContent).toBe("치과");
+  expect(memos[0].body).toBe("글");
+
+  failures = { use_tidied_text: "conflict" };
+  await click("본문에 적용");
+  expect(find(".after-memo [role=alert]")[0].textContent).toContain("그사이 메모가 바뀌어");
+  failures = {};
+  await click("본문에 적용");
+  expect(memos[0].body).toBe("## 치과\n");
+  expect(find(".after-memo [role=alert]")).toEqual([]);
+  await click("원래 본문으로 되돌리기");
+  expect(memos[0].body).toBe("글");
 });

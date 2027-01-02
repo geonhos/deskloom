@@ -27,6 +27,8 @@ let available: boolean;
 let state: TidyState;
 let todos: AddedTodo[];
 let keptTodos: number;
+/** The text that a tidy makes. */
+let newBody: TidyState["body"];
 /** The commands that were called, without the reads. */
 let calls: [string, unknown][];
 let changes: (MemoChange | undefined)[];
@@ -56,6 +58,7 @@ beforeEach(() => {
   state = { ...EMPTY };
   todos = [{ title: "치과 가기", due: "2026-03-11" }];
   keptTodos = 0;
+  newBody = undefined;
   calls = [];
   changes = [];
   onChange = () => {};
@@ -80,11 +83,14 @@ beforeEach(() => {
         state.consent = (args as { consent: boolean }).consent;
         return null;
       case "tidy_memo":
-        state = { ...state, category: "건강", summary: "내일 치과에 간다.", canUndo: true };
+        state = { ...state, category: "건강", summary: "내일 치과에 간다.", canUndo: true, body: newBody };
         return { memo: text(id, "tidied"), category: state.category, summary: state.summary, todos };
       case "undo_tidy":
         state = { ...state, category: null, summary: null, canUndo: false };
         return { memo: text(id, "undone"), keptTodos };
+      case "use_tidied_text":
+        state.body = { ...state.body!, isUsed: (args as { tidied: boolean }).tidied };
+        return text(id, "changed");
       case "set_excluded_from_ai":
         state.excluded = (args as { excluded: boolean }).excluded;
         return text(id, "marked");
@@ -516,4 +522,25 @@ test("where Claude cannot run nothing can be sent, but the rest of the panel sta
   expect(calls.at(-1)).toEqual(["set_excluded_from_ai", { id, revision: "saved", excluded: true }]);
   await click("정리 취소");
   expect(calls.map(([command]) => command)).toEqual(["set_excluded_from_ai", "undo_tidy"]);
+});
+
+test("a tidied text is shown first, replaces the memo's on a press, and can go back", async () => {
+  newBody = { text: "## 치과\n\n- 내일", isUsed: false };
+  await open();
+  await click("AI 정리");
+  const preview = document.querySelector(".preview")!;
+  expect(preview.querySelector("h4")!.textContent).toBe("치과");
+  expect(calls.map(([command]) => command)).toEqual(["tidy_memo"]);
+
+  await click("본문에 적용");
+  expect(calls.at(-1)).toEqual(["use_tidied_text", { id, revision: "saved", tidied: true }]);
+  expect(changes.at(-1)).toEqual({ from: "saved", memo: text(id, "changed") });
+  expect(shown()).toContain("다듬은 본문으로 바꿨습니다.");
+
+  await click("원래 본문으로 되돌리기");
+  expect(calls.at(-1)).toEqual(["use_tidied_text", { id, revision: "saved", tidied: false }]);
+  // It was seen already, so it opens only on a press.
+  expect(document.querySelector(".preview")).toBeNull();
+  await click("보기");
+  expect(document.querySelector(".preview")).not.toBeNull();
 });

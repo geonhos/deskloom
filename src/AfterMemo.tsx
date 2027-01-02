@@ -6,6 +6,7 @@ import { SuggestionCard, type CardActions } from "./SuggestionCard.tsx";
 import type { Suggestion } from "./suggestions.ts";
 import { tidyMessage, type AddedTodo } from "./tidy.ts";
 import { areaOf, nothingText, STOPPED, SUGGESTIONS } from "./tidyArea.ts";
+import { TidiedText } from "./TidiedText.tsx";
 import { UndoTidy } from "./UndoTidy.tsx";
 import { usePassFocus } from "./usePassFocus.ts";
 import type { Tidies, TidyResult } from "./useTidies.ts";
@@ -166,7 +167,7 @@ type ResultPageProps = Shared & {
 };
 
 function ResultPage({ result, tidies, nothing, children, footer, ...shared }: ResultPageProps) {
-  const { todos = [], undone, unsentCount, error, canUndo, isBusy } = result;
+  const { todos = [], body, bodyError, undone, unsentCount, error, canUndo, isBusy } = result;
   return (
     <Page
       {...shared}
@@ -197,6 +198,19 @@ function ResultPage({ result, tidies, nothing, children, footer, ...shared }: Re
         </>
       }
     >
+      {body && (
+        <TidiedText
+          body={body}
+          isNew
+          isBusy={isBusy}
+          onUse={(isTidied) => void tidies.applyText(result, isTidied)}
+        />
+      )}
+      {bodyError !== undefined && (
+        <p className="notice" role="alert">
+          {tidyMessage(bodyError)}
+        </p>
+      )}
       {todos.length > 0 && <AddedTodos todos={todos} />}
       {children}
     </Page>

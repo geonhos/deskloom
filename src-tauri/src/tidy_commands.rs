@@ -11,7 +11,7 @@ use deskloom_core::assistant::SharedAssistant;
 use deskloom_core::gate::AiGate;
 use deskloom_core::memo::{Memo, MemoStore};
 use deskloom_core::storage::{StorageError, StorageErrorCode};
-use deskloom_core::tidy::{TidyError, TidyResult, TidyStore};
+use deskloom_core::tidy::{TidyError, TidyRecord, TidyResult, TidyStore};
 use deskloom_core::todo::TodoError;
 use serde::Serialize;
 use tauri::{async_runtime::spawn_blocking, State};
@@ -62,6 +62,22 @@ pub async fn undo_tidy(
 ) -> Result<Undone, TidyFailure> {
     let (id, revision) = (id.0?, revision.0?);
     blocking(&tidier, move |tidier| tidier.undo(&id, &revision)).await
+}
+
+/// Gives the memo the text that its newest tidy made, or the one from before. Only for a request of the
+/// user. Returns the memo as it is now.
+#[tauri::command]
+pub async fn use_tidied_text(
+    tidier: State<'_, Tidier>,
+    id: Arg<String>,
+    revision: Arg<String>,
+    tidied: Arg<bool>,
+) -> Result<MemoView, TidyFailure> {
+    let (id, revision, tidied) = (id.0?, revision.0?, tidied.0?);
+    blocking(&tidier, move |tidier| {
+        tidier.use_text(&id, &revision, tidied)
+    })
+    .await
 }
 
 /// Returns the memo as it is now. An exclusion also stops a tidy that has the memo.
@@ -161,11 +177,13 @@ impl Tidier {
     fn state(&self, id: &str) -> Result<TidyState, TidyFailure> {
         let memos = self.memos.load()?.items;
         let memo = find(&memos, id)?;
+        let newest = self.tidies.records(id)?.items.pop();
         Ok(TidyState {
             category: memo.category.clone(),
             summary: memo.summary.clone(),
             excluded: memo.excluded_from_ai,
-            can_undo: self.record_count(id)? > 0,
+            can_undo: newest.is_some(),
+            body: newest.and_then(|record| TidiedBody::of(&record, memo)),
             consent: self.gate.has_consent(),
         })
     }
@@ -206,6 +224,7 @@ impl Tidier {
         Ok(Tidied {
             memo: MemoView::new(&tidied, false),
             todos: todos.collect(),
+            body: TidiedBody::of(&record, &tidied),
             category: tidied.category,
             summary: tidied.summary,
         })
@@ -221,6 +240,14 @@ impl Tidier {
             memo: MemoView::new(&undone, false),
             kept_todos: outcome.kept_todo_ids.len(),
         })
+    }
+
+    fn use_text(&self, id: &str, revision: &str, tidied: bool) -> Result<MemoView, TidyFailure> {
+        let memos = self.memos.load()?.items;
+        let memo = find_revision(&memos, id, revision)?;
+        let now = (self.clock)().to_utc();
+        let memo = self.tidies.use_text(memo, tidied, now)?;
+        Ok(MemoView::new(&memo, false))
     }
 
     fn set_excluded(
@@ -291,6 +318,26 @@ pub struct TidyState {
     excluded: bool,
     can_undo: bool,
     consent: bool,
+    body: Option<TidiedBody>,
+}
+
+/// The text that the newest tidy made of the memo, while the memo has that one or the one from before.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TidiedBody {
+    text: String,
+    is_used: bool,
+}
+
+impl TidiedBody {
+    fn of(record: &TidyRecord, memo: &Memo) -> Option<Self> {
+        let texts = record.texts()?;
+        let is_used = memo.body == texts.tidied;
+        (is_used || memo.body == texts.original).then(|| Self {
+            text: texts.tidied.clone(),
+            is_used,
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -308,6 +355,7 @@ pub struct Tidied {
     category: Option<String>,
     summary: Option<String>,
     todos: Vec<AddedTodo>,
+    body: Option<TidiedBody>,
 }
 
 #[derive(Debug, Serialize)]
@@ -460,6 +508,7 @@ impl From<TidyError> for TidyFailure {
                 Self::new(TidyFailureCode::NewerRecord, message)
             }
             TidyError::AmbiguousMemo(_) => duplicate_id(),
+            TidyError::NoText => AiError::MemoChanged.into(),
             TidyError::Todo(TodoError::Storage(error)) | TidyError::Storage(error) => error.into(),
             TidyError::Todo(_) => AiError::UnusableAnswer.into(),
         }
@@ -699,7 +748,7 @@ mod tests {
             root.state(),
             json!({
                 "category": null, "summary": null,
-                "excluded": false, "canUndo": false, "consent": true,
+                "excluded": false, "canUndo": false, "consent": true, "body": null,
             })
         );
 
@@ -714,6 +763,7 @@ mod tests {
                     { "title": "치과 가기", "due": "2026-03-12" },
                     { "title": "보험 확인", "due": null },
                 ],
+                "body": null,
             })
         );
         assert!(root.read("memos/a.md").ends_with("---\n내일 치과\r\n"));
@@ -721,7 +771,7 @@ mod tests {
             root.state(),
             json!({
                 "category": "건강", "summary": "내일 치과에 간다.",
-                "excluded": false, "canUndo": true, "consent": true,
+                "excluded": false, "canUndo": true, "consent": true, "body": null,
             })
         );
 
@@ -734,6 +784,37 @@ mod tests {
         assert_eq!(state["category"], Value::Null);
         assert_eq!(state["canUndo"], false);
         assert_eq!(root.call("undo_tidy").unwrap_err()["code"], "nothingToUndo");
+    }
+
+    #[test]
+    fn a_tidied_text_waits_for_the_user_and_can_go_back() {
+        let root = Root::with_consent(|_| {
+            Ok(TidyResult {
+                text: Some("내일 치과.\n".into()),
+                ..answer()
+            })
+        });
+        let use_text = |tidied: bool| {
+            let args = json!({ "id": "a", "revision": root.revision(), "tidied": tidied });
+            invoke(&root.window, "use_tidied_text", args)
+        };
+        assert_eq!(use_text(true).unwrap_err()["code"], "conflict");
+        let tidied = root.call("tidy_memo").unwrap();
+        let waiting = json!({ "text": "내일 치과.\n", "isUsed": false });
+        assert_eq!(tidied["body"], waiting);
+        assert_eq!(root.state()["body"], waiting);
+        assert!(root.read("memos/a.md").ends_with("---\n내일 치과\r\n"));
+
+        assert_eq!(use_text(true).unwrap(), root.listed());
+        assert!(root.read("memos/a.md").ends_with("---\n내일 치과.\n"));
+        assert_eq!(root.state()["body"]["isUsed"], true);
+        use_text(false).unwrap();
+        assert!(root.read("memos/a.md").ends_with("---\n내일 치과\r\n"));
+        assert_eq!(root.state()["body"], waiting);
+
+        root.write("memos/a.md", "---\nid: a\n---\n다시 쓴 글");
+        assert_eq!(root.state()["body"], Value::Null);
+        assert_eq!(use_text(true).unwrap_err()["code"], "conflict");
     }
 
     #[test]

@@ -13,23 +13,26 @@ import {
   tidyMessage,
   tidyState,
   undoTidy,
+  applyTidiedText,
 } from "./tidy.ts";
 import {
   onRunStart,
   runOf,
   setTold,
   startRun,
+  textUsed,
   tidied,
   undone,
   untoldOf,
   type Outcome,
 } from "./tidyRuns.ts";
+import { TidiedText } from "./TidiedText.tsx";
 import { UndoTidy } from "./UndoTidy.tsx";
 import { useLoad } from "./useLoad.ts";
 import "./tidy.css";
 
-/** A memo's file had revision `from` and holds `memo` now, as `listMemos` would answer it. Its text is
- * the same in both, but the title may be new. */
+/** A memo's file had revision `from` and holds `memo` now, as `listMemos` would answer it. The title may
+ * be new, and the text only if the user asked for that one. */
 export type MemoChange = { from: string; memo: Memo };
 
 type TidyPanelProps = {
@@ -48,8 +51,8 @@ type TidyPanelProps = {
    * With a `change`, the parent must:
    * - replace the memo with the id of `change.memo` in its list, because the title may be new;
    * - give a draft whose base revision is `change.from` the new base `change.memo`, and drop its
-   *   conflict if it has one. That is safe, because the draft started from the same text. A draft
-   *   with another base stays as it is;
+   *   conflict if it has one. The draft started from the same text, or from the one that the user
+   *   had replaced, and then what they typed since wins. A draft with another base stays as it is;
    * - save that draft again if its save had failed with `conflict`. If a save from `change.from` is
    *   still on its way and fails with `conflict` later, the base has moved by then, so save again
    *   from the new base instead of showing a conflict.
@@ -176,6 +179,12 @@ function Panel(props: TidyPanelProps) {
       return { memo: answer.memo, outcome: undone(answer) };
     });
 
+  const applyText = (isTidied: boolean) =>
+    start(false, async (saved) => ({
+      memo: await applyTidiedText(id, saved, isTidied),
+      outcome: textUsed(isTidied),
+    }));
+
   function exclude(excluded: boolean) {
     const isTidying = run?.isTidy;
     const mark = async (saved: string) => ({
@@ -277,6 +286,16 @@ function Panel(props: TidyPanelProps) {
             ))}
           </ul>
         </div>
+      )}
+      {data?.body && !run?.isTidy && (
+        <TidiedText
+          // A new one for each tidy, which shows it at once.
+          key={`${outcome?.todos !== undefined} ${data.body.text}`}
+          body={data.body}
+          isNew={outcome?.todos !== undefined}
+          isBusy={isBusy}
+          onUse={applyText}
+        />
       )}
       {failure !== undefined && (
         <p className="notice" role="alert">
