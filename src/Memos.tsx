@@ -169,6 +169,7 @@ export function Memos(props: MemosProps) {
   /** What each memo was named when it was opened, until its file follows a new title. */
   const titles = useRef(new Map<string, { title: string; isNamed: boolean }>());
   /** Why a memo for a link was not made, and for which memo it was. */
+  const [hintPlace, setHintPlace] = useState<HTMLElement | null>(null);
   const [linkError, setLinkError] = useState<{ key: string; error: unknown }>();
   /** A new memo for a link gets the cursor below its title. */
   const wantsEnd = useRef(false);
@@ -711,6 +712,7 @@ export function Memos(props: MemosProps) {
             닫기
           </button>
         </header>
+        <div ref={setHintPlace} />
         {isReading ? (
           <NoteView
             // A new element for each memo, which takes the focus.
@@ -892,6 +894,7 @@ export function Memos(props: MemosProps) {
             memo={{ id: memo.id, revision: memo.revision, body: text }}
             beforeTidy={() => saveForTidy(key)}
             onChanged={showTidied}
+            hintPlace={hintPlace}
           />
         )}
         {backlinks.length > 0 && (

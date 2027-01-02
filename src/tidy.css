@@ -144,3 +144,20 @@
   text-decoration: underline dashed var(--text-secondary);
   text-underline-offset: 3px;
 }
+
+.body-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  margin-bottom: 8px;
+  padding: 4px 4px 4px 12px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+}
+
+@media (pointer: coarse) {
+  .body-hint button {
+    min-height: 44px;
+  }
+}
