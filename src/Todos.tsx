@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { errorCode } from "./errors.ts";
 import { formatDueDay } from "./dates.ts";
 import { whenText } from "./dayList.ts";
@@ -13,6 +13,7 @@ import {
   onKey,
   submitOnEnter,
 } from "./keys.ts";
+import { hasTexts, loadStored, store } from "./stored.ts";
 import { TaskEditor } from "./TaskEditor.tsx";
 import { GoalTaskNotices } from "./TodayGoalTasks.tsx";
 import { TodoError } from "./TodoError.tsx";
@@ -56,6 +57,22 @@ type Deleting = { todo: Todo; isBusy?: boolean; error?: unknown };
 
 const isTyped = ({ todo, title, due }: Draft) => title !== todo.title || due !== (todo.due ?? "");
 
+const isDraft = (value: unknown) =>
+  hasTexts("title", "due")(value) && hasTexts("id", "title")((value as { todo: unknown }).todo);
+
+/** The edits with text that was not saved when the app ended. */
+function loadDrafts(): Map<string, Draft> {
+  const isList = (value: unknown) => Array.isArray(value) && value.every(isDraft);
+  const drafts = loadStored<Draft[]>("todoEdits", isList) ?? [];
+  return new Map(drafts.map((draft) => [draft.todo.id, { ...draft, leavesFocus: true }]));
+}
+
+function storeDrafts(drafts: Map<string, Draft>) {
+  const typed = [...drafts.values()].filter(isTyped);
+  const kept = typed.map(({ todo, title, due }) => ({ todo, title, due }));
+  store("todoEdits", kept.length > 0 ? kept : undefined);
+}
+
 type TodosProps = {
   agenda: Agenda;
   /** The day of the list on screen. */
@@ -85,7 +102,8 @@ export function useTodoRows(props: TodosProps) {
   const [moved, setMoved] = useState<{ title: string; to: string }>();
   /** The item whose row takes the focus as soon as it is shown. A new object each time. */
   const [wanted, setWanted] = useState<{ key: string }>();
-  const [drafts, setDrafts] = useState(new Map<string, Draft>());
+  const [drafts, setDrafts] = useState(loadDrafts);
+  useLayoutEffect(() => storeDrafts(drafts), [drafts]);
   /** The todos that are being checked or deleted. */
   const [busy, setBusy] = useState(new Set<string>());
   // A second toggle or delete can arrive before the state above is rendered.
