@@ -316,9 +316,10 @@ impl TidyStore {
     }
 
     /// The suggestions that wait for the user's answer, oldest first. Of each memo, these are only
-    /// those of its newest tidy, and none that the user answered already in another one. Leaves
-    /// out what is over on `today`, the user's local date, and what is of a memo that is not there,
-    /// because it can come back from the trash. The failures are also those of the records and the
+    /// those of its newest tidy, and none that the user answered already, be it for another memo. Of
+    /// several that mean the same, only the newest one. Leaves out what is over on `today`, the
+    /// user's local date, and what is of a memo that is not there, because it can come back from the
+    /// trash. The failures are also those of the records and the
     /// memos, because an unreadable one can hide a suggestion.
     pub fn suggestions(&self, today: NaiveDate) -> Result<Loaded<Suggestion>, StorageError> {
         // Not in the middle of an apply or an undo.
@@ -347,8 +348,16 @@ impl TidyStore {
                 && !answered.iter().any(|other| other.is_same(suggestion))
         });
         open.sort_by_key(Suggestion::order);
+        // The newest one stays, because it is of the memo that the user has just tidied.
+        let mut shown: Vec<Suggestion> = Vec::new();
+        for suggestion in open.into_iter().rev() {
+            if !shown.iter().any(|other| other.is_same(&suggestion)) {
+                shown.push(suggestion);
+            }
+        }
+        shown.reverse();
         Ok(Loaded {
-            items: open,
+            items: shown,
             failures,
         })
     }
@@ -910,7 +919,7 @@ mod tests {
             &[event("치과", FRIDAY_15)],
             Some(goal("운동하기", None)),
         ));
-        let other = suggesting(&[event("치과", FRIDAY_15)], None);
+        let other = suggesting(&[event("회의", FRIDAY_15)], None);
         root.tidy
             .apply(&other, &root.memo("b.md"), later())
             .unwrap();
@@ -920,12 +929,12 @@ mod tests {
             &[event("이 치료", FRIDAY_15)],
             Some(goal("매주 헬스장 가기", None)),
         ));
-        assert_eq!(root.suggested(), ["이 치료", "매주 헬스장 가기", "치과"]);
+        assert_eq!(root.suggested(), ["이 치료", "매주 헬스장 가기", "회의"]);
 
         root.tidy.undo(second).unwrap();
-        assert_eq!(root.suggested(), ["치과", "운동하기", "치과"]);
+        assert_eq!(root.suggested(), ["치과", "운동하기", "회의"]);
         root.tidy(&suggesting(&[], None));
-        assert_eq!(root.suggested(), ["치과"]);
+        assert_eq!(root.suggested(), ["회의"]);
     }
 
     #[test]
@@ -968,6 +977,42 @@ mod tests {
                 root.tidy.undo(id).unwrap();
                 assert_eq!(root.suggested(), [""; 0]);
             }
+        }
+    }
+
+    #[test]
+    fn one_answer_counts_for_every_memo_that_says_the_same() {
+        let exam = |title| goal(title, Some("정보처리기사"));
+        for answer in [Answer::Accepted, Answer::Dismissed] {
+            let root = Root::new();
+            root.write("memos/a.md", MEMO);
+            root.write("memos/b.md", "---\nid: b\n---\nraw");
+            root.write("memos/c.md", "---\nid: c\n---\nraw");
+            let dentist = [event("치과", FRIDAY_15)];
+            root.tidy(&suggesting(&dentist, Some(exam("정보처리기사 따기"))));
+            let tidy = |name: &str, goal| {
+                let result = suggesting(&dentist, Some(goal));
+                root.tidy.apply(&result, &root.memo(name), later()).unwrap()
+            };
+            // Only those of the newer memo are shown while none has an answer.
+            let (_, second) = tidy("b.md", exam("자격증 취득"));
+            assert_eq!(root.suggested(), ["치과", "자격증 취득"]);
+            assert!(root.suggestions().iter().all(|s| s.memo_id() == "b"));
+            root.tidy.undo(second.id()).unwrap();
+            assert_eq!(root.suggested(), ["치과", "정보처리기사 따기"]);
+
+            tidy("b.md", exam("자격증 취득"));
+            root.answer("치과", answer);
+            root.answer("자격증 취득", answer);
+            assert_eq!(root.suggested(), [""; 0]);
+            // Neither does another memo bring them back, also once those memos are gone.
+            root.memos.trash(&root.memo("a.md"), later()).unwrap();
+            root.memos.trash(&root.memo("b.md"), later()).unwrap();
+            tidy("c.md", exam("정보처리기사 합격"));
+            assert_eq!(root.suggested(), [""; 0]);
+            // Another exam is something new.
+            tidy("c.md", goal("토익 900점", Some("토익")));
+            assert_eq!(root.suggested(), ["토익 900점"]);
         }
     }
 
