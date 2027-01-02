@@ -76,7 +76,11 @@ pub trait Assistant: Send + Sync {
             input: ai::input(memo, today, categories)?,
             memos: vec![memo.id().to_owned()],
         };
-        ai::parse_answer(&self.ask(ask, permission)?.answer, today)
+        let answer = self.ask(ask, permission)?.answer;
+        Ok(TidyResult {
+            text: ai::tidied_text(&answer, &memo.body),
+            ..ai::parse_answer(&answer, today)?
+        })
     }
 
     /// Has the AI search the web for what the goal needs, and plan it. Sends the goal and its tasks,
