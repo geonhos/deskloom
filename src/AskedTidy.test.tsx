@@ -1365,3 +1365,24 @@ test("the page of a result says where the memo went and why its text stayed", as
   expect(below()).toContain("본문은 고칠 곳이 없어 그대로 두었습니다.");
   expect(button("정리 취소")).toBeDefined();
 });
+
+test("an open memo says above its text that a tidied one waits, until the user has decided", async () => {
+  const body: TidiedBody = { original: "글", text: "## 치과\n", isUsed: false };
+  const tidyState = READS.tidy_state;
+  READS.tidy_state = (args) => ({ ...(tidyState(args) as object), body });
+  try {
+    await open();
+    await save("글");
+    await act(async () => find(".memo-list button")[0].click());
+    expect(find(".body-hint")).toHaveLength(1);
+    await click("전/후 비교 보기");
+    expect(document.activeElement!.textContent).toBe("본문 전/후 비교");
+
+    await click("접기");
+    await click("닫기");
+    await act(async () => find(".memo-list button")[0].click());
+    expect(find(".body-hint")).toEqual([]);
+  } finally {
+    READS.tidy_state = tidyState;
+  }
+});

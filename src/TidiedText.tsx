@@ -38,7 +38,7 @@ export function TidiedText({ id, body, comesIntoView, isBusy, onUse }: TidiedTex
 
   return (
     <section ref={part} className="tidied-text" aria-labelledby={title}>
-      <h3 id={title}>본문 전/후 비교</h3>
+      <h3 id={title} tabIndex={-1}>본문 전/후 비교</h3>
       <p className="detail">
         {isUsed
           ? "메모 본문이 AI가 다듬은 글로 바뀌어 있습니다."

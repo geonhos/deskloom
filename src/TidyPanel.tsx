@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type SyntheticEvent } from "react";
+import { createPortal } from "react-dom";
 import { errorCode } from "./errors.ts";
 import { Consent } from "./Consent.tsx";
 import { formatDate } from "./dates.ts";
+import { isBodyKept } from "./keptBodies.ts";
 import { ignoreHeldKey } from "./keys.ts";
 import type { Memo } from "./memos.ts";
 import {
@@ -60,6 +62,8 @@ type TidyPanelProps = {
    * Without a `change`, the parent must read the memos again and leave the drafts alone.
    */
   onChanged: (change?: MemoChange) => void;
+  /** Above the text, for the way to a tidied one, which a long memo or a phone hides. */
+  hintPlace?: HTMLElement | null;
 };
 
 const WITHDRAWN =
@@ -73,7 +77,8 @@ export function TidyPanel(props: TidyPanelProps) {
 }
 
 function Panel(props: TidyPanelProps) {
-  const { memo, beforeTidy, onChanged } = props;
+  const { memo, beforeTidy, onChanged, hintPlace } = props;
+  const panel = useRef<HTMLElement>(null);
   const { id, revision, body } = memo;
   const { data, error, reload } = useLoad(() => tidyState(id), revision);
   const { data: ai } = useLoad(aiState, 0);
@@ -241,7 +246,29 @@ function Panel(props: TidyPanelProps) {
   const failure = error ?? takenBack?.error ?? (isStopped ? undefined : outcome?.error);
 
   return (
-    <section className="tidy" aria-label="메모 정리">
+    <section ref={panel} className="tidy" aria-label="메모 정리">
+      {hintPlace &&
+        data?.body &&
+        !data.body.isUsed &&
+        !run?.isTidy &&
+        !isBodyKept(id, data.body.text) &&
+        createPortal(
+          <p className="body-hint">
+            AI가 다듬은 본문이 있습니다.
+            <button
+              type="button"
+              onKeyDown={ignoreHeldKey}
+              onClick={() => {
+                const title = panel.current!.querySelector<HTMLElement>(".tidied-text h3")!;
+                title.scrollIntoView({ block: "start" });
+                title.focus({ preventScroll: true });
+              }}
+            >
+              전/후 비교 보기
+            </button>
+          </p>,
+          hintPlace,
+        )}
       {(data?.category || data?.summary) && (
         <dl>
           {data.category && (

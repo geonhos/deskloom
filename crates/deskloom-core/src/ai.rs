@@ -42,8 +42,9 @@ YYYY-MM-DDTHH:MM in 24-hour local time if the memo states a time, otherwise only
 an hour without a.m. or p.m., take the one that is usual for such an appointment. `end` has the \
 same form, and is null unless the memo states an end or a length.
 - `folder`: where the memo belongs, for a collection of notes that is kept as in Obsidian. Exactly one \
-of `folders` if one fits. Otherwise a new one that other memos will fit into too, of one or two words, \
-such as \"건강\", or null if the memo fits nowhere.
+of `folders` if one fits the whole memo. Otherwise a new one without `/`, for a lasting part of life \
+that many memos will be about, such as \"건강\", \"일\" or \"집\". Null if only a passing errand or a one-off \
+list would be in it, or if the memo is about unrelated things: tags are enough for those.
 - `text`: the whole memo again, easier to read and to find, as Markdown. Fix typos and spacing, and \
 use paragraphs, lists and headings from `##` on where they help; one short line needs none. Keep every fact, name, number, day, web \
 address, `[[link]]`, `![[picture]]` and `#tag`, and the voice of the writer. Keep words such as \"내일\" as they \
