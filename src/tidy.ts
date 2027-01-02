@@ -13,6 +13,14 @@ export type TidyState = {
   canUndo: boolean;
   /** The user agreed that memos are sent to the AI. */
   consent: boolean;
+  body?: TidiedBody | null;
+};
+
+/** What the newest tidy made of the text of the memo. Gone once the user wrote another text. */
+export type TidiedBody = {
+  text: string;
+  /** The memo has it, and not the text from before any more. */
+  isUsed: boolean;
 };
 
 export type AddedTodo = {
@@ -27,6 +35,7 @@ export type Tidied = {
   category: string | null;
   summary: string | null;
   todos: AddedTodo[];
+  body?: TidiedBody | null;
 };
 
 export type Undone = {
@@ -44,6 +53,10 @@ export const tidyMemo = (id: string, revision: string) =>
 
 export const undoTidy = (id: string, revision: string) =>
   invoke<Undone>("undo_tidy", { id, revision });
+
+/** Gives the memo the text that the AI made, or the one from before. Resolves to the memo as it is now. */
+export const applyTidiedText = (id: string, revision: string, tidied: boolean) =>
+  invoke<Memo>("use_tidied_text", { id, revision, tidied });
 
 /** Resolves to the memo as it is now. An exclusion also stops a tidy that has the memo. */
 export const setExcludedFromAi = (id: string, revision: string, excluded: boolean) =>

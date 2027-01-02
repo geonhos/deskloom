@@ -41,8 +41,9 @@ export function areaOf(input: AreaInput): Area {
     return result?.todos ? suggestions.filter(({ memoId }) => memoId === page) : [];
   };
   /** Nothing is left to tell once all it suggested has its answer. */
-  const isSpent = ({ id, todos, hasSuggestions, error }: TidyResult) =>
+  const isSpent = ({ id, todos, hasSuggestions, body, error }: TidyResult) =>
     todos?.length === 0 &&
+    !body &&
     hasSuggestions === true &&
     error === undefined &&
     notedMemo !== id &&
@@ -71,7 +72,8 @@ export function areaOf(input: AreaInput): Area {
 }
 
 /** What to say if a tidy led to nothing that the page can list. */
-export function nothingText({ todos, hasSuggestions }: TidyResult, listed: Suggestion[]) {
+export function nothingText({ todos, hasSuggestions, body }: TidyResult, listed: Suggestion[]) {
+  if (body) return undefined;
   if (todos?.length !== 0 || listed.length > 0 || hasSuggestions) return undefined;
   // The suggestions could not be read, so there can be some.
   if (hasSuggestions === undefined) return "추가한 할 일은 없습니다.";

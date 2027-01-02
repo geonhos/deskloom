@@ -151,7 +151,13 @@ export function NoteView({ text, label = "메모 내용", onClose, ...actions }:
   const [error, setError] = useState<unknown>();
 
   useEffect(() => {
-    if (onClose) part.current?.focus();
+    if (!onClose) return;
+    const text = part.current!;
+    // The focus alone would show the start of a long text, and hide the title and the buttons above it.
+    text.focus({ preventScroll: true });
+    const page = text.closest(".editor") ?? text;
+    const { top } = page.getBoundingClientRect();
+    if (top < 0 || top > window.innerHeight / 2) page.scrollIntoView({ block: "start" });
   }, []);
 
   function openWeb(url: string) {

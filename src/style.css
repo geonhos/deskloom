@@ -362,6 +362,11 @@ p.notice[role="alert"],
   white-space: nowrap;
 }
 
+/* Below the notch of a phone when a long memo opens. */
+.editor {
+  scroll-margin-top: calc(env(safe-area-inset-top) + 8px);
+}
+
 .editor > header {
   align-items: center;
 }
