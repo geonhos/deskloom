@@ -358,3 +358,70 @@
     height: 44px;
   }
 }
+
+/* The page scrolls, and not the text in it. */
+.write textarea {
+  min-height: calc(14lh + 16px);
+  field-sizing: content;
+}
+
+.write {
+  display: flex;
+  flex-direction: column;
+}
+
+.edit-bar {
+  display: flex;
+  order: -1;
+  gap: 2px;
+  margin: -8px 0 8px -8px;
+  overflow-x: auto;
+}
+
+.edit-bar button {
+  flex: none;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+
+@media (pointer: coarse) {
+  .edit-bar button {
+    min-width: 44px;
+    height: 44px;
+    font-size: 15px;
+  }
+
+  .note input[type="checkbox"] {
+    width: 22px;
+    height: 22px;
+    vertical-align: -5px;
+  }
+
+  .note .task-list-item {
+    padding: 4px 0;
+  }
+}
+
+/* On a phone it stands above the keyboard or the tabs, as long as the text goes on below. */
+@media (pointer: coarse) and (max-width: 599px) {
+  .edit-bar {
+    position: sticky;
+    z-index: 1;
+    bottom: max(var(--keyboard, 0px), var(--tabs));
+    order: 0;
+    justify-content: space-between;
+    margin: 0 -24px;
+    padding: 2px 8px;
+    border-top: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+  }
+
+  [data-keyboard] .edit-bar {
+    bottom: var(--keyboard, 0px);
+  }
+
+  .write .link-picker {
+    bottom: calc(max(var(--keyboard, 0px), var(--tabs)) + 60px);
+  }
+}

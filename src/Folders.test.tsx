@@ -38,6 +38,7 @@ const QUIET: Record<string, unknown> = {
   search_files: {
     memos: { hits: [], total: 0, unreadable: 0, failed: false },
     todos: { hits: [], total: 0, unreadable: 0, failed: false },
+    goals: { hits: [], total: 0, unreadable: 0, failed: false },
   },
 };
 

@@ -12,10 +12,12 @@ import { errorCode } from "./errors.ts";
 import { formatDay, formatUpdated } from "./dates.ts";
 import { createdFromQuick, knownTextIn, settle, type Draft } from "./drafts.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
+import { EditBar, onLineBreak, onMarkdownKey } from "./EditBar.tsx";
 import { Folders } from "./Folders.tsx";
-import { foldersOf, isInFolder } from "./folders.ts";
+import { isInFolder, type Folder } from "./folders.ts";
 import { ignoreHeldKey, isDeleteKey, isSaveKey, onKey } from "./keys.ts";
-import { hasTag, sameTag, type NoteIndex } from "./links.ts";
+import { hasTag, type NoteIndex } from "./links.ts";
+import { previewOf } from "./markdown.ts";
 import {
   createMemo,
   deleteMemo,
@@ -25,13 +27,15 @@ import {
   nameByTitle,
   restoreMemo,
   saveMemo,
+  setMemoPinned,
+  setMemoTitle,
   titleOf,
   withFirst,
   type Memo,
   type MemoList,
 } from "./memos.ts";
 import { NoteView } from "./NoteView.tsx";
-import { Place } from "./Place.tsx";
+import { MemoTitle, Place } from "./Place.tsx";
 import { Tags } from "./Tags.tsx";
 import { TidyPanel, type MemoChange } from "./TidyPanel.tsx";
 import { runOf } from "./tidyRuns.ts";
@@ -61,6 +65,9 @@ const discarding = {
 /** The same as in Obsidian. */
 const isModeKey = (event: KeyboardEvent) =>
   event.code === "KeyE" && event.metaKey && !event.shiftKey && !event.altKey;
+
+/** On a phone, where a memo is mostly read, and the keyboard would hide half of it. */
+const readsFirst = () => window.matchMedia("(pointer: coarse)").matches;
 
 /** What keeps the text from its file, as far as the list tells. Each save checks the file itself. */
 function obstacleOf({ memo, saving }: Draft, list: MemoList | undefined) {
@@ -97,6 +104,12 @@ type MemosProps = {
   memos: Loaded<MemoList>;
   /** The links and tags of these memos. */
   index: NoteIndex;
+  /** All of them. */
+  folders: Folder[];
+  /** Only the memos in this folder and with this tag are in the list. */
+  folder: string | undefined;
+  tag: string | undefined;
+  onChoose: (chosen: { folder?: string; tag?: string }) => void;
   keptState: KeptState;
   /** A memo to open. A new object opens it again. */
   opened?: Pick<Memo, "id" | "revision" | "duplicateId">;
@@ -116,6 +129,7 @@ type MemosProps = {
 export function Memos(props: MemosProps) {
   const { version, memos: loaded, keptState, opened: asked, onChange, taken, onTaken } = props;
   const { onUntidied, onDeleted, tidiedRef, box, boxHold, isShown, summary, index } = props;
+  const { folders, folder, tag, onChoose } = props;
   const { data, error, reload, update: updateList } = loaded;
   const { kept, latest, setKept } = keptState;
   // What `data` is after the changes so far. A save can end between two renders.
@@ -146,11 +160,9 @@ export function Memos(props: MemosProps) {
   /** What search asked to open, if no file has it any more. */
   const [missing, setMissing] = useState<typeof asked>();
   /** The memos show as they read. Stays from one memo to the next, so that links can be followed. */
-  const [isReading, setIsReading] = useState(false);
+  const [isReading, setIsReading] = useState(readsFirst);
   /** The memos from which links were followed to the open one, with the last at the end. */
   const [trail, setTrail] = useState<string[]>([]);
-  const [chosenTag, setChosenTag] = useState<string>();
-  const [chosenFolder, setChosenFolder] = useState<string>();
   /** The memo whose file gets another place or name, or why it did not. */
   const [moving, setMoving] = useState<{ key: string; isBusy?: boolean; isTidying?: boolean; error?: unknown }>();
   /** What each memo was named when it was opened, until its file follows a new title. */
@@ -227,6 +239,7 @@ export function Memos(props: MemosProps) {
     dismissRefusal();
     // A new text box takes the focus by itself.
     wantsFocus.current = key === selected;
+    if (readsFirst()) setIsReading(true);
     setSelected(key);
     setMissing(undefined);
     // The list can be older than what was found.
@@ -257,10 +270,8 @@ export function Memos(props: MemosProps) {
   const orphans = [...drafts]
     .filter(([key]) => !listed.some((memo) => keyOf(memo) === key))
     .map(([, draft]) => draft.memo);
-  const rows = [...orphans, ...listed];
-  const tag = index.tags.find(({ name }) => chosenTag !== undefined && sameTag(name, chosenTag))?.name;
-  const folders = foldersOf(listed);
-  const folder = folders.find(({ path }) => path === chosenFolder)?.path;
+  const isPinned = (row: Memo) => row.isPinned === true;
+  const rows = [...orphans, ...listed.filter(isPinned), ...listed.filter((row) => !isPinned(row))];
   const hidden = listed.filter(
     (memo) =>
       keyOf(memo) !== selected &&
@@ -290,6 +301,7 @@ export function Memos(props: MemosProps) {
   /** Opens a memo from the list, from which no link leads back. */
   function open(key: string) {
     setTrail([]);
+    if (readsFirst()) setIsReading(true);
     setSelected(key);
     dismissRefusal();
   }
@@ -329,7 +341,7 @@ export function Memos(props: MemosProps) {
 
   /** Shows the memos with a tag, which a narrow window has no room for beside the open one. */
   function showTag(name: string) {
-    setChosenTag(name);
+    onChoose({ tag: name });
     if (window.matchMedia("(max-width: 759px)").matches) close();
   }
 
@@ -677,17 +689,17 @@ export function Memos(props: MemosProps) {
         )}
         <header>
           <h2 id="editor-title">{titleOf(memo.title, text)}</h2>
-          {!isReading && (
+          {item && !isDuplicate && !isConflict && (
             <button
               type="button"
               className="quiet"
-              title="[["
-              disabled={isBusy || (isDuplicate && !draft)}
-              // The text box keeps the focus and its cursor.
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={picker.start}
+              title="고정한 메모는 목록 맨 위에 둡니다."
+              aria-pressed={isPinned(item)}
+              disabled={isBusy || moving?.isBusy}
+              onKeyDown={ignoreHeldKey}
+              onClick={() => void relocate(key, ({ id, revision }) => setMemoPinned(id, revision, !isPinned(item)))}
             >
-              링크
+              {isPinned(item) ? "고정 해제" : "고정"}
             </button>
           )}
           <button type="button" className="quiet" title="⌘E" onKeyDown={ignoreHeldKey} onClick={switchMode}>
@@ -706,10 +718,11 @@ export function Memos(props: MemosProps) {
             onOpen={(other) => keyOf(other) !== key && follow(keyOf(other), key)}
             onCreate={(title) => void createFor(title, key, memo.folder)}
             onTag={showTag}
+            onEdit={isBusy || isDuplicate ? undefined : (text) => edit(key, memo, text)}
             onClose={close}
           />
         ) : (
-          <>
+          <div className="write">
             <textarea
               // A new element for each memo, so that undo does not reach into another one.
               key={key}
@@ -723,9 +736,10 @@ export function Memos(props: MemosProps) {
               onChange={(event) => {
                 picker.onInput();
                 edit(key, memo, event.target.value);
+                onLineBreak(event);
               }}
               onKeyDown={(event) => {
-                if (picker.onKeyDown(event)) return;
+                if (picker.onKeyDown(event) || onMarkdownKey(event)) return;
                 onKey(isSaveKey, trySave)(event);
                 onKey(({ key }) => key === "Escape", close)(event);
               }}
@@ -735,7 +749,21 @@ export function Memos(props: MemosProps) {
               }}
             />
             {picker.list}
-          </>
+            <EditBar
+              key={`bar ${key}`}
+              box={editorBox}
+              isDisabled={Boolean(isBusy || (isDuplicate && !draft))}
+              onLink={picker.start}
+            />
+          </div>
+        )}
+        {item?.title && !isDuplicate && !isConflict && (
+          <MemoTitle
+            key={`title ${key}`}
+            title={item.title}
+            isBusy={Boolean(isBusy || moving?.isBusy)}
+            onSet={(title) => void relocate(key, ({ id, revision }) => setMemoTitle(id, revision, title))}
+          />
         )}
         {item && !isDuplicate && !isConflict && (
           <Place
@@ -753,7 +781,7 @@ export function Memos(props: MemosProps) {
         {moving?.key === key && moving.error !== undefined && <ErrorNotice error={moving.error} />}
         {moving?.key === key && moving.isTidying && (
           <p className="notice" role="alert">
-            Claude가 이 메모를 정리하는 중이라 옮기거나 이름을 바꾸지 않았습니다. 끝난 뒤 다시 시도하십시오.
+            Claude가 이 메모를 정리하는 중이라 옮기거나 바꾸지 않았습니다. 끝난 뒤 다시 시도하십시오.
           </p>
         )}
         {linkError?.key === key && <ErrorNotice error={linkError.error} />}
@@ -961,8 +989,8 @@ export function Memos(props: MemosProps) {
         )}
         <div className={openEditor ? "memos editing" : "memos"}>
           <div className="memo-list">
-            <Folders folders={folders} chosen={folder} onChoose={setChosenFolder} />
-            <Tags tags={index.tags} chosen={tag} onChoose={setChosenTag} />
+            <Folders folders={folders} chosen={folder} onChoose={(folder) => onChoose({ folder })} />
+            <Tags tags={index.tags} chosen={tag} onChoose={(tag) => onChoose({ tag })} />
             {!data && error === undefined ? (
               <p role="status">메모를 불러오는 중입니다.</p>
             ) : rows.length === 0 ? (
@@ -972,6 +1000,7 @@ export function Memos(props: MemosProps) {
                 {shownRows.map((row) => {
                   const key = keyOf(row);
                   const unsaved = drafts.get(key);
+                  const preview = previewOf(row.title, row.body);
                   const isMarked =
                     unsaved && unsaved.saving === undefined && (key !== selected || isStuck(unsaved));
                   return (
@@ -984,7 +1013,9 @@ export function Memos(props: MemosProps) {
                         onClick={() => open(key)}
                       >
                         <span className="title">{titleOf(row.title, row.body)}</span>
+                        {preview && <span className="preview">{preview}</span>}
                         <span className="detail">
+                          {isPinned(row) && "고정 · "}
                           {formatUpdated(row.updatedAt)}
                           {row.folder && row.folder !== folder && ` · ${row.folder}`}
                           {isMarked && <span className="unsaved"> · 저장 안 함</span>}

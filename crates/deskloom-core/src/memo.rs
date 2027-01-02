@@ -31,6 +31,8 @@ pub struct Memo {
     pub category: Option<String>,
     pub summary: Option<String>,
     pub excluded_from_ai: bool,
+    /// The user keeps it at the top of the list.
+    pub is_pinned: bool,
     frontmatter: Frontmatter,
     /// The file's bytes when it was loaded or last saved, for conflict detection.
     disk_data: Vec<u8>,
@@ -141,6 +143,7 @@ impl Memo {
             category: frontmatter.get("category"),
             summary: frontmatter.get("summary"),
             excluded_from_ai: is_excluded(frontmatter.get("excludedFromAI")),
+            is_pinned: is_pinned(frontmatter.get("pinned")),
             frontmatter,
             disk_data: data,
         })
@@ -165,6 +168,9 @@ impl Memo {
         if is_excluded(frontmatter.get("excludedFromAI")) != self.excluded_from_ai {
             let value = self.excluded_from_ai.to_string();
             frontmatter.set("excludedFromAI", Some(&value));
+        }
+        if is_pinned(frontmatter.get("pinned")) != self.is_pinned {
+            frontmatter.set("pinned", self.is_pinned.then_some("true"));
         }
         frontmatter.render(&self.body).into_bytes()
     }
@@ -221,6 +227,11 @@ const SLASH: &str = "%2F";
 /// Anything other than a clear "no" excludes the memo.
 fn is_excluded(value: Option<String>) -> bool {
     value.is_some_and(|value| !["false", "no", "off"].contains(&value.to_lowercase().as_str()))
+}
+
+/// Only a clear "yes" pins the memo.
+fn is_pinned(value: Option<String>) -> bool {
+    value.is_some_and(|value| ["true", "yes", "on"].contains(&value.to_lowercase().as_str()))
 }
 
 /// Calls block on file access, so never make them on the UI thread.
@@ -426,6 +437,31 @@ impl MemoStore {
         storage::replace(&memo.path, &memo.disk_data, &data)?;
         memo.disk_data = data;
         Ok(memo)
+    }
+
+    /// Keeps the memo at the top of the list, or no longer. The updated time stays.
+    pub fn set_pinned(&self, memo: &Memo, is_pinned: bool) -> Result<Memo, StorageError> {
+        let memo = Memo {
+            is_pinned,
+            ..memo.clone()
+        };
+        self.save(&memo, memo.updated_at)
+    }
+
+    /// Gives the memo the title that the user typed, in place of the one from the AI. With a blank one,
+    /// the first line is the title again.
+    pub fn set_title(
+        &self,
+        memo: &Memo,
+        title: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Memo, StorageError> {
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        let memo = Memo {
+            title: Some(title).filter(|title| !title.is_empty()),
+            ..memo.clone()
+        };
+        self.save(&memo, now)
     }
 
     /// The memo as its file holds it, without unsaved changes. A conflict if the file changed after
@@ -1261,5 +1297,30 @@ mod tests {
         let error = root.store.move_to(&memo, "link/below").unwrap_err();
         assert_eq!(error.code, StorageErrorCode::OutsideRoot);
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_memo_is_pinned_without_a_change_of_its_time_and_titled_by_hand() {
+        let root = tempfile::tempdir().unwrap();
+        let store = MemoStore::new(root.path());
+        let (then, now) = ("2026-03-10T00:00:00Z", "2026-03-11T00:00:00Z");
+        let (then, now): (DateTime<Utc>, DateTime<Utc>) =
+            (then.parse().unwrap(), now.parse().unwrap());
+        let memo = store.create("first line", then).unwrap();
+        let plain = fs::read_to_string(memo.path()).unwrap();
+
+        let pinned = store.set_pinned(&memo, true).unwrap();
+        assert!(pinned.is_pinned);
+        assert_eq!(pinned.updated_at(), then);
+        assert_eq!(store.load().unwrap().items, std::slice::from_ref(&pinned));
+        assert!(store.set_pinned(&memo, false).is_err());
+        let memo = store.set_pinned(&pinned, false).unwrap();
+        assert_eq!(fs::read_to_string(memo.path()).unwrap(), plain);
+
+        let titled = store.set_title(&memo, " my\n title ", now).unwrap();
+        assert_eq!(titled.shown_title(), Some("my title"));
+        assert_eq!(titled.updated_at(), now);
+        let cleared = store.set_title(&titled, " ", now).unwrap();
+        assert_eq!(cleared.shown_title(), Some("first line"));
     }
 }

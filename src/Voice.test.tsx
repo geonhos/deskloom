@@ -37,7 +37,7 @@ const READS: Record<string, () => unknown> = {
   tidy_state: () => ({ category: null, summary: null, excluded: false, canUndo: false, consent: true }),
   voice_supported: () => supported,
   sync_status: () => null,
-  search_files: () => ({ memos: found(memos.map((memo) => ({ ...memo, snippet: memo.body, category: null }))), todos: found([]) }),
+  search_files: () => ({ memos: found(memos.map((memo) => ({ ...memo, snippet: memo.body, category: null }))), todos: found([]), goals: found([]) }),
 };
 const found = (hits: object[]) => ({ hits, total: hits.length, unreadable: 0, failed: false });
 

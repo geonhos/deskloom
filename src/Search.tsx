@@ -23,6 +23,8 @@ const inputOf = () => document.querySelector<HTMLInputElement>(".search input");
  */
 export function useSearch() {
   const [isSearching, setIsSearching] = useState(false);
+  /** Stays for the next time, because one result is often not the one that was looked for. */
+  const [query, setQuery] = useState("");
   const from = useRef<{ focus: Element | null; scroll: number }>(undefined);
   const isGoingBack = useRef(false);
 
@@ -66,12 +68,13 @@ export function useSearch() {
     window.scrollTo(0, from.current?.scroll ?? 0);
   }, [isSearching]);
 
-  return { isSearching, open, close, back };
+  return { isSearching, open, close, back, query, setQuery };
 }
 
 const NAMES = {
   memos: { title: "메모", object: "메모를" },
   todos: { title: "할 일", object: "할 일을" },
+  goals: { title: "목표", object: "목표를" },
 };
 
 type SectionProps<T> = {
@@ -144,23 +147,28 @@ type SearchProps = {
   /** What asks Claude the question in the box. */
   ask: (typed: string) => ReactNode;
   version: number;
+  query: string;
+  onQuery: (query: string) => void;
   onClose: () => void;
   onOpenMemo: (memo: MemoHit) => void;
   onOpenTodo: (id: string) => void;
+  onOpenGoal: (id: string) => void;
 };
 
-export function Search({ version, ask, onClose, onOpenMemo, onOpenTodo }: SearchProps) {
-  const [query, setQuery] = useState("");
+export function Search(props: SearchProps) {
+  const { version, query, onQuery, ask, onClose, onOpenMemo, onOpenTodo, onOpenGoal } = props;
   const files = useAnswer(searchFiles, query, version);
   const hasNothing =
     query.trim() &&
     files.isAnswered &&
     files.results &&
-    [files.results.memos, files.results.todos].every(({ total, failed }) => total === 0 && !failed);
+    [files.results.memos, files.results.todos, files.results.goals].every(({ total, failed }) => total === 0 && !failed);
 
   // Braces, because newer engines answer with a promise, which is no cleanup.
   useEffect(() => {
     window.scrollTo(0, 0);
+    // The first letter replaces the last search.
+    inputOf()?.select();
   }, []);
 
   // Arrow keys, because Tab can skip buttons on macOS.
@@ -194,15 +202,15 @@ export function Search({ version, ask, onClose, onOpenMemo, onOpenTodo }: Search
       <input
         autoFocus
         aria-label="검색어"
-        placeholder="메모, 할 일 검색"
+        placeholder="메모, 할 일, 목표 검색"
         enterKeyHint="search"
         value={query}
-        onChange={(event) => setQuery(event.target.value)}
+        onChange={(event) => onQuery(event.target.value)}
       />
       {ask(query)}
       {files.error !== undefined && (
         <div className="error" role="alert">
-          <p>메모와 할 일을 검색하지 못했습니다.</p>
+          <p>메모, 할 일, 목표를 검색하지 못했습니다.</p>
           <button type="button" onClick={files.reload}>
             다시 시도
           </button>
@@ -236,6 +244,15 @@ export function Search({ version, ask, onClose, onOpenMemo, onOpenTodo }: Search
                   .join(" · ")}
               </span>
             )}
+          </>
+        )}
+      </Results>
+      <Results kind="goals" group={files.results?.goals} onOpen={({ id }) => onOpenGoal(id)}>
+        {(goal) => (
+          <>
+            <span className="title">{goal.title}</span>
+            {goal.task && <span className="snippet">{goal.task}</span>}
+            <span className="detail">{formatDate(goal.end)}까지</span>
           </>
         )}
       </Results>
