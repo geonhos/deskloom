@@ -53,7 +53,7 @@ export const setExcludedFromAi = (id: string, revision: string, excluded: boolea
 export const setAiConsent = (consent: boolean) => invoke<null>("set_ai_consent", { consent });
 
 export type AiState = {
-  /** Whether this device can run Claude at all. */
+  /** Whether Claude can be reached: on this Mac, or on an iPhone or iPad through the sync. */
   available: boolean;
   /** The user agreed that memos are sent to the AI. */
   consent: boolean;
@@ -62,7 +62,7 @@ export type AiState = {
 export const aiState = () => invoke<AiState>("ai_state");
 
 const MESSAGES: Record<string, string> = {
-  notAvailable: "이 기기에서는 정리할 수 없습니다. Mac에서 정리하십시오.",
+  notAvailable: "iCloud 연동이 꺼져 있어 Mac에 요청할 수 없습니다. ‘메모’ 화면 아래에서 연동을 켠 뒤 다시 시도하십시오.",
   noConsent: "AI 전송에 동의하지 않은 상태라 정리하지 않았습니다. ‘AI 정리’를 다시 누른 뒤 동의하십시오.",
   excluded:
     "AI에 보내지 않는 메모입니다. 정리하려면 ‘더 보기’에서 ‘AI에 보내지 않기’를 해제하십시오.",

@@ -6,6 +6,7 @@ import { ErrorNotice } from "./ErrorNotice.tsx";
 import { isSaveKey, mayMoveFocus, onKey } from "./keys.ts";
 import type { NoteIndex } from "./links.ts";
 import { createMemo, type Memo } from "./memos.ts";
+import { onSyncChange } from "./syncStatus.ts";
 import { aiState, setAiConsent } from "./tidy.ts";
 import type { BoxHold } from "./useBoxAway.ts";
 import { useKeyboardInset } from "./useKeyboardInset.ts";
@@ -31,7 +32,12 @@ export function QuickWrite(props: QuickWriteProps) {
   const [error, setError] = useState<unknown>();
   /** The text that the user wants to send, but without the consent. */
   const [asked, setAsked] = useState<string>();
-  const { data: ai } = useLoad(aiState, 0);
+  const { data: ai, reload: reloadAi } = useLoad(aiState, 0);
+  // An iPhone reaches the AI only through the sync.
+  useEffect(() => {
+    const unlisten = onSyncChange(() => void reloadAi());
+    return () => void unlisten.then((stop) => stop());
+  }, [reloadAi]);
   // A second Cmd+Enter can arrive before the state above is rendered.
   const inFlight = useRef(false);
   const part = useRef<HTMLDivElement>(null);

@@ -2,6 +2,7 @@
 //! finds exam dates and answers questions about the memos, and the rules of a voice recording. Knows nothing about Tauri or Apple frameworks.
 
 pub mod ai;
+pub mod assistant;
 #[cfg(not(target_os = "ios"))]
 pub mod claude;
 pub mod exam_ai;

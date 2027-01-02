@@ -4,7 +4,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use deskloom_core::ai::{AiError, Permission};
+use deskloom_core::ai::{AiError, Both, Permission};
+use deskloom_core::assistant::SharedAssistant;
 use deskloom_core::gate::AiGate;
 use deskloom_core::memo::MemoStore;
 use deskloom_core::note_ai::{NoteAnswer, NoteQuestion};
@@ -19,18 +20,8 @@ use crate::todo_commands::Clock;
 type AskAi =
     Arc<dyn Fn(&NoteQuestion, &dyn Permission) -> Result<NoteAnswer, AiError> + Send + Sync>;
 
-#[cfg(not(target_os = "ios"))]
-fn claude() -> Option<AskAi> {
-    use deskloom_core::claude::ClaudeCli;
-    Some(Arc::new(|question, permission| {
-        ClaudeCli::find()?.ask_notes(question, permission)
-    }))
-}
-
-/// iOS cannot start the CLI.
-#[cfg(target_os = "ios")]
-fn claude() -> Option<AskAi> {
-    None
+fn ask_with(assistant: SharedAssistant) -> AskAi {
+    Arc::new(move |question, permission| assistant.ask_notes(question, permission))
 }
 
 /// Sends the question and the memos that may be sent, or those of them that it is about. Only for a
@@ -91,21 +82,6 @@ pub async fn cancel_question(
     Ok(())
 }
 
-/// Lasts as long as both do.
-struct Both<'a>(&'a dyn Permission, &'a dyn Permission);
-
-impl Permission for Both<'_> {
-    fn send(&self, start: &mut dyn FnMut()) -> Result<(), AiError> {
-        let mut inner = Ok(());
-        self.0.send(&mut || inner = self.1.send(start))?;
-        inner
-    }
-
-    fn check(&self) -> Result<(), AiError> {
-        self.0.check().and_then(|()| self.1.check())
-    }
-}
-
 /// Clones share the calls.
 #[derive(Clone)]
 pub struct NoteSearch {
@@ -118,8 +94,8 @@ pub struct NoteSearch {
 
 impl NoteSearch {
     /// `gate` is the one of the tidies, so that the user takes back both at once.
-    pub fn new(root: impl AsRef<Path>, gate: AiGate) -> Self {
-        Self::with(root, gate, claude())
+    pub fn new(root: impl AsRef<Path>, gate: AiGate, assistant: SharedAssistant) -> Self {
+        Self::with(root, gate, Some(ask_with(assistant)))
     }
 
     fn with(root: impl AsRef<Path>, gate: AiGate, ask: Option<AskAi>) -> Self {

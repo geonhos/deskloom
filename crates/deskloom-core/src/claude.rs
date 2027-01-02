@@ -13,18 +13,14 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chrono::NaiveDate;
 use rustix::process::{kill_process_group, Pid, Signal};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tempfile::TempDir;
 
 use crate::ai::{self, AiError, Permission};
-use crate::exam_ai::{self, ExamDates, ExamRequest};
-use crate::goal_ai::{self, PlanRequest, ProposedPlan};
-use crate::memo::Memo;
-use crate::note_ai::{self, NoteAnswer, NoteQuestion};
-use crate::tidy::TidyResult;
+use crate::assistant::{Answer, Ask, Assistant, Kind};
+use crate::{exam_ai, goal_ai, note_ai};
 
 /// An alias of the CLI for its newest model of this family.
 pub const DEFAULT_MODEL: &str = "sonnet";
@@ -119,84 +115,6 @@ impl ClaudeCli {
             .ok_or(AiError::CliNotInstalled)
     }
 
-    /// Sends the memo's body and `categories` to Anthropic, if `permission` still allows that when
-    /// the login is checked. The call and its processes end soon after the permission does. `today`
-    /// is the user's local date.
-    ///
-    /// Refuses a memo that is excluded from AI or blank before it starts anything. That is decided
-    /// by `memo` as given, so pass one that was just loaded.
-    pub fn tidy(
-        &self,
-        memo: &Memo,
-        today: NaiveDate,
-        categories: &[String],
-        permission: &dyn Permission,
-    ) -> Result<TidyResult, AiError> {
-        let input = ai::input(memo, today, categories)?;
-        let schema = ai::schema();
-        let (status, output) =
-            self.run(Tools::None, ai::INSTRUCTIONS, &schema, input, permission)?;
-        ai::parse_answer(&answer(status, &output)?, today)
-    }
-
-    /// Has Claude search the web for what the goal needs, and plan it. Sends the goal and its tasks
-    /// to Anthropic like [`Self::tidy`], and Claude can put them into searches. Saves nothing.
-    pub fn plan_goal(
-        &self,
-        request: &PlanRequest,
-        permission: &dyn Permission,
-    ) -> Result<ProposedPlan, AiError> {
-        let input = request.input().to_owned();
-        let schema = goal_ai::schema();
-        let (status, output) = self.run(
-            Tools::Web,
-            goal_ai::INSTRUCTIONS,
-            &schema,
-            input,
-            permission,
-        )?;
-        let (answer, pages) = web_answer(status, &output)?;
-        request.parse_answer(&answer, &pages)
-    }
-
-    /// Has Claude search the web for the dates of an exam. Sends the name of the exam and the day
-    /// to Anthropic like [`Self::tidy`], and Claude can put them into searches. Saves nothing.
-    pub fn find_exam_dates(
-        &self,
-        request: &ExamRequest,
-        permission: &dyn Permission,
-    ) -> Result<ExamDates, AiError> {
-        let input = request.input().to_owned();
-        let schema = exam_ai::schema();
-        let (status, output) = self.run(
-            Tools::Web,
-            exam_ai::INSTRUCTIONS,
-            &schema,
-            input,
-            permission,
-        )?;
-        let (answer, pages) = web_answer(status, &output)?;
-        request.parse_answer(&answer, &pages)
-    }
-
-    /// Sends the memos of the question to Anthropic like [`Self::tidy`]. Saves nothing.
-    pub fn ask_notes(
-        &self,
-        question: &NoteQuestion,
-        permission: &dyn Permission,
-    ) -> Result<NoteAnswer, AiError> {
-        let input = question.input().to_owned();
-        let schema = note_ai::schema();
-        let (status, output) = self.run(
-            Tools::None,
-            note_ai::INSTRUCTIONS,
-            &schema,
-            input,
-            permission,
-        )?;
-        question.parse_answer(&answer(status, &output)?)
-    }
-
     /// One whole call, with every check before it. Returns what the CLI printed: one JSON object, or
     /// with [`Tools::Web`] one on each line. Text of the user belongs only in `input`, because other
     /// processes may see `instructions` and `schema`.
@@ -279,6 +197,33 @@ impl ClaudeCli {
             .envs(kept)
             .envs(fixed);
         command
+    }
+}
+
+impl Assistant for ClaudeCli {
+    fn ask(&self, ask: Ask, permission: &dyn Permission) -> Result<Answer, AiError> {
+        let (tools, instructions, schema) = match ask.kind {
+            Kind::Tidy => (Tools::None, ai::INSTRUCTIONS, ai::schema()),
+            Kind::Notes => (Tools::None, note_ai::INSTRUCTIONS, note_ai::schema()),
+            Kind::Goal => (Tools::Web, goal_ai::INSTRUCTIONS, goal_ai::schema()),
+            Kind::Exam => (Tools::Web, exam_ai::INSTRUCTIONS, exam_ai::schema()),
+        };
+        let (status, output) = self.run(tools, instructions, &schema, ask.input, permission)?;
+        let (answer, pages) = match tools {
+            Tools::None => (answer(status, &output)?, Vec::new()),
+            Tools::Web => web_answer(status, &output)?,
+        };
+        Ok(Answer { answer, pages })
+    }
+}
+
+/// The CLI wherever it is at the time of the call, because the user can install it while the app runs.
+#[derive(Debug, Clone, Copy)]
+pub struct InstalledClaude;
+
+impl Assistant for InstalledClaude {
+    fn ask(&self, ask: Ask, permission: &dyn Permission) -> Result<Answer, AiError> {
+        ClaudeCli::find()?.ask(ask, permission)
     }
 }
 
@@ -554,9 +499,13 @@ mod tests {
 
     use super::*;
     use crate::ai::Cancellable;
+    use crate::exam_ai::{ExamDates, ExamRequest};
     use crate::gate::AiGate;
     use crate::goal::{GoalDetails, NewTask};
-    use crate::memo::MemoStore;
+    use crate::goal_ai::{PlanRequest, ProposedPlan};
+    use crate::memo::{Memo, MemoStore};
+    use crate::note_ai::NoteQuestion;
+    use crate::tidy::TidyResult;
     use crate::todo::Day;
     use crate::web::WebSource;
 

@@ -9,6 +9,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use super::relay::{Files, Relay};
 use super::{Cloud, Sync, SyncError};
 use crate::storage::{self, StorageError};
 
@@ -102,6 +103,7 @@ pub struct SyncService {
     drive: Arc<dyn Drive>,
     shared: Arc<Mutex<Shared>>,
     wake: Arc<Condvar>,
+    pub(super) relay: Arc<Relay>,
 }
 
 impl SyncService {
@@ -112,6 +114,7 @@ impl SyncService {
             drive,
             shared: Arc::default(),
             wake: Arc::default(),
+            relay: Arc::default(),
         };
         service.lock().status.is_on = service.choice().is_some();
         service
@@ -170,7 +173,7 @@ impl SyncService {
         }
     }
 
-    fn step(
+    pub(super) fn step(
         &self,
         worker: &mut Worker,
         now: DateTime<Utc>,
@@ -179,6 +182,7 @@ impl SyncService {
     ) {
         let Some(choice) = self.choice() else {
             worker.open = None;
+            self.stop_helping();
             return;
         };
         let result = self.pass(worker, &choice, now, watch);
@@ -243,15 +247,20 @@ impl SyncService {
         };
         if is_new {
             sync.publish_all();
+            worker.files = Files::default();
         }
         let cloud = self.drive.cloud(&place);
-        sync.pass(cloud.as_ref(), now).map_err(|error| {
+        let outcome = sync.pass(cloud.as_ref(), now).map_err(|error| {
             // The folder can have moved, or the access can have ended.
             worker.open = None;
             // What is in memory can be ahead of what was saved.
             worker.sync = None;
             problem_of(error)
-        })
+        })?;
+        if let Some(sync) = &worker.sync {
+            self.relay_questions(&mut worker.files, sync, cloud.as_ref(), now);
+        }
+        Ok(outcome)
     }
 
     fn choice(&self) -> Option<Place> {
@@ -273,10 +282,11 @@ impl SyncService {
 }
 
 #[derive(Default)]
-struct Worker {
+pub(super) struct Worker {
     sync: Option<Sync>,
     /// The token it was opened with, and the folder.
     open: Option<(String, Place)>,
+    files: Files,
 }
 
 fn problem_of(error: SyncError) -> Problem {

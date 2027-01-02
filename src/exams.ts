@@ -37,7 +37,7 @@ export const cancelExamSearch = (requestId: string) =>
 
 const MESSAGES: Record<string, string> = {
   emptyTitle: "시험 이름을 적으십시오.",
-  notAvailable: "이 기기에서는 시험 일정을 찾을 수 없습니다. Mac에서 찾으십시오.",
+  notAvailable: "iCloud 연동이 꺼져 있어 Mac에 요청할 수 없습니다. ‘메모’ 화면 아래에서 연동을 켠 뒤 다시 시도하십시오.",
 };
 
 export const examMessage = (error: unknown) =>

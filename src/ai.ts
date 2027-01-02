@@ -11,5 +11,9 @@ export const AI_MESSAGES: Record<string, string> = {
   timeout: "Claude가 제때 답하지 않아 중단했습니다. 잠시 뒤 다시 시도하십시오.",
   cliFailed:
     "Claude Code에서 오류가 났습니다. 터미널에서 claude가 실행되는지 확인한 뒤 다시 시도하십시오.",
+  noHelper:
+    "Mac이 요청을 받지 않았습니다. Mac이 켜져 있고 deskloom이 열려 있는지, 그 Mac에서 iCloud 연동이 켜져 있는지 확인한 뒤 다시 시도하십시오.",
+  helperNoConsent:
+    "Mac에서 메모를 Claude에 보내는 데 동의하지 않아 보내지 않았습니다. Mac의 deskloom에서 ‘AI 정리’를 한 번 눌러 동의한 뒤 다시 시도하십시오.",
   unusableAnswer: "Claude의 답을 쓸 수 없어 반영하지 않았습니다. 다시 시도하십시오.",
 };
