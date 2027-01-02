@@ -82,6 +82,8 @@ beforeEach(() => {
       case "set_ai_consent":
         state.consent = (args as { consent: boolean }).consent;
         return null;
+      case "read_picture":
+        return new ArrayBuffer(0);
       case "tidy_memo":
         state = { ...state, category: "건강", summary: "내일 치과에 간다.", canUndo: true, body: newBody };
         return { memo: text(id, "tidied"), category: state.category, summary: state.summary, todos };
@@ -522,6 +524,14 @@ test("where Claude cannot run nothing can be sent, but the rest of the panel sta
   expect(calls.at(-1)).toEqual(["set_excluded_from_ai", { id, revision: "saved", excluded: true }]);
   await click("정리 취소");
   expect(calls.map(([command]) => command)).toEqual(["set_excluded_from_ai", "undo_tidy"]);
+});
+
+test("the preview of a tidied text shows its pictures", async () => {
+  newBody = { text: "바다\n\n![[20260310-1a2b3c4d.jpg]]", isUsed: false };
+  await open();
+  await click("AI 정리");
+  expect(calls).toContainEqual(["read_picture", { name: "20260310-1a2b3c4d.jpg" }]);
+  expect(document.querySelector(".preview")!.textContent).not.toContain("[[");
 });
 
 test("a tidied text is shown first, replaces the memo's on a press, and can go back", async () => {

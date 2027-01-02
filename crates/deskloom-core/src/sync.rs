@@ -11,6 +11,7 @@
 //! does that.
 
 mod merge;
+mod pictures;
 pub mod relay;
 pub mod service;
 
@@ -27,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
+use crate::picture::PictureStore;
 use crate::storage::{self, StorageError, StorageErrorCode};
 
 /// The folders of the root that hold files of the user, and the extensions of those files. The
@@ -312,8 +314,13 @@ impl Sync {
 
         let before = self.state.clone();
         outcome.failed += self.publish(cloud, &listed);
-        self.listed = listed;
         self.keep(&before)?;
+
+        let store = PictureStore::new(&self.root);
+        if pictures::exchange(&store, &self.state.device, cloud, &listed, &mut outcome).is_err() {
+            outcome.failed += 1;
+        }
+        self.listed = listed;
         Ok(outcome)
     }
 

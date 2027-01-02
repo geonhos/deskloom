@@ -7,6 +7,7 @@ import { ignoreHeldKey } from "./keys.ts";
 import { piecesOf, type NoteIndex } from "./links.ts";
 import { toggleTask } from "./markdown.ts";
 import type { Memo } from "./memos.ts";
+import { Picture } from "./Picture.tsx";
 import { openWebPage } from "./web.ts";
 import "./note.css";
 
@@ -22,7 +23,10 @@ function remarkNotes() {
         change(child);
         return [child];
       }
-      return piecesOf(child.value!).map(({ text, link, tag }): Node => {
+      return piecesOf(child.value!).map(({ text, link, tag, picture }): Node => {
+        if (picture) {
+          return { type: "emphasis", children: [], data: { hName: "span", hProperties: { dataPicture: picture } } };
+        }
         if (!link && tag === undefined) return { type: "text", value: text };
         const hProperties = link ? { dataNote: link.target } : { dataTag: tag };
         const children = [{ type: "text", value: link?.shown ?? text }];
@@ -114,7 +118,8 @@ const COMPONENTS: Components = {
   // Markdown has no others.
   input: ({ checked }) => <TaskBox isChecked={Boolean(checked)} />,
   span({ children, node }) {
-    const { dataNote, dataTag } = node?.properties ?? {};
+    const { dataNote, dataTag, dataPicture } = node?.properties ?? {};
+    if (dataPicture !== undefined) return <Picture name={String(dataPicture)} />;
     if (dataNote !== undefined) return <NoteButton target={String(dataNote)}>{children}</NoteButton>;
     if (dataTag !== undefined) return <TagButton tag={String(dataTag)}>{children}</TagButton>;
     return <span>{children}</span>;
@@ -145,7 +150,7 @@ type NoteViewProps = Actions & {
   onClose?: () => void;
 };
 
-/** A note as it reads, not as it is typed. HTML in it is shown as text, and no picture is loaded. */
+/** A note as it reads, not as it is typed. HTML in it is shown as text, and only the pictures of the app are loaded. */
 export function NoteView({ text, label = "메모 내용", onClose, ...actions }: NoteViewProps) {
   const part = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<unknown>();

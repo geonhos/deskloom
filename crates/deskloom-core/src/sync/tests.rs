@@ -560,3 +560,53 @@ fn a_copy_that_the_user_made_on_one_device_keeps_its_id() {
     setup.settle(&mut [&mut mac, &mut phone], 60);
     assert!(mac.files().values().all(|file| file == content));
 }
+
+#[test]
+fn pictures_go_to_every_device_as_they_are_and_only_once() {
+    let (setup, mut mac, mut phone) = (Setup::new(), Device::new(), Device::new());
+    let pictures = |device: &Device| PictureStore::new(device.root.path());
+    let added: Vec<_> = (0..6_u8)
+        .map(|number| {
+            let data = [b"\xff\xd8\xff".as_slice(), &[number, 0xfe]].concat();
+            (pictures(&mac).add(&data, at(0)).unwrap(), data)
+        })
+        .collect();
+    mac.write("memos/attachments/mine.jpg", "not one of the app");
+
+    setup.settle(&mut [&mut mac, &mut phone], 1);
+
+    for (name, data) in &added {
+        assert_eq!(
+            pictures(&phone).read(name).unwrap().as_ref(),
+            Some(data),
+            "{name}"
+        );
+    }
+    let in_cloud = || {
+        let files = setup.cloud.list().unwrap();
+        files
+            .iter()
+            .filter(|file| file.name.ends_with(".jpg"))
+            .count()
+    };
+    assert_eq!(in_cloud(), 6);
+    // It comes again, and no device loses it.
+    fs::remove_file(phone.path(&format!("memos/attachments/{}", added[0].0))).unwrap();
+    assert_eq!(setup.pass(&mut phone, 2).changed, 1);
+    assert_eq!(in_cloud(), 6);
+}
+
+#[test]
+fn a_damaged_picture_stops_nothing_else() {
+    let (setup, mut mac, mut phone) = (Setup::new(), Device::new(), Device::new());
+    mac.memos().create("맥", at(0)).unwrap();
+    setup.pass(&mut mac, 1);
+    let folder = setup.cloud.0.join(&mac.sync.state.device);
+    fs::write(folder.join("20260310-00000000.jpg"), "text").unwrap();
+    fs::write(folder.join("20260310-00000001.jpg"), b"\xff\xd8\xff\x00").unwrap();
+
+    let outcome = phone.sync.pass(&setup.cloud, at(1)).unwrap();
+
+    assert_eq!((outcome.changed, outcome.failed), (2, 1));
+    assert_eq!(phone.bodies(), ["맥"]);
+}

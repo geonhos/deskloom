@@ -425,3 +425,16 @@
     bottom: calc(max(var(--keyboard, 0px), var(--tabs)) + 60px);
   }
 }
+
+.picture {
+  display: block;
+  max-width: 100%;
+  max-height: 80vh;
+  margin: 8px 0;
+  border-radius: 6px;
+}
+
+span.picture {
+  height: 160px;
+  background: var(--bg-subtle);
+}

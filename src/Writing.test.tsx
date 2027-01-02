@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act } from "react";
+import { emit } from "@tauri-apps/api/event";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
@@ -32,6 +33,9 @@ const memo = (id: string, body: string, more: Partial<Memo> = {}): Memo => ({
 const goal = { id: "g", revision: "1", planToken: "1", title: "합격", end: "2099-12-24", tasks: [], weeks: [] };
 const group = (...hits: object[]) => ({ hits, total: hits.length, unreadable: 0, failed: false });
 
+/** The pictures on the device, by name. */
+let pictures: Record<string, number[]>;
+
 const QUIET: Record<string, unknown> = {
   ai_state: { available: false, consent: false },
   voice_supported: false,
@@ -50,6 +54,7 @@ beforeEach(async () => {
   localStorage.clear();
   calls = [];
   stuck = undefined;
+  pictures = {};
   memos = [
     memo("a", "장보기 #집\n- [ ] 우유\n- [x] 빵"),
     memo("b", "회의", { folder: "일" }),
@@ -66,6 +71,9 @@ beforeEach(async () => {
     (command, args) => {
       if (command in QUIET) return QUIET[command];
       if (command === "list_memos") return { memos: structuredClone(memos), unreadable: 0 };
+      if (command === "read_picture") {
+        return new Uint8Array(pictures[(args as { name: string }).name] ?? []).buffer;
+      }
       if (command === "list_trash") return { items: [...trash], unreadable: 0, discardIsFinal: true };
       const input = args as Record<string, string & boolean>;
       calls.push([command, input]);
@@ -238,4 +246,35 @@ test("a found goal opens, and the way back has the same search", async () => {
 
   await click(button("검색으로 돌아가기"));
   expect(all<HTMLInputElement>("[aria-label='검색어']")[0].value).toBe("합격");
+});
+
+test("a picture shows while the memo is read, as soon as it is on the device", async () => {
+  const name = "20260310-1a2b3c4d.jpg";
+  memos = [memo("p", `![[${name}]]\n바다 [[회의]]`), memo("b", "회의"), memo("q", `![[${name}]]`)];
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  // It gives no title, and is no link to a memo that is missing.
+  expect(rows()).toEqual(["바다 [[회의]]", "회의", "그림"]);
+  await click(row("바다"));
+  await click(button("읽기"));
+  expect(all(".note")[0].textContent).toContain("그림이 아직 이 기기에 없습니다.");
+  expect(all(".note .missing")).toEqual([]);
+
+  pictures[name] = [0xff, 0xd8, 0xff];
+  await act(async () => void (await emit("files-changed")));
+
+  expect(all<HTMLImageElement>(".note img")[0].src).toMatch(/^blob:/);
+});
+
+test("a file that is no picture is refused, and leaves the text alone", async () => {
+  await click(row("회의"));
+  vi.spyOn(HTMLImageElement.prototype, "decode").mockRejectedValue(new Error("no picture"));
+  const clipboardData = { files: [new File(["text"], "a.png", { type: "image/png" })], types: ["Files"] };
+  const paste = Object.assign(new Event("paste", { bubbles: true, cancelable: true }), { clipboardData });
+  await act(async () => void text().dispatchEvent(paste));
+
+  expect(paste.defaultPrevented).toBe(true);
+  expect(all("[role=alert]")[0].textContent).toContain("그림으로 읽을 수 없거나");
+  expect(text().value).toBe("회의");
+  expect(calls).toEqual([]);
+  vi.restoreAllMocks();
 });

@@ -13,6 +13,7 @@ pub mod goal_ai;
 pub mod local_time;
 pub mod memo;
 pub mod note_ai;
+pub mod picture;
 pub mod search;
 pub mod settings;
 pub mod storage;

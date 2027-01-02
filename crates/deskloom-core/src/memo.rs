@@ -14,6 +14,7 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::frontmatter::Frontmatter;
+use crate::picture::is_only_pictures;
 use crate::storage::{
     self, format_timestamp, parse_timestamp, LoadFailure, Loaded, StorageError, StorageErrorCode,
 };
@@ -616,8 +617,13 @@ fn is_same_name(one: &str, other: &str) -> bool {
 
 /// The first line with text, without the `#` of a heading. The front end shows titles the same way.
 fn first_line(body: &str) -> Option<&str> {
-    body.lines().map(heading_text).find(|text| !text.is_empty())
+    let mut lines = body.lines().map(heading_text);
+    let text = lines.find(|text| !text.is_empty() && !is_only_pictures(text));
+    text.or_else(|| (!body.trim().is_empty()).then_some(PICTURE))
 }
+
+/// The title of a memo that has only pictures.
+const PICTURE: &str = "그림";
 
 fn heading_text(line: &str) -> &str {
     let line = line.trim();
@@ -1322,5 +1328,13 @@ mod tests {
         assert_eq!(titled.updated_at(), now);
         let cleared = store.set_title(&titled, " ", now).unwrap();
         assert_eq!(cleared.shown_title(), Some("first line"));
+    }
+
+    #[test]
+    fn a_picture_gives_no_title() {
+        let picture = "![[20260310-1a2b3c4d.jpg]]";
+        assert_eq!(first_line(&format!("{picture}\n# 바다")), Some("바다"));
+        assert_eq!(first_line(picture), Some("그림"));
+        assert_eq!(first_line(" \n"), None);
     }
 }

@@ -69,8 +69,8 @@ impl Content {
         }
     }
 
-    /// Whether two tidies of one memo surely mean the same thing. An AI can use other words each time,
-    /// but showing something again is better than hiding something new.
+    /// Whether two tidies surely mean the same thing, also of two memos. An AI can use other words each
+    /// time, but showing something again is better than hiding something new.
     fn is_same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Event(one), Self::Event(other)) => one.is_same(other),
@@ -131,9 +131,10 @@ impl Suggestion {
         self.answer.map(|(answer, _)| answer)
     }
 
-    /// Whether both are of one memo and mean the same thing.
+    /// Whether both mean the same thing. One exam or visit is often in several memos, and one answer is
+    /// enough for all of them.
     pub(crate) fn is_same(&self, other: &Self) -> bool {
-        self.memo_id == other.memo_id && self.content.is_same(&other.content)
+        self.content.is_same(&other.content)
     }
 
     /// Oldest first, and of one tidy the events first, by their start.

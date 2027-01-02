@@ -1,4 +1,5 @@
 import { titleOf, type Memo } from "./memos.ts";
+import { isPictureName } from "./pictures.ts";
 
 // Links and tags as Obsidian writes them: `[[title]]`, `[[title#heading|shown]]` and `#tag`.
 
@@ -9,8 +10,8 @@ export type NoteLink = {
   shown: string;
 };
 
-/** A part of a text: plain text, a link or a tag. */
-export type Piece = { text: string; link?: NoteLink; tag?: string };
+/** A part of a text: plain text, a link, a tag or the name of a picture. */
+export type Piece = { text: string; link?: NoteLink; tag?: string; picture?: string };
 
 /** Another note with a link, and the line that it is on. */
 export type Backlink = { memo: Memo; line: string };
@@ -45,6 +46,11 @@ export function piecesOf(text: string): Piece[] {
     // `#1` is a number, not a tag.
     if (tag === undefined ? !title.trim() : /^[\p{N}_/-]+$/u.test(tag)) continue;
     if (match.index > end) pieces.push({ text: text.slice(end, match.index) });
+    if (whole.startsWith("!") && isPictureName(title.trim())) {
+      pieces.push({ text: whole, picture: title.trim() });
+      end = match.index + whole.length;
+      continue;
+    }
     const link = tag === undefined ? { target: title.trim(), shown: (shown ?? title + heading).trim() } : undefined;
     pieces.push({ text: whole, link, tag });
     end = match.index + whole.length;
@@ -80,7 +86,7 @@ function parse(body: string): Parsed {
   if (body.includes("[[") || body.includes("#")) {
     for (const line of withoutCode(body).split("\n")) {
       const pieces = piecesOf(line);
-      const shown = pieces.map(({ text, link }) => link?.shown ?? text).join("");
+      const shown = pieces.map(({ text, link, picture }) => (picture ? "" : (link?.shown ?? text))).join("");
       for (const { link, tag } of pieces) {
         if (link) links.push({ target: link.target, line: shown.trim() });
         if (tag !== undefined && !tags.some((other) => sameTag(other, tag))) tags.push(tag);
