@@ -4,11 +4,7 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>ko</string>
-	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>일정을 보여 주고 새 일정을 추가하기 위해 캘린더에 접근합니다.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>말한 내용을 메모로 받아 적기 위해 마이크를 사용합니다. 소리는 기기 안에서만 처리하며 저장하지 않습니다.</string>
-	<key>NSRemindersFullAccessUsageDescription</key>
-	<string>미리 알림을 보여 주고 새 미리 알림을 추가하기 위해 접근합니다.</string>
 </dict>
 </plist>

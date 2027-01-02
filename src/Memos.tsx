@@ -3,19 +3,26 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
-import { errorCode } from "./calendar.ts";
+import { errorCode } from "./errors.ts";
 import { formatDay, formatUpdated } from "./dates.ts";
 import { createdFromQuick, knownTextIn, settle, type Draft } from "./drafts.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
-import { isDeleteKey, isSaveKey, onKey } from "./keys.ts";
+import { Folders } from "./Folders.tsx";
+import { foldersOf, isInFolder } from "./folders.ts";
+import { ignoreHeldKey, isDeleteKey, isSaveKey, onKey } from "./keys.ts";
+import { hasTag, sameTag, type NoteIndex } from "./links.ts";
 import {
   createMemo,
   deleteMemo,
+  followTitle,
   listMemos,
+  moveMemo,
+  nameByTitle,
   restoreMemo,
   saveMemo,
   titleOf,
@@ -23,10 +30,15 @@ import {
   type Memo,
   type MemoList,
 } from "./memos.ts";
+import { NoteView } from "./NoteView.tsx";
+import { Place } from "./Place.tsx";
+import { Tags } from "./Tags.tsx";
 import { TidyPanel, type MemoChange } from "./TidyPanel.tsx";
+import { runOf } from "./tidyRuns.ts";
 import { Trash } from "./Trash.tsx";
 import { useBoxAway, type BoxHold } from "./useBoxAway.ts";
 import type { KeptState } from "./useKept.ts";
+import { useLinkPicker } from "./useLinkPicker.tsx";
 import type { Loaded } from "./useLoad.ts";
 
 const SAVE_DELAY_MS = 1000;
@@ -45,6 +57,10 @@ const discarding = {
   "data-discards": true,
   onMouseDown: (event: MouseEvent) => event.preventDefault(),
 };
+
+/** The same as in Obsidian. */
+const isModeKey = (event: KeyboardEvent) =>
+  event.code === "KeyE" && event.metaKey && !event.shiftKey && !event.altKey;
 
 /** What keeps the text from its file, as far as the list tells. Each save checks the file itself. */
 function obstacleOf({ memo, saving }: Draft, list: MemoList | undefined) {
@@ -79,6 +95,8 @@ type MemosProps = {
   summary: ReactNode;
   version: number;
   memos: Loaded<MemoList>;
+  /** The links and tags of these memos. */
+  index: NoteIndex;
   keptState: KeptState;
   /** A memo to open. A new object opens it again. */
   opened?: Pick<Memo, "id" | "revision" | "duplicateId">;
@@ -97,7 +115,7 @@ type MemosProps = {
 
 export function Memos(props: MemosProps) {
   const { version, memos: loaded, keptState, opened: asked, onChange, taken, onTaken } = props;
-  const { onUntidied, onDeleted, tidiedRef, box, boxHold, isShown, summary } = props;
+  const { onUntidied, onDeleted, tidiedRef, box, boxHold, isShown, summary, index } = props;
   const { data, error, reload, update: updateList } = loaded;
   const { kept, latest, setKept } = keptState;
   // What `data` is after the changes so far. A save can end between two renders.
@@ -114,6 +132,7 @@ export function Memos(props: MemosProps) {
   const [isTrashOpen, setIsTrashOpen] = useState(false);
   // One delete or undo at a time: the notice is about one memo.
   const isTrashBusy = useRef(false);
+  const isCreating = useRef(false);
   /** The last save of each memo. The next one waits for it. */
   const saves = useRef(new Map<string, Promise<Memo | undefined>>());
   const saveTimer = useRef<number>(undefined);
@@ -126,6 +145,20 @@ export function Memos(props: MemosProps) {
   const refocus = useRef<string>(undefined);
   /** What search asked to open, if no file has it any more. */
   const [missing, setMissing] = useState<typeof asked>();
+  /** The memos show as they read. Stays from one memo to the next, so that links can be followed. */
+  const [isReading, setIsReading] = useState(false);
+  /** The memos from which links were followed to the open one, with the last at the end. */
+  const [trail, setTrail] = useState<string[]>([]);
+  const [chosenTag, setChosenTag] = useState<string>();
+  const [chosenFolder, setChosenFolder] = useState<string>();
+  /** The memo whose file gets another place or name, or why it did not. */
+  const [moving, setMoving] = useState<{ key: string; isBusy?: boolean; isTidying?: boolean; error?: unknown }>();
+  /** What each memo was named when it was opened, until its file follows a new title. */
+  const titles = useRef(new Map<string, { title: string; isNamed: boolean }>());
+  /** Why a memo for a link was not made, and for which memo it was. */
+  const [linkError, setLinkError] = useState<{ key: string; error: unknown }>();
+  /** A new memo for a link gets the cursor below its title. */
+  const wantsEnd = useRef(false);
 
   useLayoutEffect(() => {
     list.current = data;
@@ -151,11 +184,16 @@ export function Memos(props: MemosProps) {
   useEffect(() => {
     const left = openKey.current;
     openKey.current = selected;
-    if (left !== selected) autosave(left);
+    if (left === selected) return;
+    autosave(left);
+    void takeTitle(left);
   }, [selected]);
 
   useEffect(() => {
-    const onBlur = () => autosave(openKey.current);
+    const onBlur = () => {
+      autosave(openKey.current);
+      void latestTakeTitle.current(openKey.current);
+    };
     window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("blur", onBlur);
@@ -165,6 +203,13 @@ export function Memos(props: MemosProps) {
 
   useEffect(() => {
     refocus.current = undefined;
+  });
+
+  const latestTakeTitle = useRef(takeTitle);
+  useEffect(() => {
+    latestTakeTitle.current = takeTitle;
+    if (selected === undefined || !item || titles.current.has(selected)) return;
+    titles.current.set(selected, { title: titleOf(item.title, item.body), isNamed: item.isNamedByTitle === true });
   });
 
   // The trash and the other view hide the text box, which does not always send it a blur event.
@@ -178,6 +223,7 @@ export function Memos(props: MemosProps) {
     if (!asked) return;
     const key = keyOf(asked);
     setIsTrashOpen(false);
+    setTrail([]);
     dismissRefusal();
     // A new text box takes the focus by itself.
     wantsFocus.current = key === selected;
@@ -212,6 +258,15 @@ export function Memos(props: MemosProps) {
     .filter(([key]) => !listed.some((memo) => keyOf(memo) === key))
     .map(([, draft]) => draft.memo);
   const rows = [...orphans, ...listed];
+  const tag = index.tags.find(({ name }) => chosenTag !== undefined && sameTag(name, chosenTag))?.name;
+  const folders = foldersOf(listed);
+  const folder = folders.find(({ path }) => path === chosenFolder)?.path;
+  const hidden = listed.filter(
+    (memo) =>
+      keyOf(memo) !== selected &&
+      ((tag !== undefined && !hasTag(index.tagsOf(memo), tag)) || (folder !== undefined && !isInFolder(memo, folder))),
+  );
+  const shownRows = rows.filter((row) => !hidden.includes(row));
 
   const draft = selected === undefined ? undefined : drafts.get(selected);
   const item = listed.find((memo) => keyOf(memo) === selected);
@@ -223,6 +278,61 @@ export function Memos(props: MemosProps) {
   const isGone = obstacle === "gone";
   const isChanged = obstacle === "changed";
 
+  const picker = useLinkPicker({ box: editorBox, text: draft?.text ?? memo?.body ?? "", index, self: memo });
+
+  useLayoutEffect(() => {
+    if (!wantsEnd.current || !editorBox.current) return;
+    wantsEnd.current = false;
+    const { length } = editorBox.current.value;
+    editorBox.current.setSelectionRange(length, length);
+  });
+
+  /** Opens a memo from the list, from which no link leads back. */
+  function open(key: string) {
+    setTrail([]);
+    setSelected(key);
+    dismissRefusal();
+  }
+
+  function follow(next: string, from: string) {
+    setTrail((trail) => [...trail, from]);
+    setSelected(next);
+    dismissRefusal();
+  }
+
+  function goBack() {
+    setSelected(trail.at(-1));
+    setTrail(trail.slice(0, -1));
+    dismissRefusal();
+  }
+
+  /** Makes the memo that a link leads to. */
+  async function createFor(title: string, from: string, folder?: string) {
+    if (isCreating.current) return;
+    isCreating.current = true;
+    setLinkError(undefined);
+    try {
+      const created = await createMemo(`# ${title}\n\n`, folder);
+      update(withFirst(created));
+      // The user can have gone to another memo.
+      if (openKey.current === from) {
+        wantsEnd.current = true;
+        setIsReading(false);
+        follow(created.id, from);
+      }
+      void reload();
+    } catch (error) {
+      setLinkError({ key: from, error });
+    }
+    isCreating.current = false;
+  }
+
+  /** Shows the memos with a tag, which a narrow window has no room for beside the open one. */
+  function showTag(name: string) {
+    setChosenTag(name);
+    if (window.matchMedia("(max-width: 759px)").matches) close();
+  }
+
   /** Takes the focus back when what was open closes. */
   const focusOnce = (key: string) => (node: HTMLButtonElement | null) => {
     if (refocus.current === key) node?.focus();
@@ -231,6 +341,7 @@ export function Memos(props: MemosProps) {
   function close() {
     refocus.current = selected;
     setSelected(undefined);
+    setTrail([]);
   }
 
   /** Whether no save of the text is running or about to start. */
@@ -273,6 +384,8 @@ export function Memos(props: MemosProps) {
   function dismissRefusal() {
     setDeleting((current) => (current?.isBusy ? current : undefined));
     setUnsent(undefined);
+    setLinkError(undefined);
+    setMoving((current) => (current?.isBusy ? current : undefined));
   }
 
   function edit(key: string, shown: Memo, text: string) {
@@ -429,6 +542,54 @@ export function Memos(props: MemosProps) {
     }
   }
 
+  /** Gives the file of a memo another place or name, because the user asked for it. */
+  async function relocate(key: string, action: (memo: Memo) => Promise<Memo>) {
+    if (moving?.isBusy) return;
+    // Its answer would not fit the file any more.
+    if (runOf(key)) return setMoving({ key, isTidying: true });
+    setMoving({ key, isBusy: true });
+    const saved = await saveForTidy(key);
+    if (!saved) return setMoving(undefined);
+    try {
+      showTidied({ from: saved.revision, memo: await action(saved) });
+      setMoving(undefined);
+    } catch (error) {
+      setMoving({ key, error });
+      void reload();
+    }
+  }
+
+  /**
+   * Has the file of a memo follow a title that the user changed. Not while they type, because each
+   * letter would rename it. Without a word if it fails, because nothing is lost: it is tried again when
+   * the memo is left the next time, and the old name still works.
+   */
+  async function takeTitle(key: string | undefined) {
+    const before = key === undefined ? undefined : titles.current.get(key);
+    if (key === undefined || !before) return;
+    titles.current.delete(key);
+    await saves.current.get(key);
+    // A tidy answers for the file as it is.
+    await runOf(key)?.outcome;
+    await saves.current.get(key);
+    const memo = storedMemo(key);
+    if (!memo || memo.duplicateId || latest.current.drafts.has(key)) {
+      // Still to do, but not for a memo that is gone.
+      if (memo) titles.current.set(key, before);
+      return;
+    }
+    if (titleOf(memo.title, memo.body) === before.title) return;
+    const other = index.find(before.title);
+    const isLinked = index.isLinked(before.title) && (!other || other.id === memo.id);
+    if (!before.isNamed && !isLinked) return;
+    try {
+      const named = await followTitle(memo.id, memo.revision, before.title, isLinked);
+      if (named.revision !== memo.revision) showTidied({ from: memo.revision, memo: named });
+    } catch {
+      titles.current.set(key, before);
+    }
+  }
+
   async function undoDelete(last: Deleted) {
     if (isTrashBusy.current) return;
     isTrashBusy.current = true;
@@ -490,37 +651,112 @@ export function Memos(props: MemosProps) {
     const tryDelete = () => {
       if (canDelete) void remove(key, memo);
     };
+    const switchMode = () => {
+      // The text box goes away, which does not always send it a blur event.
+      if (!isReading) autosave(key);
+      wantsFocus.current = isReading;
+      setIsReading(!isReading);
+    };
+    const backlinks = item ? index.backlinksOf(item) : [];
 
     return (
       <section
         className="editor"
         aria-labelledby="editor-title"
-        onKeyDown={onKey(isDeleteKey, tryDelete)}
+        onKeyDown={(event) => {
+          onKey(isDeleteKey, tryDelete)(event);
+          onKey(isModeKey, switchMode)(event);
+        }}
       >
+        {trail.length > 0 && (
+          <p className="way-back">
+            <button type="button" className="quiet" onKeyDown={ignoreHeldKey} onClick={goBack}>
+              이전 메모로
+            </button>
+          </p>
+        )}
         <header>
           <h2 id="editor-title">{titleOf(memo.title, text)}</h2>
+          {!isReading && (
+            <button
+              type="button"
+              className="quiet"
+              title="[["
+              disabled={isBusy || (isDuplicate && !draft)}
+              // The text box keeps the focus and its cursor.
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={picker.start}
+            >
+              링크
+            </button>
+          )}
+          <button type="button" className="quiet" title="⌘E" onKeyDown={ignoreHeldKey} onClick={switchMode}>
+            {isReading ? "쓰기" : "읽기"}
+          </button>
           <button type="button" onClick={close}>
             닫기
           </button>
         </header>
-        <textarea
-          // A new element for each memo, so that undo does not reach into another one.
-          key={key}
-          ref={editorBox}
-          aria-label="메모 본문"
-          autoFocus
-          rows={14}
-          value={text}
-          readOnly={isBusy || (isDuplicate && !draft)}
-          onChange={(event) => edit(key, memo, event.target.value)}
-          onKeyDown={(event) => {
-            onKey(isSaveKey, trySave)(event);
-            onKey(({ key }) => key === "Escape", close)(event);
-          }}
-          onBlur={({ relatedTarget }) => {
-            if (!relatedTarget?.matches("[data-discards]")) autosave(key);
-          }}
-        />
+        {isReading ? (
+          <NoteView
+            // A new element for each memo, which takes the focus.
+            key={key}
+            text={text}
+            index={index}
+            onOpen={(other) => keyOf(other) !== key && follow(keyOf(other), key)}
+            onCreate={(title) => void createFor(title, key, memo.folder)}
+            onTag={showTag}
+            onClose={close}
+          />
+        ) : (
+          <>
+            <textarea
+              // A new element for each memo, so that undo does not reach into another one.
+              key={key}
+              ref={editorBox}
+              aria-label="메모 본문"
+              autoFocus
+              rows={14}
+              value={text}
+              readOnly={isBusy || (isDuplicate && !draft)}
+              {...picker.props}
+              onChange={(event) => {
+                picker.onInput();
+                edit(key, memo, event.target.value);
+              }}
+              onKeyDown={(event) => {
+                if (picker.onKeyDown(event)) return;
+                onKey(isSaveKey, trySave)(event);
+                onKey(({ key }) => key === "Escape", close)(event);
+              }}
+              onBlur={({ relatedTarget }) => {
+                picker.onBlur();
+                if (!relatedTarget?.matches("[data-discards]")) autosave(key);
+              }}
+            />
+            {picker.list}
+          </>
+        )}
+        {item && !isDuplicate && !isConflict && (
+          <Place
+            key={`place ${key}`}
+            folder={memo.folder ?? ""}
+            folders={folders}
+            otherName={
+              draft || memo.isNamedByTitle !== false || titles.current.get(key)?.isNamed ? undefined : memo.name
+            }
+            isBusy={Boolean(isBusy || moving?.isBusy)}
+            onMove={(folder) => void relocate(key, ({ id, revision }) => moveMemo(id, revision, folder))}
+            onName={() => void relocate(key, ({ id, revision }) => nameByTitle(id, revision))}
+          />
+        )}
+        {moving?.key === key && moving.error !== undefined && <ErrorNotice error={moving.error} />}
+        {moving?.key === key && moving.isTidying && (
+          <p className="notice" role="alert">
+            Claude가 이 메모를 정리하는 중이라 옮기거나 이름을 바꾸지 않았습니다. 끝난 뒤 다시 시도하십시오.
+          </p>
+        )}
+        {linkError?.key === key && <ErrorNotice error={linkError.error} />}
         {isDuplicate && (
           <p className="notice">
             같은 ID를 가진 메모 파일이 여러 개라 여기에 저장할 수 없습니다. 필요 없는 메모를 삭제하십시오.
@@ -623,6 +859,21 @@ export function Memos(props: MemosProps) {
             onChanged={showTidied}
           />
         )}
+        {backlinks.length > 0 && (
+          <section className="backlinks" aria-labelledby="backlinks-title">
+            <h3 id="backlinks-title">이 메모를 링크한 메모 {backlinks.length}개</h3>
+            <ul>
+              {backlinks.map(({ memo: other, line }) => (
+                <li key={keyOf(other)}>
+                  <button type="button" onKeyDown={ignoreHeldKey} onClick={() => follow(keyOf(other), key)}>
+                    <span className="title">{titleOf(other.title, other.body)}</span>
+                    <span className="detail">{line}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
       </section>
     );
   }
@@ -710,13 +961,15 @@ export function Memos(props: MemosProps) {
         )}
         <div className={openEditor ? "memos editing" : "memos"}>
           <div className="memo-list">
+            <Folders folders={folders} chosen={folder} onChoose={setChosenFolder} />
+            <Tags tags={index.tags} chosen={tag} onChoose={setChosenTag} />
             {!data && error === undefined ? (
               <p role="status">메모를 불러오는 중입니다.</p>
             ) : rows.length === 0 ? (
               data && data.unreadable === 0 && <p>아직 메모가 없습니다. 위 칸에 첫 메모를 적어 보십시오.</p>
             ) : (
               <ul>
-                {rows.map((row) => {
+                {shownRows.map((row) => {
                   const key = keyOf(row);
                   const unsaved = drafts.get(key);
                   const isMarked =
@@ -728,14 +981,12 @@ export function Memos(props: MemosProps) {
                         tabIndex={0}
                         ref={focusOnce(key)}
                         aria-current={key === selected ? "true" : undefined}
-                        onClick={() => {
-                          setSelected(key);
-                          dismissRefusal();
-                        }}
+                        onClick={() => open(key)}
                       >
                         <span className="title">{titleOf(row.title, row.body)}</span>
                         <span className="detail">
                           {formatUpdated(row.updatedAt)}
+                          {row.folder && row.folder !== folder && ` · ${row.folder}`}
                           {isMarked && <span className="unsaved"> · 저장 안 함</span>}
                           {row.duplicateId && " · ID 중복"}
                         </span>

@@ -5,12 +5,14 @@ import "./consent.css";
 type ConsentProps = {
   onAgree: (event: SyntheticEvent) => void;
   onCancel: (event: SyntheticEvent) => void;
+  /** For a question about all memos, and not for a tidy. */
+  isQuestion?: boolean;
   /** What else there is to say. */
   children?: ReactNode;
 };
 
 /** Asked once, before the first memo is sent. */
-export function Consent({ onAgree, onCancel, children }: ConsentProps) {
+export function Consent({ onAgree, onCancel, isQuestion, children }: ConsentProps) {
   const id = useId();
   const question = useRef<HTMLDivElement>(null);
 
@@ -36,11 +38,14 @@ export function Consent({ onAgree, onCancel, children }: ConsentProps) {
       <h3 id={`${id}-title`}>메모를 Claude에 보내시겠습니까?</h3>
       <div id={`${id}-text`}>
         <p>
-          메모의 글, 사용 중인 분류 이름, 오늘 날짜를 이 Mac에 설치된 본인의 Claude Code로 Anthropic에
+          {isQuestion
+            ? "질문, 관련된 여러 메모의 제목과 글, 폴더 이름, 고친 날짜, 오늘 날짜를"
+            : "메모의 글, 사용 중인 분류 이름, 오늘 날짜를"}{" "}
+          이 Mac에 설치된 본인의 Claude Code로 Anthropic에
           보냅니다. Claude 구독을 사용하며 API는 사용하지 않습니다.
         </p>
         <p>
-          한 번 동의하면 다음부터는 묻지 않고, ‘AI 정리’나 ‘다시 시도’를 누를 때만 보냅니다. 동의는
+          한 번 동의하면 다음부터는 묻지 않고, ‘AI 정리’, ‘다시 시도’, ‘AI에 묻기’를 누를 때만 보냅니다. 동의는
           ‘메모’ 화면에서 메모를 열고 ‘더 보기’를 눌러 언제든지 철회할 수 있습니다. 메모마다 ‘AI에 보내지
           않기’도 선택할 수 있습니다.
         </p>
@@ -51,7 +56,7 @@ export function Consent({ onAgree, onCancel, children }: ConsentProps) {
           취소
         </button>
         <button type="button" className="primary" onClick={onAgree}>
-          동의하고 정리
+          {isQuestion ? "동의하고 묻기" : "동의하고 정리"}
         </button>
       </div>
     </div>

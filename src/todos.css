@@ -24,17 +24,6 @@
   font-size: 13px;
 }
 
-/* The form asks for the access already. */
-.todos:has(.add-entry .connect) > .connect.events {
-  display: none;
-}
-
-@media (max-width: 599px) {
-  .add-entry select.where {
-    flex-basis: 100%;
-  }
-}
-
 .todo-form {
   grid-template-columns: minmax(0, 1fr) auto auto;
 }
@@ -73,13 +62,11 @@
 
 /* A fill would start right at the text. */
 .item:hover:enabled,
-.event:hover:enabled,
 .goal-list button:hover:enabled {
   background: transparent;
 }
 
 .item:hover .title,
-.event:hover .title,
 .goal-list button:hover .title {
   color: var(--accent);
 }
@@ -130,10 +117,6 @@
   margin-right: auto;
 }
 
-.connect + .connect {
-  margin-top: 8px;
-}
-
 /* The list of a day: the time, the box of what can be done, the title and where it comes from. */
 .agenda .todos {
   --time: 112px;
@@ -142,16 +125,6 @@
 
 .agenda .untimed {
   --time: 0px;
-}
-
-.agenda .event {
-  grid-template-columns: var(--time) minmax(0, 1fr) auto;
-  column-gap: 0;
-  padding: 8px 0;
-}
-
-.agenda .event .title {
-  padding-left: var(--tick);
 }
 
 .agenda .todo > .time {
@@ -167,16 +140,12 @@
   align-items: baseline;
 }
 
-.agenda :is(.item .source, .event .detail) {
+.agenda .item .source {
   padding-left: 12px;
 }
 
 .time.overdue {
   color: var(--status-danger);
-}
-
-.agenda :is(.facts, .event-actions, .read-only) {
-  padding-left: calc(var(--time) + var(--tick));
 }
 
 .agenda .opened {
@@ -204,10 +173,6 @@
     --time: 64px;
   }
 
-  .agenda .event {
-    grid-template-columns: var(--time) minmax(0, 1fr);
-  }
-
   .agenda .item {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -216,11 +181,7 @@
     padding-left: 0;
   }
 
-  .agenda .event .detail {
-    padding-left: var(--tick);
-  }
-
-  .agenda :is(.facts, .event-actions, .read-only, .opened) {
+  .agenda .opened {
     padding-left: 0;
   }
 }

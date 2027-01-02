@@ -8,10 +8,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, NaiveDate, SubsecRound, Utc};
-use chrono_tz::Tz;
 use uuid::Uuid;
 
-use crate::calendar::{EventTime, LocalTime};
+use crate::local_time::{todo_title, LocalTime};
 use crate::storage::{
     self, format_timestamp, parse_timestamp, Loaded, StorageError, StorageErrorCode,
 };
@@ -29,11 +28,9 @@ pub struct SuggestedEvent {
 }
 
 impl SuggestedEvent {
-    /// How it goes into a calendar of a user in this time zone. Without an end, a timed one lasts for
-    /// an hour. `None` if the zone is unknown.
-    pub fn event_time(&self, zone: &str) -> Option<EventTime> {
-        let zone: Tz = zone.parse().ok()?;
-        Some(EventTime::local(self.start, self.end, Some(zone)))
+    /// The title of the todo that it becomes, whose day is that of `start`.
+    pub fn todo_title(&self) -> String {
+        todo_title(&self.title, self.start, self.end)
     }
 
     /// Whether both have the same start and title. A tidy never suggests two such events.

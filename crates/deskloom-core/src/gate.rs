@@ -1,13 +1,17 @@
 //! Decides whether a memo may go to an AI. The user can take that back while a call runs, so every
 //! decision and every change of it in this process waits for the same lock.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::slice;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::ai::{AiError, Permission};
+use uuid::Uuid;
+
 use crate::memo::{Memo, MemoStore};
+use crate::note_ai::excluded_ids;
 use crate::settings::SettingsStore;
 use crate::storage::StorageError;
 
@@ -27,8 +31,16 @@ pub struct AiGate {
     end_limit: Duration,
 }
 
-/// The ids of the memos that have a call, and why it must stop.
-type Calls = HashMap<String, Option<AiError>>;
+/// By the id of the memo, or by another one for a question about many.
+type Calls = HashMap<String, Running>;
+
+#[derive(Debug)]
+struct Running {
+    /// The ids of the memos that it has.
+    memos: HashSet<String>,
+    /// Why it must stop.
+    stop: Option<AiError>,
+}
 
 impl AiGate {
     pub fn new(root: impl AsRef<Path>) -> Self {
@@ -53,13 +65,15 @@ impl AiGate {
         let mut calls = self.lock();
         if !consent {
             // Before the file, so that they stop even if it cannot be written.
-            for stop in calls.values_mut() {
-                stop.get_or_insert(AiError::NoConsent);
+            for call in calls.values_mut() {
+                call.stop.get_or_insert(AiError::NoConsent);
             }
         }
         self.settings.set_ai_consent(consent)?;
         if !consent {
-            self.wait_for_end(calls, |calls| calls.values().any(Option::is_some));
+            self.wait_for_end(calls, |calls| {
+                calls.values().any(|call| call.stop.is_some())
+            });
         }
         Ok(())
     }
@@ -74,9 +88,14 @@ impl AiGate {
             memo.excluded_from_ai = excluded;
             memo = self.memos.save(&memo, memo.updated_at())?;
         }
-        if let Some(stop) = calls.get_mut(memo.id()).filter(|_| excluded) {
-            stop.get_or_insert(AiError::ExcludedFromAi);
-            self.wait_for_end(calls, |calls| matches!(calls.get(memo.id()), Some(Some(_))));
+        if excluded {
+            let has = |call: &Running| call.memos.contains(memo.id());
+            for call in calls.values_mut().filter(|call| has(call)) {
+                call.stop.get_or_insert(AiError::ExcludedFromAi);
+            }
+            self.wait_for_end(calls, |calls| {
+                calls.values().any(|call| has(call) && call.stop.is_some())
+            });
         }
         Ok(memo)
     }
@@ -99,15 +118,39 @@ impl AiGate {
     /// The call for `memo`, which must be asked before anything is sent. `None` if the memo has one
     /// already.
     pub fn start(&self, memo: &Memo) -> Option<AiCall<'_>> {
-        let mut calls = self.lock();
+        let calls = self.lock();
         if calls.contains_key(memo.id()) {
             return None;
         }
-        calls.insert(memo.id().to_owned(), None);
-        Some(AiCall {
+        let of = Subject::Memo(Box::new(memo.clone()));
+        Some(self.insert(calls, memo.id().to_owned(), slice::from_ref(memo), of))
+    }
+
+    /// The call for a question about these memos. Each of them can have another call too.
+    pub fn start_question(&self, memos: &[Memo]) -> AiCall<'_> {
+        let ids = memos.iter().map(|memo| memo.id().to_owned()).collect();
+        // No memo has this id, because it is new.
+        let key = Uuid::new_v4().to_string();
+        self.insert(self.lock(), key, memos, Subject::Question(ids))
+    }
+
+    fn insert(
+        &self,
+        mut calls: MutexGuard<'_, Calls>,
+        key: String,
+        memos: &[Memo],
+        subject: Subject,
+    ) -> AiCall<'_> {
+        let running = Running {
+            memos: memos.iter().map(|memo| memo.id().to_owned()).collect(),
+            stop: None,
+        };
+        calls.insert(key.clone(), running);
+        AiCall {
             gate: self,
-            memo: memo.clone(),
-        })
+            key,
+            subject,
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Calls> {
@@ -115,27 +158,43 @@ impl AiGate {
     }
 }
 
-/// One memo's call to an AI, until it is dropped.
+/// One call to an AI, until it is dropped.
 #[derive(Debug)]
 pub struct AiCall<'a> {
     gate: &'a AiGate,
-    memo: Memo,
+    key: String,
+    subject: Subject,
+}
+
+/// What a call is about.
+#[derive(Debug)]
+enum Subject {
+    Memo(Box<Memo>),
+    /// The ids of its memos.
+    Question(HashSet<String>),
 }
 
 impl AiCall<'_> {
     /// Runs `action` if the user still agrees and the memo's file is as it was loaded and not
-    /// excluded. Neither can change through the gate until `action` is done, so `action` must not
+    /// excluded. For a question it is enough that none of its memos is excluded. Neither can change through the gate until `action` is done, so `action` must not
     /// use the gate.
     pub fn while_allowed<T>(&self, action: impl FnOnce() -> T) -> Result<T, AiError> {
         let calls = self.gate.lock();
-        if let Some(Some(stop)) = calls.get(self.memo.id()) {
-            return Err(stop.clone());
+        if let Some(stop) = calls.get(&self.key).and_then(|call| call.stop.clone()) {
+            return Err(stop);
         }
         if !self.gate.has_consent() {
             return Err(AiError::NoConsent);
         }
-        let saved = self.gate.memos.saved(&self.memo);
-        if saved.map_err(|_| AiError::MemoChanged)?.excluded_from_ai {
+        let memos = &self.gate.memos;
+        let is_excluded = match &self.subject {
+            Subject::Memo(memo) => memos.saved(memo).map(|memo| memo.excluded_from_ai),
+            Subject::Question(ids) => memos.load().map(|now| {
+                let mut excluded = excluded_ids(&now.items).into_iter();
+                excluded.any(|id| ids.contains(id))
+            }),
+        };
+        if is_excluded.map_err(|_| AiError::MemoChanged)? {
             return Err(AiError::ExcludedFromAi);
         }
         Ok(action())
@@ -148,16 +207,15 @@ impl Permission for AiCall<'_> {
     }
 
     fn check(&self) -> Result<(), AiError> {
-        match self.gate.lock().get(self.memo.id()) {
-            Some(Some(stop)) => Err(stop.clone()),
-            _ => Ok(()),
-        }
+        let calls = self.gate.lock();
+        let stop = calls.get(&self.key).and_then(|call| call.stop.clone());
+        stop.map_or(Ok(()), Err)
     }
 }
 
 impl Drop for AiCall<'_> {
     fn drop(&mut self) {
-        self.gate.lock().remove(self.memo.id());
+        self.gate.lock().remove(&self.key);
         self.gate.ended.notify_all();
     }
 }
@@ -193,6 +251,28 @@ mod tests {
         assert_eq!(call.while_allowed(|| 1), Err(AiError::NoConsent));
         drop(call);
         assert_eq!(gate.start(&memo).unwrap().while_allowed(|| 1), Ok(1));
+    }
+
+    #[test]
+    fn a_question_ends_when_one_of_its_memos_is_excluded_but_not_when_one_is_edited() {
+        let (_root, gate, mut memo) = gate();
+        let now = "2026-03-10T00:00:00Z".parse().unwrap();
+        let other = gate.memos.create("b", now).unwrap();
+        let without = gate.start_question(slice::from_ref(&other));
+        let question = gate.start_question(&[memo.clone(), other]);
+        assert!(gate.start(&memo).is_some(), "a tidy can run beside it");
+        memo.body = "edited".into();
+        let memo = gate.memos.save(&memo, now).unwrap();
+        assert_eq!(question.while_allowed(|| 1), Ok(1));
+
+        gate.set_excluded(&memo, true).unwrap();
+        assert_eq!(question.check(), Err(AiError::ExcludedFromAi));
+        assert_eq!(without.while_allowed(|| 1), Ok(1));
+        // Also if another app did it.
+        let late = gate.start_question(&[memo]);
+        assert_eq!(late.while_allowed(|| 1), Err(AiError::ExcludedFromAi));
+        gate.set_consent(false).unwrap();
+        assert_eq!(without.check(), Err(AiError::NoConsent));
     }
 
     #[test]

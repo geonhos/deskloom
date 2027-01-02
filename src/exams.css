@@ -23,8 +23,7 @@
   margin-bottom: 8px;
 }
 
-.exam-name,
-.exam-calendar {
+.exam-name {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
@@ -33,10 +32,6 @@
 
 .exam-name {
   margin-bottom: 8px;
-}
-
-.exam-calendar .primary {
-  grid-column: 2;
 }
 
 .exam-wait {
@@ -119,24 +114,6 @@
 .exam-date p {
   color: var(--text-muted);
   font-size: 12px;
-}
-
-.exam-date .similar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.exam-date .similar p {
-  flex: 0 1 auto;
-  color: var(--text-primary);
-}
-
-.exam-date .similar button {
-  height: 28px;
-  font-size: 13px;
 }
 
 .exam-date .added {

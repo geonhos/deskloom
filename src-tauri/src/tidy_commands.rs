@@ -146,6 +146,11 @@ impl Tidier {
         }
     }
 
+    /// Decides for every call that sends memos.
+    pub fn gate(&self) -> AiGate {
+        self.gate.clone()
+    }
+
     fn ask(&self) -> Result<&AskAi, TidyFailure> {
         self.ask.as_ref().ok_or_else(|| {
             let message = "this device cannot run the AI CLI";
@@ -482,8 +487,6 @@ mod tests {
     use std::fs;
     use std::sync::{Mutex, OnceLock};
 
-    use deskloom_core::calendar::{Access, AccessStatus};
-    use deskloom_core::fake::FakeCalendar;
     use deskloom_core::tidy::NewTodo;
     use deskloom_core::todo::Day;
     use serde_json::{json, Value};
@@ -603,12 +606,7 @@ mod tests {
     }
 
     fn window(tidier: Tidier) -> WebviewWindow<MockRuntime> {
-        let access = Access {
-            events: AccessStatus::NotDetermined,
-            reminders: AccessStatus::NotDetermined,
-        };
-        let calendar = Arc::new(FakeCalendar::new(access, vec![]));
-        let app = crate::commands::register(mock_builder(), calendar)
+        let app = crate::commands::register(mock_builder())
             .manage(tidier.memos.clone())
             .manage(tidier)
             .build(mock_context(noop_assets()))

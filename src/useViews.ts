@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { opensKeyboard } from "./keys.ts";
 
 /** The screens, in the order of their tabs. */
-export const VIEWS = { memos: "메모", agenda: "일정", goals: "목표" };
+export const VIEWS = { memos: "메모", agenda: "할 일", goals: "목표" };
 
 export type View = keyof typeof VIEWS;
 

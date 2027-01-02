@@ -9,7 +9,7 @@ use chrono::{NaiveDate, NaiveTime, Timelike};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::calendar::LocalTime;
+use crate::local_time::LocalTime;
 use crate::memo::Memo;
 use crate::storage::parse_timestamp;
 use crate::suggestion::{title_key, SuggestedEvent, SuggestedGoal};
@@ -299,7 +299,7 @@ fn event(event: &Value, today: NaiveDate) -> Option<SuggestedEvent> {
                 // An end at midnight does not take up its day.
                 last.day = Day(last.day.0.pred_opt()?);
             }
-            // The calendar takes a time for both or for neither.
+            // A time is for both or for neither.
             (start.time, last.time) = (None, None);
         }
     }

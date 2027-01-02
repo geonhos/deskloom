@@ -156,9 +156,7 @@ beforeEach(() => {
   localStorage.clear();
   mockIPC(
     async (command, args) => {
-      if (command === "calendar_access") return { events: "denied", reminders: "denied" };
       if (command === "list_today_goal_tasks") return { tasks: [], unreadable: 0 };
-      if (command === "list_today_reminders") return { access: "denied", reminders: [] };
       if (command === "ai_state") return { available: false, consent: false };
       if (command === "voice_supported") return false;
       if (command === "list_suggestions") return { suggestions: [], unreadable: 0 };
@@ -372,7 +370,7 @@ test("a cancel stops the call, keeps the form and drops a late answer", async ()
   await fillNew();
   await click("계획 제안받기");
   expect(shown()).toContain(
-    "목표, 끝낼 날짜와 오늘 날짜를 Claude에 보냈습니다. 메모와 일정은 보내지 않았습니다. Claude가 웹을 검색해 계획을 만드는 중입니다. 4분까지",
+    "목표, 끝낼 날짜와 오늘 날짜를 Claude에 보냈습니다. 메모와 할 일은 보내지 않았습니다. Claude가 웹을 검색해 계획을 만드는 중입니다. 4분까지",
   );
   await click("취소");
   const [{ requestId }] = called("propose_goal");

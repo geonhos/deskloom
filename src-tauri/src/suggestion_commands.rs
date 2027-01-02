@@ -1,18 +1,18 @@
-//! The commands for what a tidy suggests: events and goals. They need a managed [`Suggestions`],
-//! [`Clock`] and [`Provider`]. Nothing goes to the calendar unless the user asks for it.
+//! The commands for what a tidy suggests: events and goals. They need a managed [`Suggestions`]
+//! and [`Clock`]. Nothing becomes a todo unless the user asks for it.
 
 use std::path::Path;
 
-use deskloom_core::calendar::{CalendarError, ErrorCode, Event, EventTime, NewEvent};
 use deskloom_core::storage::{StorageError, StorageErrorCode};
 use deskloom_core::suggestion::{Answer, Content, Suggestion, SuggestionStore};
 use deskloom_core::tidy::TidyStore;
+use deskloom_core::todo::{TodoError, TodoStore};
 use serde::Serialize;
 use tauri::{async_runtime::spawn_blocking, State};
 use uuid::Uuid;
 
-use crate::commands::{Arg, Provider};
-use crate::exam_commands::{add_once, read, AddOutcome, TimeView};
+use crate::commands::{Arg, BadArgument};
+use crate::exam_commands::TimeView;
 use crate::tidy_commands::storage_message;
 use crate::todo_commands::Clock;
 
@@ -40,87 +40,60 @@ pub async fn dismiss_suggestion(
     clock: State<'_, Clock>,
     id: Arg<Uuid>,
 ) -> Result<(), SuggestionFailure> {
-    let (id, now) = (read(id)?, clock().to_utc());
+    let (id, now) = (id.0?, clock().to_utc());
     blocking(&suggestions, move |suggestions| {
         Ok(suggestions.store.answer(id, Answer::Dismissed, now)?)
     })
     .await
 }
 
-/// Puts a suggested event into the calendar like `add_exam_event`. `anyway` says that the user has
-/// seen what is [`Accepted::PossiblyThere`] and wants the event all the same.
+/// Makes a todo of a suggested event, on the day it starts, unless there is one already.
 #[tauri::command]
 pub async fn accept_event_suggestion(
     suggestions: State<'_, Suggestions>,
-    provider: State<'_, Provider>,
     clock: State<'_, Clock>,
     id: Arg<Uuid>,
-    calendar_id: Arg<Option<String>>,
-    anyway: Arg<bool>,
 ) -> Result<Accepted, SuggestionFailure> {
-    let (id, calendar_id, anyway) = (read(id)?, read(calendar_id)?, read(anyway)?);
-    let (provider, now) = (provider.inner().clone(), clock().to_utc());
+    let (id, now) = (id.0?, clock().to_utc());
     blocking(&suggestions, move |suggestions| {
-        let conflict = || CalendarError::new(ErrorCode::Conflict, "dismissed or gone");
+        let conflict = || SuggestionFailure::new(FailureCode::Conflict, "dismissed or gone");
         let suggestion = suggestions.store.find(id)?.ok_or_else(conflict)?;
         match suggestion.answer() {
             // Another call was faster.
             Some(Answer::Accepted) => return Ok(Accepted::AlreadyThere),
-            Some(Answer::Dismissed) => return Err(conflict().into()),
+            Some(Answer::Dismissed) => return Err(conflict()),
             None => {}
         }
         let Content::Event(event) = suggestion.content() else {
-            return Err(CalendarError::new(ErrorCode::InvalidInput, "not an event").into());
+            let message = "not an event";
+            return Err(SuggestionFailure::new(FailureCode::InvalidInput, message));
         };
-        let time = (suggestions.zone)().and_then(|zone| event.event_time(&zone));
-        let time = time.ok_or_else(|| {
-            let message = "the time zone of this device is unknown";
-            CalendarError::new(ErrorCode::Internal, message)
-        })?;
-        let event = NewEvent::new(&event.title, time)?.in_calendar(calendar_id);
-        let is_similar = |other: &Event| !anyway && starts_together(event.time(), &other.time);
-        let outcome = add_once(provider.as_ref(), &event, is_similar)?;
-        if !matches!(outcome, AddOutcome::PossiblyThere { .. }) {
-            // If this fails, the next try finds the event in the calendar.
-            suggestions.store.answer(id, Answer::Accepted, now)?;
-        }
-        Ok(outcome.into())
+        let (title, day) = (event.todo_title(), Some(event.start.day));
+        let memo_id = Some(suggestion.memo_id());
+        let is_added = suggestions.todos.add_once(&title, day, memo_id, now)?;
+        // If this fails, the next try finds the todo.
+        suggestions.store.answer(id, Answer::Accepted, now)?;
+        Ok(match is_added {
+            true => Accepted::Added,
+            false => Accepted::AlreadyThere,
+        })
     })
     .await
-}
-
-/// The end is often only a guess, so it does not count.
-fn starts_together(one: &EventTime, other: &EventTime) -> bool {
-    match (one, other) {
-        (EventTime::Timed { start, .. }, EventTime::Timed { start: other, .. }) => start == other,
-        (
-            EventTime::AllDay { first_day, .. },
-            EventTime::AllDay {
-                first_day: other, ..
-            },
-        ) => first_day == other,
-        _ => false,
-    }
 }
 
 #[derive(Clone)]
 pub struct Suggestions {
     tidies: TidyStore,
     store: SuggestionStore,
-    /// The IANA name of the device's time zone, which the times of a memo are in.
-    zone: fn() -> Option<String>,
+    todos: TodoStore,
 }
 
 impl Suggestions {
     pub fn new(root: impl AsRef<Path>) -> Self {
-        Self::with(root, || iana_time_zone::get_timezone().ok())
-    }
-
-    fn with(root: impl AsRef<Path>, zone: fn() -> Option<String>) -> Self {
         Self {
             tidies: TidyStore::new(&root),
             store: SuggestionStore::new(&root),
-            zone,
+            todos: TodoStore::new(&root),
         }
     }
 }
@@ -183,33 +156,22 @@ impl SuggestionView {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(tag = "outcome", rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub enum Accepted {
     Added,
-    /// An event has the same time and title, or the suggestion was accepted before.
+    /// A todo has the same title and day, or the suggestion was accepted before.
     AlreadyThere,
-    /// An event starts at the same time, but has this title or another end. Nothing was saved, and the
-    /// suggestion stays.
-    PossiblyThere {
-        title: String,
-    },
-}
-
-impl From<AddOutcome> for Accepted {
-    fn from(outcome: AddOutcome) -> Self {
-        match outcome {
-            AddOutcome::Added => Self::Added,
-            AddOutcome::AlreadyThere => Self::AlreadyThere,
-            AddOutcome::PossiblyThere { title } => Self::PossiblyThere { title },
-        }
-    }
 }
 
 #[derive(Debug, Serialize)]
-#[serde(untagged)]
+#[serde(rename_all = "camelCase")]
 enum FailureCode {
-    Calendar(ErrorCode),
-    Storage(StorageErrorCode),
+    InvalidInput,
+    Conflict,
+    NotUtf8,
+    OutsideRoot,
+    Io,
+    Internal,
 }
 
 /// `message` is for developers. It never has a path or text of a memo.
@@ -219,25 +181,45 @@ pub struct SuggestionFailure {
     message: String,
 }
 
-impl From<CalendarError> for SuggestionFailure {
-    fn from(error: CalendarError) -> Self {
+impl SuggestionFailure {
+    fn new(code: FailureCode, message: impl Into<String>) -> Self {
         Self {
-            code: FailureCode::Calendar(error.code),
-            message: error.message,
+            code,
+            message: message.into(),
         }
+    }
+}
+
+impl From<BadArgument> for SuggestionFailure {
+    /// Without the error, which can quote the argument.
+    fn from(_: BadArgument) -> Self {
+        let message = "an argument is missing or not of its type";
+        Self::new(FailureCode::InvalidInput, message)
     }
 }
 
 impl From<StorageError> for SuggestionFailure {
     fn from(error: StorageError) -> Self {
-        Self {
-            code: FailureCode::Storage(error.code),
-            message: storage_message(error.code).into(),
+        let code = match error.code {
+            StorageErrorCode::Conflict => FailureCode::Conflict,
+            StorageErrorCode::NotUtf8 => FailureCode::NotUtf8,
+            StorageErrorCode::OutsideRoot => FailureCode::OutsideRoot,
+            StorageErrorCode::Io => FailureCode::Io,
+        };
+        Self::new(code, storage_message(error.code))
+    }
+}
+
+impl From<TodoError> for SuggestionFailure {
+    fn from(error: TodoError) -> Self {
+        match error {
+            TodoError::Storage(error) => error.into(),
+            _ => Self::new(FailureCode::Internal, "the todo could not be added"),
         }
     }
 }
 
-/// File access and the calendar block.
+/// File access blocks.
 async fn blocking<T: Send + 'static>(
     suggestions: &Suggestions,
     call: impl FnOnce(&Suggestions) -> Result<T, SuggestionFailure> + Send + 'static,
@@ -248,21 +230,18 @@ async fn blocking<T: Send + 'static>(
         .unwrap_or_else(|_| {
             // The error itself could quote what a panic said.
             let message = "the command stopped unexpectedly";
-            Err(CalendarError::new(ErrorCode::Internal, message).into())
+            Err(SuggestionFailure::new(FailureCode::Internal, message))
         })
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::sync::{mpsc, Arc};
     use std::thread;
-    use std::time::Duration;
 
     use deskloom_core::ai;
-    use deskloom_core::calendar::{Access, AccessStatus};
-    use deskloom_core::fake::FakeCalendar;
     use deskloom_core::memo::MemoStore;
+    use deskloom_core::todo::{Day, Todo};
     use serde_json::{json, Value};
     use tauri::{
         ipc::{CallbackFn, InvokeBody},
@@ -277,7 +256,6 @@ mod tests {
     struct App {
         folder: TempDir,
         window: WebviewWindow<MockRuntime>,
-        calendar: Arc<FakeCalendar>,
         memo_id: String,
     }
 
@@ -285,24 +263,19 @@ mod tests {
         /// After a tidy whose answer had these events and this goal.
         fn new(events: Value, goal: Value) -> Self {
             let clock = || "2026-03-10T09:00:00+09:00".parse().unwrap();
-            Self::with(events, goal, || Some("Asia/Seoul".into()), clock)
+            Self::with(events, goal, clock)
         }
 
-        fn with(events: Value, goal: Value, zone: fn() -> Option<String>, clock: Clock) -> Self {
+        fn with(events: Value, goal: Value, clock: Clock) -> Self {
             let folder = tempfile::tempdir().unwrap();
             let now = "2026-03-10T00:00:00Z".parse().unwrap();
             let memo = MemoStore::new(folder.path()).create("a", now).unwrap();
             let answer = json!({ "title": "a", "events": events, "goal": goal });
             let result = ai::parse_answer(&answer, now.date_naive()).unwrap();
-            let suggestions = Suggestions::with(folder.path(), zone);
+            let suggestions = Suggestions::new(folder.path());
             suggestions.tidies.apply(&result, &memo, now).unwrap();
 
-            let access = Access {
-                events: AccessStatus::FullAccess,
-                reminders: AccessStatus::NotDetermined,
-            };
-            let calendar = Arc::new(FakeCalendar::new(access, vec![]));
-            let app = crate::commands::register(mock_builder(), calendar.clone())
+            let app = crate::commands::register(mock_builder())
                 .manage(suggestions)
                 .manage(clock)
                 .build(mock_context(noop_assets()))
@@ -313,7 +286,6 @@ mod tests {
             Self {
                 folder,
                 window,
-                calendar,
                 memo_id: memo.id().to_owned(),
             }
         }
@@ -331,29 +303,22 @@ mod tests {
             list[0]["id"].clone()
         }
 
-        fn accept(&self, id: &Value, anyway: bool) -> Result<Value, Value> {
-            invoke(&self.window, "accept_event_suggestion", accept(id, anyway))
+        fn accept(&self, id: &Value) -> Result<Value, Value> {
+            invoke(&self.window, "accept_event_suggestion", json!({ "id": id }))
         }
 
-        /// Something that the user entered.
-        fn add(&self, title: &str, time: Value) {
-            let args = json!({ "title": title, "time": time, "calendarId": null, "notes": null, "url": null });
-            invoke(&self.window, "add_event", args).unwrap();
+        /// The title, the day and the memo of each todo.
+        fn todos(&self) -> Vec<Value> {
+            let todos = TodoStore::new(self.folder.path()).load().unwrap().items;
+            let view = |todo: &Todo| {
+                json!([
+                    todo.title,
+                    todo.due.map(|due| due.to_string()),
+                    todo.source_memo_id
+                ])
+            };
+            todos.iter().map(view).collect()
         }
-
-        /// The title, the calendar and the time of what is in the calendar.
-        fn events(&self) -> Vec<Value> {
-            let year = json!({ "start": "2026-01-01T00:00:00Z", "end": "2027-01-01T00:00:00Z" });
-            let events = invoke(&self.window, "list_events", year).unwrap();
-            let events = events.as_array().unwrap().iter();
-            events
-                .map(|event| json!([event["title"], event["calendarName"], event["time"]]))
-                .collect()
-        }
-    }
-
-    fn accept(id: &Value, anyway: bool) -> Value {
-        json!({ "id": id, "calendarId": "calendar-2", "anyway": anyway })
     }
 
     fn invoke(window: &WebviewWindow<MockRuntime>, cmd: &str, args: Value) -> Result<Value, Value> {
@@ -371,14 +336,6 @@ mod tests {
 
     fn dentist() -> Value {
         json!([{ "title": "치과", "start": "2026-03-13T15:00", "end": null }])
-    }
-
-    fn timed(start: &str, end: &str) -> Value {
-        json!({ "kind": "timed", "start": start, "end": end, "timeZone": "Asia/Seoul" })
-    }
-
-    fn outcome(outcome: &str) -> Result<Value, Value> {
-        Ok(json!({ "outcome": outcome }))
     }
 
     #[test]
@@ -419,121 +376,69 @@ mod tests {
         }
         assert_eq!(app.list(), [list[1].clone()]);
         for id in [&ids[0], &unknown] {
-            assert_eq!(app.accept(id, false).unwrap_err()["code"], "conflict");
+            assert_eq!(app.accept(id).unwrap_err()["code"], "conflict");
         }
-        assert_eq!(app.events(), [] as [Value; 0]);
+        assert_eq!(app.todos(), [] as [Value; 0]);
     }
 
     #[test]
     fn an_event_is_listed_until_its_local_day_ends() {
-        let listed = |clock| {
-            let zone = || Some("Asia/Seoul".into());
-            App::with(dentist(), json!(null), zone, clock).list().len()
-        };
+        let listed = |clock| App::with(dentist(), json!(null), clock).list().len();
         assert_eq!(listed(|| "2026-03-13T23:59:00+09:00".parse().unwrap()), 1);
         // Still 13 March in UTC.
         assert_eq!(listed(|| "2026-03-14T00:00:00+09:00".parse().unwrap()), 0);
     }
 
     #[test]
-    fn an_accepted_event_goes_to_the_chosen_calendar_at_its_local_time() {
-        for (start, end, time) in [
-            // Without an end it lasts for an hour.
+    fn an_accepted_event_becomes_a_todo_of_its_first_day_once() {
+        for (start, end, title, day) in [
             (
-                json!("2026-03-13T15:00"),
+                "2026-03-13T15:00",
                 json!(null),
-                timed("2026-03-13T06:00:00Z", "2026-03-13T07:00:00Z"),
+                "치과 (15:00)",
+                "2026-03-13",
             ),
             (
-                json!("2026-03-13T22:00"),
-                json!("2026-03-14T02:00"),
-                timed("2026-03-13T13:00:00Z", "2026-03-13T17:00:00Z"),
-            ),
-            (
-                json!("2026-04-01"),
+                "2026-04-01",
                 json!("2026-04-03"),
-                json!({ "kind": "allDay", "firstDay": "2026-04-01", "lastDay": "2026-04-03" }),
+                "치과 (4월 1일~4월 3일)",
+                "2026-04-01",
             ),
         ] {
             let events = json!([{ "title": "치과", "start": start, "end": end }]);
             let app = App::new(events, json!(null));
             let id = app.id();
-            assert_eq!(app.accept(&id, false), outcome("added"));
-            assert_eq!(app.events(), [json!(["치과", "업무", time])]);
+            assert_eq!(app.accept(&id), Ok(json!("added")));
+            assert_eq!(app.todos(), [json!([title, day, app.memo_id])]);
             assert_eq!(app.list(), [] as [Value; 0]);
-            // A click that comes too late, also if the user moved the event since.
-            app.calendar.set_events(vec![]);
-            assert_eq!(app.accept(&id, false), outcome("alreadyThere"));
-            assert_eq!(app.events(), [] as [Value; 0]);
+            // A click that comes too late.
+            assert_eq!(app.accept(&id), Ok(json!("alreadyThere")));
+            assert_eq!(app.todos().len(), 1);
         }
     }
 
     #[test]
-    fn an_event_that_may_be_there_is_added_only_if_the_user_insists() {
-        let half = timed("2026-03-13T06:00:00Z", "2026-03-13T06:30:00Z");
-        let hour = timed("2026-03-13T06:00:00Z", "2026-03-13T07:00:00Z");
-        for (title, time) in [("치과", &half), ("이 치료", &hour)] {
-            let app = App::new(dentist(), json!(null));
-            app.add(title, time.clone());
-            let id = app.id();
-            let possibly = json!({ "outcome": "possiblyThere", "title": title });
-            assert_eq!(app.accept(&id, false), Ok(possibly));
-            assert_eq!(app.events().len(), 1);
-            assert_eq!(app.id(), id);
-            assert_eq!(app.accept(&id, true), outcome("added"));
-            assert_eq!(app.events().len(), 2);
-            assert_eq!(app.list(), [] as [Value; 0]);
-        }
-
+    fn an_event_that_is_a_todo_already_is_not_added_again() {
         let app = App::new(dentist(), json!(null));
-        app.add("치과", hour);
-        assert_eq!(app.accept(&app.id(), true), outcome("alreadyThere"));
-        assert_eq!(app.events().len(), 1);
+        let day = Day::parse("2026-03-13");
+        let now = "2026-03-10T00:00:00Z".parse().unwrap();
+        let todos = TodoStore::new(app.folder.path());
+        todos.add("치과 (15:00)", day, None, now).unwrap();
+        assert_eq!(app.accept(&app.id()), Ok(json!("alreadyThere")));
+        assert_eq!(app.todos().len(), 1);
         assert_eq!(app.list(), [] as [Value; 0]);
     }
 
     #[test]
-    fn of_two_quick_calls_only_one_adds_the_event() {
-        for anyway in [false, true] {
-            let app = App::new(dentist(), json!(null));
-            let id = app.id();
-            let (window, args) = (app.window.clone(), accept(&id, anyway));
-            let (done, second) = mpsc::channel();
-            // The second call comes when the first one has read the calendar and not saved yet. It
-            // has to wait for the first one, so this goes on after the limit.
-            app.calendar.during_next_read(move || {
-                let (answered, answer) = mpsc::channel();
-                thread::spawn(move || {
-                    let answer = invoke(&window, "accept_event_suggestion", args);
-                    let _ = answered.send(());
-                    done.send(answer).unwrap();
-                });
-                let _ = answer.recv_timeout(Duration::from_millis(300));
-                Ok(())
-            });
-
-            assert_eq!(app.accept(&id, anyway), outcome("added"));
-            assert_eq!(second.recv().unwrap(), outcome("alreadyThere"));
-            assert_eq!(app.events().len(), 1);
-        }
-    }
-
-    #[test]
-    fn a_suggestion_stays_after_a_failure_and_a_retry_finds_what_was_saved() {
+    fn of_two_quick_calls_only_one_adds_the_todo() {
         let app = App::new(dentist(), json!(null));
         let id = app.id();
-        let error = |code| Err(CalendarError::new(code, "no"));
-        app.calendar
-            .during_next_read(move || error(ErrorCode::EventKit));
-        assert_eq!(app.accept(&id, false).unwrap_err()["code"], "eventKit");
-        assert_eq!(app.events(), [] as [Value; 0]);
-        app.calendar
-            .after_next_add(move || error(ErrorCode::Internal));
-        assert_eq!(app.accept(&id, false).unwrap_err()["code"], "internal");
-        assert_eq!(app.id(), id);
-        assert_eq!(app.accept(&id, false), outcome("alreadyThere"));
-        assert_eq!(app.events().len(), 1);
-        assert_eq!(app.list(), [] as [Value; 0]);
+        let (window, args) = (app.window.clone(), json!({ "id": id }));
+        let second = thread::spawn(move || invoke(&window, "accept_event_suggestion", args));
+        let mut answers = [app.accept(&id).unwrap(), second.join().unwrap().unwrap()];
+        answers.sort_by_key(Value::to_string);
+        assert_eq!(answers, [json!("added"), json!("alreadyThere")]);
+        assert_eq!(app.todos().len(), 1);
     }
 
     #[test]
@@ -547,15 +452,11 @@ mod tests {
                 json!({ "id": "비밀" }),
                 "invalidInput",
             ),
+            ("accept_event_suggestion", json!({}), "invalidInput"),
+            // Only an event becomes a todo.
             (
                 "accept_event_suggestion",
                 json!({ "id": id }),
-                "invalidInput",
-            ),
-            // Only an event goes into the calendar.
-            (
-                "accept_event_suggestion",
-                accept(&id, false),
                 "invalidInput",
             ),
         ] {
@@ -571,16 +472,8 @@ mod tests {
         assert_eq!(listed, Ok(json!({ "suggestions": [], "unreadable": 1 })));
         let message = "a file could not be read or written";
         assert_eq!(
-            app.accept(&id, false),
+            app.accept(&id),
             Err(json!({ "code": "io", "message": message }))
         );
-
-        let clock = || "2026-03-10T09:00:00+09:00".parse().unwrap();
-        let app = App::with(dentist(), json!(null), || None, clock);
-        assert_eq!(
-            app.accept(&app.id(), false).unwrap_err()["code"],
-            "internal"
-        );
-        assert_eq!(app.events(), [] as [Value; 0]);
     }
 }

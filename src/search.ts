@@ -1,5 +1,4 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { CalendarEvent, Reminder } from "./calendar.ts";
 
 // These types mirror crates/deskloom-core/src/search.rs.
 
@@ -25,9 +24,4 @@ export type TodoHit = { id: string; title: string; due: string | null; done: boo
 
 export type FileResults = { memos: Group<MemoHit>; todos: Group<TodoHit> };
 
-export type CalendarResults = { events: Group<CalendarEvent>; reminders: Group<Reminder> };
-
 export const searchFiles = (query: string) => invoke<FileResults>("search_files", { query });
-
-export const searchCalendar = (query: string) =>
-  invoke<CalendarResults>("search_calendar", { query });

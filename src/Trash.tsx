@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { errorCode } from "./calendar.ts";
+import { errorCode } from "./errors.ts";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import { formatDueDay, formatUpdated } from "./dates.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";

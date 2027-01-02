@@ -23,6 +23,7 @@ use crate::ai::{self, AiError, Permission};
 use crate::exam_ai::{self, ExamDates, ExamRequest};
 use crate::goal_ai::{self, PlanRequest, ProposedPlan};
 use crate::memo::Memo;
+use crate::note_ai::{self, NoteAnswer, NoteQuestion};
 use crate::tidy::TidyResult;
 
 /// An alias of the CLI for its newest model of this family.
@@ -176,6 +177,24 @@ impl ClaudeCli {
         )?;
         let (answer, pages) = web_answer(status, &output)?;
         request.parse_answer(&answer, &pages)
+    }
+
+    /// Sends the memos of the question to Anthropic like [`Self::tidy`]. Saves nothing.
+    pub fn ask_notes(
+        &self,
+        question: &NoteQuestion,
+        permission: &dyn Permission,
+    ) -> Result<NoteAnswer, AiError> {
+        let input = question.input().to_owned();
+        let schema = note_ai::schema();
+        let (status, output) = self.run(
+            Tools::None,
+            note_ai::INSTRUCTIONS,
+            &schema,
+            input,
+            permission,
+        )?;
+        question.parse_answer(&answer(status, &output)?)
     }
 
     /// One whole call, with every check before it. Returns what the CLI printed: one JSON object, or
@@ -1118,7 +1137,15 @@ mod tests {
         let exam = [INIT, SEARCHED, &exam_result(&["https://exam.example/a"])];
         let (memo_schema, goal_schema) = (ai::schema().to_string(), goal_ai::schema().to_string());
         let exam_schema = exam_ai::schema().to_string();
+        let note_schema = note_ai::schema().to_string();
         type Check = fn(&ClaudeCli);
+        let asked: Check = |cli| {
+            let question =
+                NoteQuestion::new("언제?", &[memo("금요일")], "2026-03-10".parse().unwrap())
+                    .unwrap();
+            let answer = cli.ask_notes(&question, &Always).unwrap();
+            assert_eq!(answer.text, "금요일 [[1]]");
+        };
         let tidied: Check = |cli| assert_eq!(tidy(cli, &memo("a")), Ok(titled("치과")));
         let planned: Check = |cli| assert_eq!(plan_goal(cli, &Always), Ok(planned()));
         let searched: Check =
@@ -1141,6 +1168,16 @@ mod tests {
                 "json",
                 memo_schema,
                 ai::INSTRUCTIONS,
+                &[][..],
+                None,
+            ),
+            (
+                r#"echo '{"is_error":false,"structured_output":{"isFound":true,"answer":"금요일 [[1]]"}}'"#.into(),
+                asked,
+                "",
+                "json",
+                note_schema,
+                note_ai::INSTRUCTIONS,
                 &[][..],
                 None,
             ),

@@ -50,6 +50,22 @@ pub async fn add_todo(
     .await
 }
 
+/// Adds a todo unless one has this title and day already. Returns whether it did.
+#[tauri::command]
+pub async fn add_todo_once(
+    store: State<'_, TodoStore>,
+    clock: State<'_, Clock>,
+    title: Arg<String>,
+    due: Arg<Option<String>>,
+) -> Result<bool, TodoFailure> {
+    let (title, due) = (title.0?, parse_due(due.0?)?);
+    let now = clock().to_utc();
+    with_store(&store, move |store| {
+        Ok(store.add_once(&title, due, None, now)?)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn edit_todo(
     store: State<'_, TodoStore>,
@@ -282,10 +298,7 @@ async fn with_store<T: Send + 'static>(
 mod tests {
     use std::fs;
     use std::path::Path;
-    use std::sync::Arc;
 
-    use deskloom_core::calendar::{Access, AccessStatus};
-    use deskloom_core::fake::FakeCalendar;
     use deskloom_core::goal::GoalStore;
     use deskloom_core::memo::MemoStore;
     use serde_json::{json, Value};
@@ -302,12 +315,7 @@ mod tests {
     const FILE: &str = "0B8E6C1A-3D52-4F0B-9C77-5A1E2F4D8B90.json";
 
     fn window(root: &Path) -> WebviewWindow<MockRuntime> {
-        let access = Access {
-            events: AccessStatus::NotDetermined,
-            reminders: AccessStatus::NotDetermined,
-        };
-        let calendar = Arc::new(FakeCalendar::new(access, vec![]));
-        let app = crate::commands::register(mock_builder(), calendar)
+        let app = crate::commands::register(mock_builder())
             .build(mock_context(noop_assets()))
             .unwrap();
         app.manage(TodoStore::new(root));
