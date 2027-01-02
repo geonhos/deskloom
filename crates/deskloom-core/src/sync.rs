@@ -11,6 +11,7 @@
 //! does that.
 
 mod merge;
+pub mod relay;
 pub mod service;
 
 use std::cmp::Ordering;
@@ -240,6 +241,8 @@ pub struct Sync {
     contents: HashMap<String, (Stamp, Option<String>)>,
     /// The records of the cloud folder when they were read last. `None` for what is no record.
     records: HashMap<String, (String, Option<Record>)>,
+    /// The cloud folder in the last pass.
+    listed: Vec<CloudFile>,
 }
 
 impl Sync {
@@ -265,6 +268,7 @@ impl Sync {
             state,
             contents: HashMap::new(),
             records: HashMap::new(),
+            listed: Vec::new(),
         })
     }
 
@@ -308,6 +312,7 @@ impl Sync {
 
         let before = self.state.clone();
         outcome.failed += self.publish(cloud, &listed);
+        self.listed = listed;
         self.keep(&before)?;
         Ok(outcome)
     }

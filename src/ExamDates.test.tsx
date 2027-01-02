@@ -522,7 +522,7 @@ test("one of several exams searches again with its name", async () => {
 
 test.each([
   ["usageLimit", "Claude 구독의 사용 한도에 도달했습니다. 한도가 초기화된 뒤 다시 시도하십시오."],
-  ["notAvailable", "이 기기에서는 시험 일정을 찾을 수 없습니다. Mac에서 찾으십시오."],
+  ["notAvailable", "iCloud 연동이 꺼져 있어 Mac에 요청할 수 없습니다. ‘메모’ 화면 아래에서 연동을 켠 뒤 다시 시도하십시오."],
 ])("a search that fails with %s says why and keeps the last result", async (code, text) => {
   await search();
   failures.find_exam_dates = code;

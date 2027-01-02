@@ -473,7 +473,7 @@ test("the state is read again when the memo changes, and after a failure when th
 });
 
 test.each([
-  ["notAvailable", "이 기기에서는 정리할 수 없습니다."],
+  ["notAvailable", "iCloud 연동이 꺼져 있어 Mac에 요청할 수 없습니다."],
   ["noConsent", "AI 전송에 동의하지 않은 상태라 정리하지 않았습니다."],
   ["excluded", "AI에 보내지 않는 메모입니다."],
   ["empty", "빈 메모는 정리할 수 없습니다."],

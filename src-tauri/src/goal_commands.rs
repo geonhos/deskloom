@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use deskloom_core::ai::{AiError, Cancellable, Permission};
+use deskloom_core::assistant::SharedAssistant;
 use deskloom_core::goal::{
     progress, today_tasks, Goal, GoalDetails, GoalError, GoalStore, NewTask, PlanWeek, TodayTask,
     TrashedGoal,
@@ -26,18 +27,8 @@ use crate::todo_commands::Clock;
 type AskAi =
     Arc<dyn Fn(&PlanRequest, &dyn Permission) -> Result<ProposedPlan, AiError> + Send + Sync>;
 
-#[cfg(not(target_os = "ios"))]
-fn claude() -> Option<AskAi> {
-    use deskloom_core::claude::ClaudeCli;
-    Some(Arc::new(|request, permission| {
-        ClaudeCli::find()?.plan_goal(request, permission)
-    }))
-}
-
-/// iOS cannot start the CLI.
-#[cfg(target_os = "ios")]
-fn claude() -> Option<AskAi> {
-    None
+fn ask_with(assistant: SharedAssistant) -> AskAi {
+    Arc::new(move |request, permission| assistant.plan_goal(request, permission))
 }
 
 /// The goal that ends first comes first.
@@ -332,8 +323,8 @@ struct CallIds {
 }
 
 impl Planner {
-    pub fn new() -> Self {
-        Self::with(claude())
+    pub fn new(assistant: SharedAssistant) -> Self {
+        Self::with(Some(ask_with(assistant)))
     }
 
     fn with(ask: Option<AskAi>) -> Self {
@@ -639,6 +630,8 @@ pub(crate) enum GoalFailureCode {
     AlreadyExists,
     Conflict,
     NotAvailable,
+    NoHelper,
+    HelperNoConsent,
     AlreadyRunning,
     Cancelled,
     /// Only of a question about the memos, like the two below.
@@ -729,6 +722,9 @@ impl From<AiError> for GoalFailure {
             AiError::ExcludedFromAi => GoalFailureCode::Excluded,
             AiError::EmptyMemo => GoalFailureCode::NoMemos,
             AiError::MemoChanged => GoalFailureCode::Conflict,
+            AiError::NotAvailable => GoalFailureCode::NotAvailable,
+            AiError::NoHelper => GoalFailureCode::NoHelper,
+            AiError::HelperNoConsent => GoalFailureCode::HelperNoConsent,
         };
         Self::new(code, ai_message(&error))
     }

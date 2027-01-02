@@ -4,19 +4,20 @@ use std::path::Path;
 use std::sync::Arc;
 
 use chrono::Utc;
+use deskloom_core::assistant::SharedAssistant;
 use deskloom_core::sync::service::{News, Problem, Status, SyncService};
 use deskloom_eventkit::cloud::{self, ICloudDrive};
 use serde::Serialize;
 use tauri::{async_runtime::spawn_blocking, AppHandle, Emitter, Manager, Runtime, State};
 
 /// Exchanges nothing before the user turns it on.
-pub fn start<R: Runtime>(app: &AppHandle<R>, root: &Path) {
+pub fn start<R: Runtime>(app: &AppHandle<R>, root: &Path) -> SyncService {
     let drive = ICloudDrive {
         folder: folder_name(app),
     };
     let service = SyncService::new(root, Arc::new(drive));
     app.manage(service.clone());
-    let app = app.clone();
+    let (app, started) = (app.clone(), service.clone());
     std::thread::spawn(move || {
         let woken = service.clone();
         service.run(
@@ -35,6 +36,19 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, root: &Path) {
             },
         )
     });
+    started
+}
+
+/// The AI of this device, which also answers the other devices of the user.
+#[cfg(not(target_os = "ios"))]
+pub fn assistant(_: &SyncService) -> SharedAssistant {
+    Arc::new(deskloom_core::claude::InstalledClaude)
+}
+
+/// iOS cannot start the CLI, so it asks the Mac.
+#[cfg(target_os = "ios")]
+pub fn assistant(service: &SyncService) -> SharedAssistant {
+    Arc::new(deskloom_core::sync::relay::RemoteAssistant(service.clone()))
 }
 
 /// Another build of the app, with a name of its own, gets a folder of its own.

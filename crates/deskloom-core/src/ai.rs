@@ -86,6 +86,12 @@ pub enum AiError {
     /// The message is for developers.
     CliFailed(String),
     UnusableAnswer,
+    /// This device runs no AI, and is not connected to one that does.
+    NotAvailable,
+    /// No other device took the request.
+    NoHelper,
+    /// The user did not agree on the device that would send the memos.
+    HelperNoConsent,
 }
 
 impl fmt::Display for AiError {
@@ -106,6 +112,9 @@ impl fmt::Display for AiError {
             Self::Timeout => f.write_str("the AI took too long"),
             Self::CliFailed(message) => write!(f, "the AI CLI failed: {message}"),
             Self::UnusableAnswer => f.write_str("the AI gave no usable answer"),
+            Self::NotAvailable => f.write_str("this device cannot run the AI CLI"),
+            Self::NoHelper => f.write_str("no other device took the request"),
+            Self::HelperNoConsent => f.write_str("the user did not agree on the other device"),
         }
     }
 }
@@ -120,6 +129,21 @@ pub trait Permission {
 
     /// Fails once the call must stop. Asked again and again while a process runs.
     fn check(&self) -> Result<(), AiError>;
+}
+
+/// Lasts as long as both do.
+pub struct Both<'a>(pub &'a dyn Permission, pub &'a dyn Permission);
+
+impl Permission for Both<'_> {
+    fn send(&self, start: &mut dyn FnMut()) -> Result<(), AiError> {
+        let mut inner = Ok(());
+        self.0.send(&mut || inner = self.1.send(start))?;
+        inner
+    }
+
+    fn check(&self) -> Result<(), AiError> {
+        self.0.check().and_then(|()| self.1.check())
+    }
 }
 
 /// The permission for a call that needs only the user's request, until the user cancels it. Clones

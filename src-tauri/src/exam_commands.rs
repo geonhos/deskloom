@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use chrono::NaiveTime;
 use deskloom_core::ai::{AiError, Permission};
+use deskloom_core::assistant::SharedAssistant;
 use deskloom_core::exam_ai::{ExamDates, ExamEntry, ExamEntryKind, ExamRequest};
 use deskloom_core::local_time::LocalTime;
 use deskloom_core::web::{web_page, WebSource};
@@ -19,18 +20,8 @@ use crate::todo_commands::Clock;
 /// Has the AI search the web while the permission lasts, and waits for the dates.
 type AskAi = Arc<dyn Fn(&ExamRequest, &dyn Permission) -> Result<ExamDates, AiError> + Send + Sync>;
 
-#[cfg(not(target_os = "ios"))]
-fn claude() -> Option<AskAi> {
-    use deskloom_core::claude::ClaudeCli;
-    Some(Arc::new(|request, permission| {
-        ClaudeCli::find()?.find_exam_dates(request, permission)
-    }))
-}
-
-/// iOS cannot start the CLI.
-#[cfg(target_os = "ios")]
-fn claude() -> Option<AskAi> {
-    None
+fn ask_with(assistant: SharedAssistant) -> AskAi {
+    Arc::new(move |request, permission| assistant.find_exam_dates(request, permission))
 }
 
 /// Sends only the name and the day to the AI, which searches the web with them. `request_id` is new
@@ -93,8 +84,8 @@ pub struct ExamSearch {
 }
 
 impl ExamSearch {
-    pub fn new() -> Self {
-        Self::with(claude())
+    pub fn new(assistant: SharedAssistant) -> Self {
+        Self::with(Some(ask_with(assistant)))
     }
 
     fn with(ask: Option<AskAi>) -> Self {

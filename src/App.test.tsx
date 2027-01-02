@@ -51,6 +51,13 @@ test.each([
   expect(calls).toMatchObject({ list_memos: 2, list_todos: 2, list_goals: 2 });
 });
 
+test("whether the AI can be reached is asked again when the sync changes", async () => {
+  await render(<App />);
+  const before = calls.ai_state;
+  await act(async () => emit("sync-changed"));
+  expect(calls.ai_state).toBe(before + 1);
+});
+
 const button = (text: string) =>
   [...document.querySelectorAll("button")].find((button) => button.textContent === text)!;
 const click = (text: string) => act(async () => button(text).click());

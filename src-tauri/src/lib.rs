@@ -31,19 +31,23 @@ pub fn run() {
     commands::register(tauri::Builder::default())
         .manage(move_to_trash)
         .manage::<todo_commands::Clock>(|| Local::now().fixed_offset())
-        .manage(goal_commands::Planner::new())
-        .manage(exam_commands::ExamSearch::new())
         .manage(voice)
         .setup(|app| {
             // The folder that holds the user's files.
             let root = app.path().app_data_dir()?;
-            let tidier = tidy_commands::Tidier::new(&root);
-            app.manage(note_commands::NoteSearch::new(&root, tidier.gate()));
+            let sync = sync_commands::start(app.handle(), &root);
+            let assistant = sync_commands::assistant(&sync);
+            let tidier = tidy_commands::Tidier::new(&root, assistant.clone());
+            #[cfg(not(target_os = "ios"))]
+            sync.help_with(&root, tidier.gate(), assistant.clone());
+            let notes = note_commands::NoteSearch::new(&root, tidier.gate(), assistant.clone());
+            app.manage(notes);
+            app.manage(goal_commands::Planner::new(assistant.clone()));
+            app.manage(exam_commands::ExamSearch::new(assistant));
             app.manage(tidier);
             app.manage(suggestion_commands::Suggestions::new(&root));
             app.manage(TodoStore::new(&root));
             app.manage(GoalStore::new(&root));
-            sync_commands::start(app.handle(), &root);
             app.manage(MemoStore::new(root));
             app.manage(exam_commands::Browser::new(app.handle().clone()));
             Ok(())

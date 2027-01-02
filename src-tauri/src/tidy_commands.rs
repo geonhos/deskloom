@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, FixedOffset, Local, NaiveDate};
 use deskloom_core::ai::{AiError, Permission};
+use deskloom_core::assistant::SharedAssistant;
 use deskloom_core::gate::AiGate;
 use deskloom_core::memo::{Memo, MemoStore};
 use deskloom_core::storage::{StorageError, StorageErrorCode};
@@ -25,18 +26,10 @@ type AskAi = Arc<
         + Sync,
 >;
 
-#[cfg(not(target_os = "ios"))]
-fn claude() -> Option<AskAi> {
-    use deskloom_core::claude::ClaudeCli;
-    Some(Arc::new(|memo, today, categories, permission| {
-        ClaudeCli::find()?.tidy(memo, today, categories, permission)
-    }))
-}
-
-/// iOS cannot start the CLI.
-#[cfg(target_os = "ios")]
-fn claude() -> Option<AskAi> {
-    None
+fn ask_with(assistant: SharedAssistant) -> AskAi {
+    Arc::new(move |memo, today, categories, permission| {
+        assistant.tidy(memo, today, categories, permission)
+    })
 }
 
 #[tauri::command]
@@ -109,7 +102,7 @@ pub async fn set_ai_consent(
 pub async fn ai_state(tidier: State<'_, Tidier>) -> Result<AiState, TidyFailure> {
     blocking(&tidier, |tidier| {
         Ok(AiState {
-            available: tidier.ask.is_some(),
+            available: tidier.ask.is_some() && (tidier.is_available)(),
             consent: tidier.gate.has_consent(),
         })
     })
@@ -123,13 +116,19 @@ pub struct Tidier {
     gate: AiGate,
     /// `None` where no AI can run.
     ask: Option<AskAi>,
+    /// Whether an AI that could run can be reached now.
+    is_available: Arc<dyn Fn() -> bool + Send + Sync>,
     /// The current time, with the offset of the local time zone, which decides what day it is.
     clock: fn() -> DateTime<FixedOffset>,
 }
 
 impl Tidier {
-    pub fn new(root: impl AsRef<Path>) -> Self {
-        Self::with(root, claude(), || Local::now().fixed_offset())
+    pub fn new(root: impl AsRef<Path>, assistant: SharedAssistant) -> Self {
+        let ask = ask_with(assistant.clone());
+        Self {
+            is_available: Arc::new(move || assistant.is_available()),
+            ..Self::with(root, Some(ask), || Local::now().fixed_offset())
+        }
     }
 
     fn with(
@@ -141,6 +140,7 @@ impl Tidier {
             memos: MemoStore::new(&root),
             tidies: TidyStore::new(&root),
             gate: AiGate::new(&root),
+            is_available: Arc::new(|| true),
             ask,
             clock,
         }
@@ -341,6 +341,8 @@ enum TidyFailureCode {
     Timeout,
     CliFailed,
     UnusableAnswer,
+    NoHelper,
+    HelperNoConsent,
     AlreadyRunning,
     /// The memo changed, but not every todo and suggestion was added. An undo takes it back.
     PartlyApplied,
@@ -405,6 +407,9 @@ impl From<AiError> for TidyFailure {
             AiError::Timeout => TidyFailureCode::Timeout,
             AiError::CliFailed(_) => TidyFailureCode::CliFailed,
             AiError::UnusableAnswer => TidyFailureCode::UnusableAnswer,
+            AiError::NotAvailable => TidyFailureCode::NotAvailable,
+            AiError::NoHelper => TidyFailureCode::NoHelper,
+            AiError::HelperNoConsent => TidyFailureCode::HelperNoConsent,
         };
         Self::new(code, ai_message(&error))
     }

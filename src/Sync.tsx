@@ -95,6 +95,11 @@ export function Sync() {
               누르십시오.
             </p>
           )}
+          {asksForFolder && (
+            <p>
+              연동하면 ‘AI 정리’와 ‘AI에 묻기’도 쓸 수 있습니다. 요청은 deskloom이 열려 있는 Mac이 처리합니다.
+            </p>
+          )}
           {isOn && <p>끄면 이 기기에서만 연동을 멈춥니다. 저장된 내용은 그대로 남습니다.</p>}
         </>
       )}

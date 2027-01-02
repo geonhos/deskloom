@@ -41,8 +41,7 @@ export function Consent({ onAgree, onCancel, isQuestion, children }: ConsentProp
           {isQuestion
             ? "질문, 관련된 여러 메모의 제목과 글, 폴더 이름, 고친 날짜, 오늘 날짜를"
             : "메모의 글, 사용 중인 분류 이름, 오늘 날짜를"}{" "}
-          이 Mac에 설치된 본인의 Claude Code로 Anthropic에
-          보냅니다. Claude 구독을 사용하며 API는 사용하지 않습니다.
+          본인의 Mac에 설치된 Claude Code로 Anthropic에 보냅니다. Claude 구독을 사용하며 API는 사용하지 않습니다.
         </p>
         <p>
           한 번 동의하면 다음부터는 묻지 않고, ‘AI 정리’, ‘다시 시도’, ‘AI에 묻기’를 누를 때만 보냅니다. 동의는
