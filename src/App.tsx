@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AskNotes, useAskNotes } from "./AskNotes.tsx";
 import { AutoTidy } from "./AutoTidy.tsx";
 import { DayView } from "./DayView.tsx";
-import { Goals, useGoalForms, useGoalList, type AskedGoal } from "./Goals.tsx";
+import { FoundEvents } from "./FoundEvents.tsx";
+import { Goals, useGoalList, type AskedGoal } from "./Goals.tsx";
 import { foldersOf } from "./folders.ts";
 import { KeptNotices } from "./KeptNotices.tsx";
 import { singleClicks } from "./keys.ts";
@@ -11,7 +12,6 @@ import { MemoBox } from "./MemoBox.tsx";
 import { Memos } from "./Memos.tsx";
 import { listMemos, withFirst, type Memo } from "./memos.ts";
 import { Search, useSearch } from "./Search.tsx";
-import type { GoalSuggestion } from "./suggestions.ts";
 import { Summary } from "./Summary.tsx";
 import { onFilesChange } from "./syncStatus.ts";
 import { Sync } from "./Sync.tsx";
@@ -27,10 +27,8 @@ import "./screens.css";
 
 const DAY_CHECK_MS = 60_000;
 
-const NAMES = Object.keys(VIEWS) as View[];
 
 const BACK = {
-  memos: "메모로 돌아가기",
   agenda: "할 일로 돌아가기",
   search: "검색으로 돌아가기",
 };
@@ -66,9 +64,13 @@ export function App() {
   const fileVersion = version + tidyCount + goalChanges;
   const goals = useGoalList(fileVersion, countGoalChange);
   const agenda = useAgenda(fileVersion, goals);
-  const forms = useGoalForms();
   const suggested = useSuggestions(fileVersion, refresh);
   const { view, show } = useViews();
+  // No longer a part of the app, but goals from before stay within reach. Also right after the last one
+  // is deleted, because its undo is there.
+  const hasGoals =
+    goals.goals.length > 0 || (goals.data?.unreadable ?? 0) > 0 || goals.error !== undefined || view === "goals";
+  const names = (Object.keys(VIEWS) as View[]).filter((name) => name !== "goals" || hasGoals);
   const [boxHold, setBoxHold] = useState<BoxHold>({ isInUse: false });
   const search = useSearch();
   const asking = useAskNotes();
@@ -98,34 +100,22 @@ export function App() {
     setOpenedMemo({ id, revision, duplicateId });
   }
 
-  function openGoal(
-    goal: { id: string } | { suggestion: GoalSuggestion },
-    from: keyof typeof BACK,
-    opener?: HTMLElement,
-  ) {
+  function openGoal(id: string, from: keyof typeof BACK, opener?: HTMLElement) {
     show("goals", { opener, target: null });
-    setAskedGoal({ ...goal, back: { label: BACK[from], go: () => (from === "search" ? search.open() : show(from)) } });
+    setAskedGoal({ id, back: { label: BACK[from], go: () => (from === "search" ? search.open() : show(from)) } });
   }
-
-  const cards = {
-    state: suggested,
-    hasUnsaved: forms.hasUnsaved,
-    onDismiss: async (id: string) => {
-      if (await suggested.dismiss(id)) forms.discard(id);
-    },
-  };
 
   // Without the system's keyboard navigation setting, Tab skips buttons on macOS.
   useEffect(() => {
     function switchView(event: KeyboardEvent) {
-      const name = NAMES[Number(event.key) - 1];
+      const name = names[Number(event.key) - 1];
       if (!event.metaKey || !name) return;
       event.preventDefault();
       choose(name, !isSearching && view === name);
     }
     window.addEventListener("keydown", switchView);
     return () => window.removeEventListener("keydown", switchView);
-  }, [choose, isSearching, view]);
+  }, [choose, isSearching, view, hasGoals]);
 
   useEffect(() => {
     // The files and the day can change while the app is in the background.
@@ -154,7 +144,7 @@ export function App() {
   return (
     <main {...singleClicks}>
       <nav aria-label="화면">
-        {NAMES.map((name, index) => (
+        {names.map((name, index) => (
           <button
             key={name}
             type="button"
@@ -204,7 +194,7 @@ export function App() {
           }}
           onOpenGoal={(id) => {
             closeSearch();
-            openGoal({ id }, "search");
+            openGoal(id, "search");
           }}
         />
       )}
@@ -232,10 +222,7 @@ export function App() {
               }}
               tidies={tidies}
               index={index}
-              cards={{
-                ...cards,
-                onPlan: (suggestion, opener) => openGoal({ suggestion }, "memos", opener),
-              }}
+              suggested={suggested}
             />
           }
           boxHold={boxHold}
@@ -243,7 +230,7 @@ export function App() {
           summary={
             <Summary
               agenda={agenda}
-              goals={goals}
+              goals={hasGoals ? goals : undefined}
               onOpen={(view, opener) => {
                 if (view === "goals") setAskedGoals({});
                 else setWanted({});
@@ -278,18 +265,16 @@ export function App() {
           asked={wanted}
           onChange={refresh}
           taken={taken}
-          onOpenGoal={(id, opener) => openGoal({ id }, "agenda", opener)}
+          onOpenGoal={(id, opener) => openGoal(id, "agenda", opener)}
         />
+        <FoundEvents state={suggested} />
       </div>
       <div id={idOf("goals")} hidden={isSearching || view !== "goals"}>
         <Goals
           version={fileVersion}
           list={goals}
-          forms={forms}
           asked={askedGoal}
           listAsked={askedGoals}
-          cards={cards}
-          onPlanned={(id) => void suggested.dismiss(id)}
           onChange={refresh}
           taken={taken}
         />

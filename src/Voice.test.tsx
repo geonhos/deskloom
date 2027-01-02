@@ -438,7 +438,7 @@ const LEFT = "다른 화면으로 이동해 녹음을 멈췄습니다.";
 test.each<[string, string, () => Promise<void>]>([
   ["the agenda", LEFT, () => click("할 일")],
   ["the search", LEFT, () => press({ key: "f", metaKey: true })],
-  ["another tab", LEFT, () => click("목표")],
+  ["another tab", LEFT, () => click("할 일")],
   [
     "another window in front",
     "앱이 화면에 보이지 않아 녹음을 멈췄습니다.",
@@ -466,7 +466,7 @@ test.each<[string, string, () => Promise<void>]>([
 test("a recording that was still starting does not go on out of sight", async () => {
   await open();
   await click("말하기");
-  await click("목표");
+  await click("할 일");
   expect(calls).toEqual(["start_voice 1", "cancel_voice 1"]);
   expect(note()).toBe(LEFT);
 });
@@ -476,7 +476,7 @@ test("a missing model shows how far it is, goes on out of sight, and does not re
   await click("말하기");
   await hear({ kind: "downloading", progress: 0.349 });
   expect(status()).toBe("한국어 음성 인식 모델을 받는 중34%");
-  await click("목표");
+  await click("할 일");
   await click("메모");
   expect(calls).toEqual(["start_voice 1"]);
   await end("modelReady");
@@ -677,7 +677,7 @@ test("the question before the first tidy keeps the box, and leaves the focus in 
 
 test.each<[string, () => Promise<void>, () => Promise<void>]>([
   ["the search", () => press({ key: "f", metaKey: true }), () => press({ key: "Escape" }, window)],
-  ["another tab", () => press({ key: "3", metaKey: true }), () => press({ key: "1", metaKey: true })],
+  ["another tab", () => press({ key: "2", metaKey: true }), () => press({ key: "1", metaKey: true })],
 ])("a box in use beside an open memo is there again, with the focus, after %s", async (_, leave, comeBack) => {
   hideAsBrowser();
   await openMemoView();
@@ -732,7 +732,7 @@ test.each<[string, () => Promise<void>, () => string | null | undefined]>([
 test.each<[string, string, () => Promise<void>]>(
   Object.entries({
     "the search": () => press({ key: "f", metaKey: true }),
-    "another tab": () => press({ key: "3", metaKey: true }),
+    "another tab": () => press({ key: "2", metaKey: true }),
   }).flatMap(([name, leave]): [string, string, () => Promise<void>][] => [
     ["a save that failed", name, leave],
     ["a recording that was stopped", name, leave],
@@ -798,7 +798,7 @@ test("the way back to the trash takes a heading that is rendered", async () => {
   await act(async () => (document.activeElement as HTMLElement).blur());
   const hidden = document.querySelector("#view-memos .quick-slot")!;
   hidden.prepend(document.createElement("h2"));
-  await click("목표");
+  await click("할 일");
   await click("메모");
   expect(document.activeElement!.textContent).toBe("휴지통");
 });

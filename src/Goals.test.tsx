@@ -302,17 +302,23 @@ test("the list shows the end of each goal and the progress of this week", async 
   ]);
 });
 
-test("without a goal there is one action, and a failed read can be retried", async () => {
-  stored.goals = [];
+test("a failed read of the goals says so, and can be retried", async () => {
   failures.list_goals = "io";
   await openView();
   expect(alerts()[0]).toContain("목표 파일을 읽거나 쓰지 못했습니다.");
-  expect(shown()).not.toContain("아직 목표가 없습니다.");
   failures = {};
   await click("다시 시도");
-  expect(shown()).toContain("아직 목표가 없습니다.");
   expect(alerts()).toEqual([]);
-  expect(find("button").filter((button) => button.textContent === "새 목표")).toHaveLength(1);
+  expect(entries()).toHaveLength(2);
+});
+
+test("without a goal the app has no screen for them, and the last one can still be restored", async () => {
+  stored.goals = stored.goals.slice(0, 1);
+  await openGoal("자격증");
+  await click("목표 삭제");
+  expect(shown()).toContain("아직 목표가 없습니다.");
+  await click("할 일");
+  expect(find("nav button").map((tab) => tab.textContent)).toEqual(["메모", "할 일", "검색"]);
 });
 
 test("an open goal takes the place of the list, and the way back gives the focus back", async () => {

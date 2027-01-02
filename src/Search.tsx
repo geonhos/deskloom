@@ -202,7 +202,7 @@ export function Search(props: SearchProps) {
       <input
         autoFocus
         aria-label="검색어"
-        placeholder="메모, 할 일, 목표 검색"
+        placeholder="메모와 할 일 검색"
         enterKeyHint="search"
         value={query}
         onChange={(event) => onQuery(event.target.value)}
@@ -210,7 +210,7 @@ export function Search(props: SearchProps) {
       {ask(query)}
       {files.error !== undefined && (
         <div className="error" role="alert">
-          <p>메모, 할 일, 목표를 검색하지 못했습니다.</p>
+          <p>메모와 할 일을 검색하지 못했습니다.</p>
           <button type="button" onClick={files.reload}>
             다시 시도
           </button>

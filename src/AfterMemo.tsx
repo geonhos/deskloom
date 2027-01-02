@@ -1,32 +1,33 @@
 import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { formatDate } from "./dates.ts";
-import { ErrorNotice } from "./ErrorNotice.tsx";
 import { errorCode } from "./errors.ts";
-import { SuggestionCard, type CardActions } from "./SuggestionCard.tsx";
-import type { Suggestion } from "./suggestions.ts";
+import { SuggestionCard } from "./SuggestionCard.tsx";
 import { keptBodyText, movedText, tidyMessage, type AddedTodo } from "./tidy.ts";
-import { areaOf, nothingText, STOPPED, SUGGESTIONS } from "./tidyArea.ts";
+import { areaOf, nothingText, STOPPED } from "./tidyArea.ts";
 import { TidiedText } from "./TidiedText.tsx";
 import { UndoTidy } from "./UndoTidy.tsx";
 import { usePassFocus } from "./usePassFocus.ts";
+import type { SuggestionsState } from "./useSuggestions.ts";
 import type { Tidies, TidyResult } from "./useTidies.ts";
 import "./after-memo.css";
 
 /** How many memos are named before the others are only counted. */
 const MAX_NAMES = 3;
 
-type AfterMemoProps = CardActions & {
+type AfterMemoProps = {
+  /** What the tidies suggest. */
+  state: SuggestionsState;
   tidies: Tidies;
   /** Gets the focus when nothing is left here. */
   memoBox: RefObject<HTMLTextAreaElement | null>;
 };
 
 /**
- * What a memo leads to, right below the box it was written in. One page at a time: a result, what was
- * stopped, or the suggestions without an answer. The buttons to the others have their number.
+ * What a memo leads to, right below the box it was written in. One page at a time: a result, or what
+ * was stopped. The button to the others has their number.
  */
-export function AfterMemo({ tidies, memoBox, ...actions }: AfterMemoProps) {
-  const { suggestions, unreadable, error, reload, note, clearNote } = actions.state;
+export function AfterMemo({ tidies, memoBox, state }: AfterMemoProps) {
+  const { suggestions, note, clearNote } = state;
   const { waiting, stopped, results, lastAsked } = tidies;
   const [path, setPath] = useState<string[]>([]);
   const [seen, setSeen] = useState(lastAsked);
@@ -37,11 +38,11 @@ export function AfterMemo({ tidies, memoBox, ...actions }: AfterMemoProps) {
   const part = useRef<HTMLDivElement>(null);
   const passFocus = usePassFocus(
     part,
-    () => part.current!.querySelector<HTMLElement>("h2, .pending") ?? memoBox.current,
+    () => part.current!.querySelector<HTMLElement>("h2") ?? memoBox.current,
   );
 
   const area = { waiting, stopped, results, suggestions, notedMemo: note?.memoId, lastAsked, path };
-  const { page, otherCount, next, listed, pendingCount } = areaOf(area);
+  const { page, otherCount, next, listed } = areaOf(area);
   // A page that went away does not open again by itself.
   if (path.length > 0 && path[0] !== page) setPath(path.slice(1));
   const result = results.find(({ id }) => id === page);
@@ -72,11 +73,17 @@ export function AfterMemo({ tidies, memoBox, ...actions }: AfterMemoProps) {
     ),
     onClose: close,
   };
-  const cards = <Suggestions suggestions={listed} actions={actions} />;
+  const cards = listed.length > 0 && (
+    <Group title="할 일에 넣을 일정">
+      {listed.map((suggestion) => (
+        <SuggestionCard key={suggestion.id} suggestion={suggestion} state={state} />
+      ))}
+    </Group>
+  );
 
   return (
     <div ref={part} className="after-memo" {...passFocus}>
-      {(page || isTidying || pendingCount > 0) && (
+      {(page || isTidying) && (
         <div className="area">
           {isTidying && (
             <div className="working">
@@ -85,11 +92,6 @@ export function AfterMemo({ tidies, memoBox, ...actions }: AfterMemoProps) {
               </p>
               {!page && others}
             </div>
-          )}
-          {page === SUGGESTIONS && (
-            <Page key={page} title="확인할 제안" {...shared}>
-              {cards}
-            </Page>
           )}
           {page === STOPPED && <StoppedPage key={page} tidies={tidies} {...shared} />}
           {result && (
@@ -103,22 +105,7 @@ export function AfterMemo({ tidies, memoBox, ...actions }: AfterMemoProps) {
               {cards}
             </ResultPage>
           )}
-          {pendingCount > 0 && (
-            <button
-              type="button"
-              className="pending"
-              onClick={() => go(page ? [SUGGESTIONS, page] : [SUGGESTIONS])}
-            >
-              {listed.length > 0 ? "전체 제안" : "확인할 제안"} {pendingCount}개
-            </button>
-          )}
         </div>
-      )}
-      {error !== undefined && <ErrorNotice error={error} onRetry={reload} />}
-      {unreadable > 0 && (
-        <p className="notice" role="status">
-          읽지 못한 파일이 있어 제안이 빠졌을 수 있습니다.
-        </p>
       )}
     </div>
   );
@@ -279,24 +266,6 @@ function AddedTodos({ todos }: { todos: AddedTodo[] }) {
         </li>
       ))}
     </Group>
-  );
-}
-
-type SuggestionsProps = { suggestions: Suggestion[]; actions: CardActions };
-
-function Suggestions({ suggestions, actions }: SuggestionsProps) {
-  const cards = (kind: Suggestion["kind"]) =>
-    suggestions
-      .filter((suggestion) => suggestion.kind === kind)
-      .map((suggestion) => (
-        <SuggestionCard key={suggestion.id} suggestion={suggestion} {...actions} />
-      ));
-  const [events, goals] = [cards("event"), cards("goal")];
-  return (
-    <>
-      {events.length > 0 && <Group title="할 일에 넣을 일정">{events}</Group>}
-      {goals.length > 0 && <Group title="계획할 목표">{goals}</Group>}
-    </>
   );
 }
 

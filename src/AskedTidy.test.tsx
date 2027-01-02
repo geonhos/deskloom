@@ -28,29 +28,8 @@ let failures: Record<string, string>;
 let held: { commands: string[]; answers: (() => void)[] } | undefined;
 let todoReads: number;
 
-const LATER = "2026-04-18";
 const EVENT = { kind: "event" as const, memoId: "m", start: { day: "2026-03-13", time: "15:00" }, end: null };
 const event = (id: string, title: string): Suggestion => ({ ...EVENT, id, title });
-const goal = (more: object = {}): Suggestion => ({
-  id: "g",
-  memoId: "m",
-  kind: "goal",
-  title: "기사 따기",
-  endDate: null,
-  exam: null,
-  ...more,
-});
-
-const EXAM = {
-  kind: "exam",
-  title: "필기시험",
-  start: { day: LATER, time: null },
-  end: null,
-  timeZone: null,
-  source: { url: "https://www.exam.example/a", title: "일정", isOfficial: true },
-  todo: { title: "기사 따기 필기시험", due: LATER },
-};
-
 const next = (memo: Memo, title: string | null): Memo => {
   const changed = { ...memo, title, revision: `${memo.revision}+` };
   memos = memos.map((other) => (other === memo ? changed : other));
@@ -130,20 +109,6 @@ function run(command: string, args: Record<string, unknown>): unknown {
     case "dismiss_suggestion":
       suggestions = suggestions.filter(({ id }) => id !== args.id);
       return null;
-    case "find_exam_dates":
-      return { status: "found", exam: args.name, entries: [EXAM] };
-    case "propose_goal":
-      return {
-        weeks: [{ start: "2026-03-09", end: "2026-03-15" }],
-        tasks: [{ week: "2026-03-09", title: "교재 고르기" }],
-        sources: [],
-        foundPages: true,
-        done: [],
-      };
-    case "create_goal": {
-      const input = args.goal as object;
-      return { id: "new", revision: "1", planToken: "1", tasks: [], weeks: [], ...input };
-    }
   }
   return null;
 }
@@ -257,7 +222,6 @@ const sent = () =>
 const release = () => act(async () => held!.answers.shift()!());
 const focusWindow = () => act(async () => void window.dispatchEvent(new Event("focus")));
 /** Lets what starts by itself start. */
-const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(1)));
 
 async function type(element: HTMLElement, value: string) {
   const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value")!;
@@ -300,7 +264,8 @@ const done = (text: string) => `‘제목 ${text}’ 메모를 정리했습니�
 const failed = (text: string) => `‘${text}’ 메모는 저장했지만 정리하지 못했습니다.`;
 const allFailed = (count: number) => `메모 ${count}개를 정리하지 못했습니다.`;
 const interrupted = (count: number) => `메모 ${count}개의 정리를 마치지 못했습니다.`;
-const openSuggestions = () => click(`확인할 제안 ${suggestions.length}개`);
+const openSuggestions = () => click("할 일");
+const foundText = () => find(".found").map((part) => part.textContent).join("");
 
 test("the text is only kept, until a press on 저장, which sends nothing", async () => {
   await open();
@@ -309,7 +274,7 @@ test("the text is only kept, until a press on 저장, which sends nothing", asyn
   await write("치과");
   expect(find(".quick")[0].textContent).toContain("임시 보관됨");
   await focusWindow();
-  await click("목표");
+  await click("할 일");
   await click("메모");
   await restart();
   expect([box().value, kept()]).toEqual(["치과", "치과"]);
@@ -1101,10 +1066,11 @@ test("an event becomes a todo by one press, and the todos are read again", async
 
   expect(called("accept_event_suggestion")).toEqual([{ id: "e" }]);
   expect(cards()).toEqual([]);
-  expect(below()).toContain("‘치과’ 일정을 할 일에 넣었습니다.");
+  expect(foundText()).toContain("‘치과’ 일정을 할 일에 넣었습니다.");
   expect(todoReads).toBeGreaterThan(reads);
+  await click("메모");
   await save("장보기");
-  expect(below()).toBe("");
+  expect(foundText()).toBe("");
 });
 
 test("an event that is a todo already is said to be", async () => {
@@ -1114,7 +1080,7 @@ test("an event that is a todo already is said to be", async () => {
   await openSuggestions();
   await click("할 일에 넣기");
   expect(cards()).toEqual([]);
-  expect(below()).toContain("‘치과’ 일정은 이미 할 일에 있습니다.");
+  expect(foundText()).toContain("‘치과’ 일정은 이미 할 일에 있습니다.");
 });
 
 test("a suggestion that is passed over goes away, and one that fails stays with the reason", async () => {
@@ -1128,28 +1094,21 @@ test("a suggestion that is passed over goes away, and one that fails stays with 
   button("치과 넘기기").focus();
   await click("치과 넘기기");
   expect(cards()).toEqual([]);
-  expect(document.activeElement).toBe(box());
+  expect(document.activeElement).toBe(document.getElementById("day-title"));
 });
 
-test("suggestions without an answer are one line, which opens and closes them and answers none", async () => {
-  suggestions = ["1", "2", "3", "4"].map((id) => event(id, `일정 ${id}`)).concat(goal());
+test("the events of memos that are done with wait on the screen of the todos, and not in the memo view", async () => {
+  suggestions = ["1", "2"].map((id) => event(id, `일정 ${id}`));
   await open();
-  expect([cards(), below()]).toEqual([[], "확인할 제안 5개"]);
-  button("확인할 제안 5개").focus();
-  await click("확인할 제안 5개");
-  expect(cards()).toHaveLength(5);
-  expect(document.activeElement).toBe(find(".after-memo h2")[0]);
-
-  button("닫기").focus();
-  await click("닫기");
-  expect(below()).toBe("확인할 제안 5개");
-  expect(document.activeElement).toBe(button("확인할 제안 5개"));
+  expect([cards(), below()]).toEqual([[], ""]);
+  await openSuggestions();
+  expect(cards()).toEqual(["일정 1", "일정 2"]);
   expect(calls).toEqual([]);
 });
 
-test("a result lists what came of its memo in groups, and closing it leaves the suggestions as a line", async () => {
+test("a result lists what came of its memo in groups, and closing it leaves the events to the todos", async () => {
   suggestions = [{ ...event("old", "회의"), memoId: "other" }];
-  found = { todos: 1, suggestions: [event("e", "치과"), goal()] };
+  found = { todos: 1, suggestions: [event("e", "치과")] };
   await open();
   await ask("이번 주");
   const groups = find(".after-memo .group").map((group) => [
@@ -1159,60 +1118,28 @@ test("a result lists what came of its memo in groups, and closing it leaves the 
   expect(groups).toEqual([
     ["추가한 할 일", "할 일 0"],
     ["할 일에 넣을 일정", "치과"],
-    ["계획할 목표", "기사 따기"],
   ]);
 
   await click("닫기");
-  expect(below()).toBe("확인할 제안 3개");
+  expect(below()).toBe("");
   expect(called("dismiss_suggestion")).toEqual([]);
   await restart();
-  expect(below()).toBe("확인할 제안 3개");
+  expect(below()).toBe("");
+  await openSuggestions();
+  expect(cards()).toEqual(["회의", "치과"]);
 });
 
-const ofAnother = () => ({ ...event("old", "회의"), memoId: "other" });
-
-test.each<[string, string, () => Promise<unknown>]>([
-  [
-    "a stopped tidy after a restart",
-    interrupted(1),
-    async () => {
-      held = { commands: ["tidy_memo"], answers: [] };
-      await ask("치과");
-      await restart();
-    },
-  ],
-  ["a usage limit", allFailed(1), () => ((failures = { tidy_memo: "usageLimit" }), ask("치과"))],
-  ["a timeout of one memo", failed("치과"), () => ((failures = { tidy_memo: "timeout" }), ask("치과"))],
-  [
-    "the result of another memo",
-    done("치과"),
-    () => ((found = { todos: 1, suggestions: [event("e", "진료")] }), ask("치과")),
-  ],
-])("%s leaves a way to the suggestions of other memos, and a way back", async (_, title, prepare) => {
-  suggestions = [ofAnother()];
+test("a tidy that failed here is not offered once another device has done it", async () => {
   await open();
-  await prepare();
-  failures = {};
-  const before = below();
-  expect(lines()).toEqual([title]);
-  expect(cards()).not.toContain("회의");
-
-  const way = find(".after-memo .pending")[0];
-  way.focus();
-  await act(async () => way.click());
-  expect(cards()).toContain("회의");
-  await click("닫기");
-  expect(below()).toBe(before);
-
-  // Also once the last one there has its answer.
-  await act(async () => find(".after-memo .pending")[0].click());
-  while (cards().length > 0) await click(`${cards()[0]} 넘기기`);
-  expect(lines()).toEqual([title]);
-  if (title !== done("치과")) expect(button("다시 시도")).toBeDefined();
+  failures = { tidy_memo: "timeout" };
+  await ask("치과");
+  expect(lines()).toEqual([failed("치과")]);
+  tidiedIds.add(memos[0].id);
+  await focusWindow();
+  expect(lines()).toEqual([]);
 });
 
-test("a running tidy hides neither a finished result nor the suggestions of other memos", async () => {
-  suggestions = [ofAnother()];
+test("a running tidy does not hide a finished result", async () => {
   await open();
   held = { commands: ["tidy_memo"], answers: [] };
   await ask("치과");
@@ -1220,7 +1147,6 @@ test("a running tidy hides neither a finished result nor the suggestions of othe
   await release();
   expect(lines()).toEqual([WORKING]);
   expect(button("결과 1개")).toBeDefined();
-  expect(button("확인할 제안 1개")).toBeDefined();
 });
 
 test("a stopped tidy of the memo that was asked for last comes before an older result", async () => {
@@ -1326,281 +1252,23 @@ test("the suggestions are read again after a deleted memo, and when the window g
   expect(cards()).toEqual(["회의"]);
 });
 
-const heading = () => find("h1")[0].textContent;
-const fields = () => find<HTMLInputElement>("form[aria-label='새 목표'] input");
+/** What older versions suggested. */
+const OLD_GOAL = { id: "g", memoId: "m", kind: "goal", title: "기사 따기", endDate: null, exam: null };
 
-test("a goal with an end asks for its plan by itself, and saves it only on approval", async () => {
-  suggestions = [goal({ endDate: "2026-04-30", exam: "정보처리기사" })];
+test("a goal that an older version suggested is not shown, and stays as it is", async () => {
+  suggestions = [OLD_GOAL as unknown as Suggestion, event("e", "치과")];
   await open();
   await openSuggestions();
-  await click("계획 받기");
-  await settle();
-
-  expect(heading()).toBe("새 목표");
-  expect(called("find_exam_dates")).toEqual([]);
-  expect(called("propose_goal")).toMatchObject([{ goal: { title: "기사 따기", end: "2026-04-30" } }]);
-  expect(called("create_goal")).toEqual([]);
-  expect(called("dismiss_suggestion")).toEqual([]);
-  expect(document.activeElement!.closest(".plan")).not.toBeNull();
-
-  await click("승인");
-  expect(called("create_goal")).toMatchObject([{ tasks: [{ title: "교재 고르기" }] }]);
-  expect(called("dismiss_suggestion")).toEqual([{ id: "g" }]);
-  await click("메모로 돌아가기");
-  expect(cards()).toEqual([]);
-});
-
-test("a goal with an exam looks for its dates, and the date that is taken asks for the plan", async () => {
-  suggestions = [goal({ exam: "정보처리기사" })];
-  await open();
-  await openSuggestions();
-  await click("계획 받기");
-  await settle();
-  expect(called("find_exam_dates")).toMatchObject([{ name: "정보처리기사" }]);
-  expect(called("propose_goal")).toEqual([]);
-
-  await click("4월 18일로 정하고 계획 받기");
-  expect(called("propose_goal")).toMatchObject([{ goal: { title: "기사 따기", end: LATER } }]);
-  expect(called("create_goal")).toEqual([]);
-  // A plan that is there is the user's.
-  await type(fields()[1], "2026-04-30");
-  await click("끝낼 날짜를 4월 30일에서 4월 18일로 바꾸기");
-  expect(called("propose_goal")).toHaveLength(1);
-});
-
-test("leaving the form keeps the suggestion and the plan, and coming back sends nothing again", async () => {
-  suggestions = [goal({ endDate: "2026-04-30" })];
-  await open();
-  await openSuggestions();
-  button("계획 받기").focus();
-  await click("계획 받기");
-  await settle();
-  await click("메모로 돌아가기");
-  expect(cards()).toEqual(["기사 따기"]);
-  expect(document.activeElement).toBe(button("계획 받기"));
-  expect(called("dismiss_suggestion")).toEqual([]);
-
-  // The empty form is another one. The suggestion is there too, and opens the same plan.
-  await click("목표");
-  await click("새 목표");
-  expect(fields()[0].value).toBe("");
-  await click("목표로 돌아가기");
-  expect(document.activeElement).toBe(button("새 목표"));
-  expect(cards()).toEqual(["기사 따기"]);
-  await click("계획 받기");
-  await settle();
-  expect(button("승인")).toBeDefined();
-  expect(called("propose_goal")).toHaveLength(1);
-});
-
-test("a suggested goal can be passed over in the list of the goals too, which shows no events", async () => {
-  suggestions = [event("e", "치과"), goal()];
-  await open();
-  await click("목표");
-  expect(cards()).toEqual(["기사 따기"]);
-  button("기사 따기 넘기기").focus();
-  await click("기사 따기 넘기기");
-  expect(called("dismiss_suggestion")).toEqual([{ id: "g" }]);
-  expect(cards()).toEqual([]);
-  expect(document.activeElement).toBe(button("새 목표"));
-});
-
-test("a goal without a date sends nothing, and starts at the date", async () => {
-  suggestions = [goal()];
-  await open();
-  await openSuggestions();
-  await click("계획 받기");
-  await settle();
-  expect(fields()[0].value).toBe("기사 따기");
-  expect(document.activeElement).toBe(fields()[1]);
+  expect(cards()).toEqual(["치과"]);
   expect(calls).toEqual([]);
 });
 
-test("a goal whose suggestion is passed over stops its call to Claude", async () => {
-  suggestions = [goal({ endDate: "2026-04-30" })];
-  await open();
-  await openSuggestions();
-  held = { commands: ["propose_goal"], answers: [] };
-  await click("계획 받기");
-  await settle();
-  await click("메모로 돌아가기");
-  expect(called("cancel_proposal")).toEqual([]);
-  await click("기사 따기 넘기기");
-  expect(called("cancel_proposal")).toHaveLength(1);
-});
-
-test.each<[string, object, string]>([
-  [
-    "its end",
-    { endDate: "2026-04-30" },
-    "기사 따기 · 4월 30일 (목)까지목표와 날짜를 Claude에 보내 웹에서 찾아 계획합니다",
-  ],
-  [
-    "its exam",
-    { exam: "정보처리기사" },
-    "기사 따기시험 이름을 Claude에 보내 웹에서 날짜를 찾습니다",
-  ],
-  [
-    "neither",
-    {},
-    "기사 따기날짜를 정한 뒤 목표를 Claude에 보내 웹에서 찾아 계획합니다",
-  ],
-])("the card of a goal with %s says in one line what goes to Claude and to the web", async (_, more, text) => {
-  suggestions = [goal(more)];
-  await open();
-  await openSuggestions();
-  expect(find(".card-text")[0].textContent).toBe(text);
-});
-
-test("a plan is not asked for by itself after the user typed another title", async () => {
-  suggestions = [goal({ exam: "정보처리기사" })];
-  await open();
-  await openSuggestions();
-  await click("계획 받기");
-  await settle();
-  expect(button("4월 18일로 정하고 계획 받기")).toBeDefined();
-  await type(fields()[0], "다른 목표");
-  await click("4월 18일을 끝낼 날짜로 쓰기");
-  expect(fields()[1].value).toBe(LATER);
-  expect(called("propose_goal")).toEqual([]);
-});
-
-test("a plan is not asked for by itself again after the user cancelled it", async () => {
-  suggestions = [goal({ exam: "정보처리기사" })];
-  await open();
-  await openSuggestions();
-  await click("계획 받기");
-  await settle();
-  held = { commands: ["propose_goal"], answers: [] };
-  await click("4월 18일로 정하고 계획 받기");
-  await click("취소");
-  expect(called("cancel_proposal")).toHaveLength(1);
-
-  await type(fields()[1], "2026-04-30");
-  await click("끝낼 날짜를 4월 30일에서 4월 18일로 바꾸기");
-  await click("메모로 돌아가기");
-  await click("계획 받기");
-  await settle();
-  expect(called("propose_goal")).toHaveLength(1);
-});
-
-const unsaved = () => find(".unsaved-goals .title").map((title) => title.textContent);
-/** As after a deleted memo, an undone tidy or a sync. */
-async function loseSuggestions() {
-  suggestions = [];
-  await focusWindow();
-  expect(cards()).toEqual([]);
-}
-
-test("a proposal stays reachable without its suggestion, until its goal is saved", async () => {
-  suggestions = [goal({ endDate: "2026-04-30" })];
-  await open();
-  await openSuggestions();
-  await click("계획 받기");
-  await settle();
-  await click("메모로 돌아가기");
-  expect(unsaved()).toEqual([]);
-  await loseSuggestions();
-  await click("목표");
-  expect(unsaved()).toEqual(["기사 따기"]);
-
-  await act(async () => find(".unsaved-goals .item")[0].click());
-  expect(find(".plan-task")[0].textContent).toBe("교재 고르기");
-  await click("목표로 돌아가기");
-  expect(document.activeElement).toBe(find(".unsaved-goals .item")[0]);
-  await act(async () => find(".unsaved-goals .item")[0].click());
-  await click("승인");
-  await click("목표로 돌아가기");
-  expect(called("create_goal")).toHaveLength(1);
-  expect(unsaved()).toEqual([]);
-});
-
-test("a request that runs goes on without its suggestion, and its answer can be reached", async () => {
-  suggestions = [goal({ endDate: "2026-04-30" })];
-  await open();
-  await openSuggestions();
-  held = { commands: ["propose_goal"], answers: [] };
-  await click("계획 받기");
-  await settle();
-  await click("메모로 돌아가기");
-  await loseSuggestions();
-  await release();
-  expect(called("cancel_proposal")).toEqual([]);
-  await click("목표");
-  await act(async () => find(".unsaved-goals .item")[0].click());
-  expect(button("승인")).toBeDefined();
-});
-
-test("a form that the user filled in stays without its suggestion, and an untouched one goes", async () => {
-  suggestions = [goal(), goal({ id: "h", title: "책 쓰기" }), goal({ id: "i", title: "금연", exam: "금연 시험" })];
-  await open();
-  await openSuggestions();
-  const start = async (card: number) => {
-    await act(async () => find<HTMLButtonElement>(".card button:last-child")[card].click());
-    await settle();
-  };
-  await start(0);
-  await type(fields()[1], "2026-04-30");
-  await click("메모로 돌아가기");
-  await start(1);
-  await click("메모로 돌아가기");
-  // Only the name of the exam.
-  held = { commands: ["find_exam_dates"], answers: [] };
-  await start(2);
-  await click("취소");
-  await type(find(".exam input")[0], "다른 시험");
-  await click("메모로 돌아가기");
-  await loseSuggestions();
-  await click("목표");
-  expect(unsaved()).toEqual(["기사 따기", "금연"]);
-
-  await click("기사 따기 버리기");
-  expect(unsaved()).toHaveLength(2);
-  await click("버리기");
-  expect(unsaved()).toEqual(["금연"]);
-  expect(document.activeElement).toBe(button("새 목표"));
-});
-
-test("passing over a goal asks first when that discards a proposal", async () => {
-  suggestions = [goal({ endDate: "2026-04-30" })];
-  await open();
-  await openSuggestions();
-  await click("계획 받기");
-  await settle();
-  await click("메모로 돌아가기");
-  await click("기사 따기 넘기기");
-  expect(find(".card")[0].textContent).toContain("작성 중인 목표도 함께 버립니다.");
-  await click("취소");
-  expect(called("dismiss_suggestion")).toEqual([]);
-
-  failures = { dismiss_suggestion: "io" };
-  await click("기사 따기 넘기기");
-  await click("넘기기");
-  await click("계획 받기");
-  expect(button("승인")).toBeDefined();
-  await click("메모로 돌아가기");
-
-  failures = {};
-  await click("기사 따기 넘기기");
-  await click("넘기기");
-  expect(called("dismiss_suggestion")).toHaveLength(2);
-  expect(cards()).toEqual([]);
-  expect(document.activeElement).toBe(box());
-  await click("목표");
-  expect(unsaved()).toEqual([]);
-});
-
-test("the box of the memo view shows the tidy and its result there, and the way back from a plan", async () => {
-  found = { todos: 0, suggestions: [goal()] };
+test("the box of the memo view shows the tidy and its result there", async () => {
   await open();
   await click("메모");
   await ask("치과");
   expect(lines()).toEqual([done("치과")]);
   expect(find(".memo-list .title").map((title) => title.textContent)).toEqual(["제목 치과"]);
-
-  await click("계획 받기");
-  await click("메모로 돌아가기");
-  expect(button("메모").getAttribute("aria-current")).toBe("page");
 });
 
 test("the page of a result shows the tidied text, which the memo gets only on a press", async () => {

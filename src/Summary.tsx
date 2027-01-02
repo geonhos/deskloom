@@ -9,12 +9,13 @@ const NOW_CHECK_MS = 30_000;
 
 export type SummaryProps = {
   agenda: Agenda;
-  goals: GoalListState;
+  /** Only if there are some. */
+  goals: GoalListState | undefined;
   /** Gets the row that was pressed too, for the way back. */
   onOpen: (view: "agenda" | "goals", opener: HTMLElement) => void;
 };
 
-/** A line for today and one for the goals. Each opens its screen, which also has the reasons. */
+/** A line for today, and one for the goals. Each opens its screen, which also has the reasons. */
 export function Summary({ agenda, goals, onOpen }: SummaryProps) {
   const now = useNow();
   return (
@@ -22,9 +23,11 @@ export function Summary({ agenda, goals, onOpen }: SummaryProps) {
       <Row name="할 일" onOpen={(row) => onOpen("agenda", row)}>
         <TodoLine {...agenda} now={now} />
       </Row>
-      <Row name="목표" onOpen={(row) => onOpen("goals", row)}>
-        <GoalLine {...goals} now={now} />
-      </Row>
+      {goals && (
+        <Row name="목표" onOpen={(row) => onOpen("goals", row)}>
+          <GoalLine {...goals} now={now} />
+        </Row>
+      )}
     </ul>
   );
 }

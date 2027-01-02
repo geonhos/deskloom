@@ -3,7 +3,7 @@ import {
   acceptEventSuggestion,
   dismissSuggestion,
   listSuggestions,
-  type EventSuggestion,
+  type Suggestion,
 } from "./suggestions.ts";
 import { useLoad } from "./useLoad.ts";
 
@@ -48,7 +48,7 @@ export function useSuggestions(version: number, onChange: () => void) {
 
   const dismiss = (id: string) => run(id, async () => void (await dismissSuggestion(id)));
 
-  const accept = ({ id, memoId, title }: EventSuggestion) =>
+  const accept = ({ id, memoId, title }: Suggestion) =>
     run(id, async () => {
       const answer = await acceptEventSuggestion(id);
       const text =

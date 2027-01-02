@@ -54,15 +54,15 @@ const toResult = (answer: Answer, added: string[]): Result =>
 
 /**
  * A search for the dates of an exam and its result, which stays until another one replaces it. It is
- * for the title of the goal, unless there is a `name`.
+ * for the title of the goal, unless the user types another name.
  */
-export function useExamSearch(start?: FoundDates, name?: string) {
+export function useExamSearch(start?: FoundDates) {
   const call = useCall(cancelExamSearch);
   /** What the user made of the name. */
-  const [typed, setTyped] = useState(name);
+  const [typed, setTyped] = useState<string>();
   const [result, setResult] = useState<Result | undefined>(start?.found);
   /** Whether the search is on screen, or only the button that shows it. */
-  const [isOpen, setIsOpen] = useState(name !== undefined || result !== undefined);
+  const [isOpen, setIsOpen] = useState(result !== undefined);
   /** The dates of all searches that became todos. */
   const [added, setAdded] = useState(start?.added ?? []);
   const [isAdding, setIsAdding] = useState(false);
@@ -156,8 +156,6 @@ export function useExamSearch(start?: FoundDates, name?: string) {
 type GoalEnd = {
   day: string;
   isBusy: boolean;
-  /** Whether a change also asks Claude for the plan. */
-  asksForPlan: boolean;
   onChange: (day: string) => void;
 };
 
@@ -386,11 +384,8 @@ function DateRow(props: DateRowProps) {
 function UseAsEnd({ day, goalEnd }: { day: string; goalEnd: GoalEnd }) {
   const isUsed = goalEnd.day === day;
   const isDisabled = isUsed || goalEnd.isBusy;
-  const [set, change] = goalEnd.asksForPlan
-    ? ["로 정하고 계획 받기", "바꾸고 계획 받기"]
-    : ["을 끝낼 날짜로 쓰기", "바꾸기"];
-  let label = `${formatDate(day)}${set}`;
-  if (goalEnd.day) label = `끝낼 날짜를 ${formatDate(goalEnd.day)}에서 ${formatDate(day)}로 ${change}`;
+  let label = `${formatDate(day)}을 끝낼 날짜로 쓰기`;
+  if (goalEnd.day) label = `끝낼 날짜를 ${formatDate(goalEnd.day)}에서 ${formatDate(day)}로 바꾸기`;
   if (isUsed) label = `끝낼 날짜: ${formatDate(day)}`;
   return (
     <button

@@ -156,6 +156,23 @@ export function useTidies(
     };
   }, []);
 
+  // Another device can have tidied a memo since, and then there is nothing left to ask for it.
+  useEffect(() => {
+    const { stopped } = latest.current;
+    const failed = results.filter(({ error, todos, canUndo }) => error !== undefined && !todos && !canUndo);
+    for (const id of new Set([...stopped, ...failed.map(({ id }) => id)])) {
+      if (latest.current.waiting.includes(id) || runOf(id)) continue;
+      look(id).then(
+        ({ isDone }) => {
+          if (!isDone || !isMounted.current || runOf(id) || latest.current.waiting.includes(id)) return;
+          drop(id);
+          close(id);
+        },
+        () => {},
+      );
+    }
+  }, [memos]);
+
   // A user who tidies, undoes or excludes a memo in the panel has taken it over.
   useEffect(
     () =>

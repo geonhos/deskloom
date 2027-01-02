@@ -1,25 +1,9 @@
-.goals .found {
-  margin: 0 0 24px;
-}
-
 .goal-form {
   grid-template-columns: 1fr 1fr;
 }
 
 .goals .about {
   margin-bottom: 24px;
-}
-
-.unsaved-goals li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  column-gap: 16px;
-  border-bottom: 1px solid var(--border-hairline);
-}
-
-.unsaved-goals .confirm {
-  padding-bottom: 8px;
 }
 
 .ask {

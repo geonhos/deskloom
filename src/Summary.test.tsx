@@ -139,9 +139,11 @@ test("a goal that is over is said to be", async () => {
   expect(lines("목표")).toEqual(["면허 따기", "기한 지남 · 3월 1일"]);
 });
 
-test("with nothing to do each row says so", async () => {
+test("with nothing to do the row of the todos says so, and there is none for goals", async () => {
   await open();
-  expect(["할 일", "목표"].map(lines)).toEqual([[NOTHING_LEFT], ["아직 목표가 없습니다."]]);
+  expect(lines("할 일")).toEqual([NOTHING_LEFT]);
+  expect(find(".summary button")).toHaveLength(1);
+  expect(button("목표")).toBeUndefined();
 });
 
 const NOTHING_LEFT = "오늘 남은 할 일이 없습니다.";
@@ -152,7 +154,6 @@ const unreadable = { todos: [], goals: [], tasks: [], unreadable: 1 };
 test.each<[string, () => void, string, string[]]>([
   ["the todos load", () => silent.push("list_todos"), "할 일", [LOADING]],
   ["the tasks of the goals load", () => silent.push("list_today_goal_tasks"), "할 일", [LOADING]],
-  ["the goals load", () => silent.push("list_goals"), "목표", [LOADING]],
   ["the todos cannot be read", () => failing.push("list_todos"), "할 일", [UNKNOWN]],
   ["the tasks of the goals cannot be read", () => failing.push("list_today_goal_tasks"), "할 일", [UNKNOWN]],
   ["the goals cannot be read", () => failing.push("list_goals"), "목표", ["목표를 읽지 못함"]],
@@ -198,6 +199,7 @@ test.each([
   ["할 일", "할 일", "3월 10일 화요일"],
   ["목표", "목표", "목표"],
 ])("the row %s opens %s at its heading, and the way back finds the row again", async (name, view, heading) => {
+  answers.list_goals = { goals: [goal("b", "면허 따기", "2026-03-20", 1, 2)], unreadable: 0 };
   await open();
   await click(row(name));
   expect(current()).toBe(view);
@@ -221,6 +223,7 @@ test("the row of today leads back to today when another day was chosen", async (
 });
 
 test("each view keeps its focus and its scroll position", async () => {
+  answers.list_goals = { goals: [goal("b", "면허 따기", "2026-03-20", 1, 2)], unreadable: 0 };
   await open();
   const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   await shortcut("2");
@@ -239,6 +242,7 @@ test("each view keeps its focus and its scroll position", async () => {
 });
 
 test("a tab that was reached with the keyboard keeps the focus", async () => {
+  answers.list_goals = { goals: [goal("b", "면허 따기", "2026-03-20", 1, 2)], unreadable: 0 };
   await open();
   button("목표").focus();
   await click(button("목표"));
@@ -273,18 +277,4 @@ test("the summary leaves an open memo on a narrow window and the trash to themse
   expect(isEditing()).toBe(true);
   await click(button("휴지통"));
   expect(find(".summary")).toEqual([]);
-});
-
-test("the way back leads to the list once the user went to another tab", async () => {
-  const suggestion = { id: "s", memoId: "m", kind: "goal", title: "면허", endDate: null, exam: null };
-  answers.list_suggestions = { suggestions: [suggestion], unreadable: 0 };
-  await open();
-  await click(button("확인할 제안 1개"));
-  await click(button("계획 받기"));
-  expect(button("메모로 돌아가기")).toBeDefined();
-  await click(button("할 일"));
-  await click(button("목표"));
-  await click(button("목표로 돌아가기"));
-  expect(current()).toBe("목표");
-  expect(find("h1")[0].textContent).toBe("목표");
 });

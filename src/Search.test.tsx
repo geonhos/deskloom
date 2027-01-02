@@ -361,11 +361,11 @@ test("a found todo that is not listed any more shows the todos, also from the tr
   expect(document.querySelector(".todos")!.closest("[hidden]")).toBeNull();
 });
 
-test("Cmd+3 leaves search for that screen", async () => {
+test("Cmd+2 leaves search for that screen", async () => {
   await search("우유");
 
-  await press("3", { metaKey: true });
+  await press("2", { metaKey: true });
 
   expect(searchBox()).toBeNull();
-  expect(button("목표").getAttribute("aria-current")).toBe("page");
+  expect(button("할 일").getAttribute("aria-current")).toBe("page");
 });
