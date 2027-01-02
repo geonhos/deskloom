@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { formatDueDay } from "./dates.ts";
 import { isComposing, mayMoveFocus, submitOnEnter } from "./keys.ts";
+import { hasTexts, isText, useStored } from "./stored.ts";
 import { TodoError } from "./TodoError.tsx";
 import { addTodo, type Todo } from "./todos.ts";
 
@@ -17,14 +18,15 @@ type AddEntryProps = {
 
 /** One field for the title. The day shows while the field is in use or something is filled in. */
 export function AddEntry({ day, chosen, today, titleInput, onSubmit, onAdded }: AddEntryProps) {
-  const [title, setTitle] = useState("");
+  const [title = "", setTitle] = useStored<string>("todo.title", isText);
   /** What the user set, which can be no day at all. */
-  const [typedDay, setTypedDay] = useState<string>();
+  const [typed, setTyped] = useStored<{ day: string }>("todo.day", hasTexts("day"));
+  const typedDay = typed?.day;
   const [seenChosen, setSeenChosen] = useState(chosen);
   if (chosen !== seenChosen) {
     setSeenChosen(chosen);
     // The day that was pressed last counts.
-    setTypedDay(undefined);
+    setTyped(undefined);
   }
   // Until the user sets one, a todo is for the day on screen, and one of today needs none.
   const date = typedDay ?? (day === today ? "" : day);
@@ -61,7 +63,7 @@ export function AddEntry({ day, chosen, today, titleInput, onSubmit, onAdded }: 
     try {
       const added = await addTodo(title, date || null);
       setTitle("");
-      setTypedDay(undefined);
+      setTyped(undefined);
       if (mayMoveFocus(part.current)) titleInput.current?.focus();
       onAdded(added);
     } catch (cause) {
@@ -104,7 +106,7 @@ export function AddEntry({ day, chosen, today, titleInput, onSubmit, onAdded }: 
               type="date"
               value={date}
               readOnly={isSaving}
-              onChange={(event) => setTypedDay(event.target.value)}
+              onChange={(event) => setTyped({ day: event.target.value })}
               onKeyDown={submitOnEnter}
             />
           </label>
