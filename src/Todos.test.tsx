@@ -854,3 +854,23 @@ test("undo of a delete reopens the edit with the text that was not saved", async
   expect(field("할 일 수정", "할 일").value).toBe("우유 두 팩과 달걀");
   expect(document.activeElement).toBe(field("할 일 수정", "할 일"));
 });
+
+test("a new todo and an edit that are not saved are still there after a restart", async () => {
+  await open();
+  await type(document.querySelector<HTMLInputElement>("input[aria-label='새 할 일']")!, "치과 예약");
+  await openRow("우유");
+  await type(field("할 일 수정", "할 일"), "우유 두 개");
+
+  await act(async () => root.unmount());
+  root = createRoot(document.querySelector("div")!);
+  await open();
+  const added = document.querySelector<HTMLInputElement>("input[aria-label='새 할 일']")!;
+  expect(added.value).toBe("치과 예약");
+  expect(field("할 일 수정", "할 일").value).toBe("우유 두 개");
+  expect(writes).toEqual([]);
+
+  // What was saved or given up does not come back.
+  await click(button("취소"));
+  await type(added, "");
+  expect(Object.keys(localStorage).filter((key) => key.startsWith("deskloom.form."))).toEqual([]);
+});
