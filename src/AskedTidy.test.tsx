@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
 import type { Memo } from "./memos.ts";
 import type { Accepted, Suggestion } from "./suggestions.ts";
-import type { AiState, TidiedBody } from "./tidy.ts";
+import type { AiState, KeptBody, TidiedBody } from "./tidy.ts";
 
 let root: Root;
 let memos: Memo[];
@@ -15,7 +15,7 @@ let count = 0;
 let ai: AiState;
 let suggestions: Suggestion[];
 /** How many todos a tidy finds, and what it suggests. */
-let found: { todos: number; suggestions: Suggestion[]; body?: TidiedBody };
+let found: { todos: number; suggestions: Suggestion[]; body?: TidiedBody; folder?: string; keptBody?: KeptBody };
 /** The memos that were tidied, or excluded from it. */
 let tidiedIds: Set<string>;
 let excludedIds: Set<string>;
@@ -110,7 +110,8 @@ function run(command: string, args: Record<string, unknown>): unknown {
       tidiedIds.add(memo.id);
       suggestions = [...suggestions, ...found.suggestions.map((one) => ({ ...one, memoId: memo.id }))];
       const todos = Array.from({ length: found.todos }, (_, index) => ({ title: `할 일 ${index}`, due: null }));
-      return { memo: next(memo, `제목 ${memo.body}`), category: null, summary: null, todos, body: found.body };
+      const { body, folder, keptBody } = found;
+      return { memo: next(memo, `제목 ${memo.body}`), category: null, summary: null, todos, body, folder, keptBody };
     }
     case "use_tidied_text": {
       if (!memo) throw { code: "conflict", message: "" };
@@ -162,6 +163,8 @@ beforeEach(() => {
   held = undefined;
   todoReads = 0;
   localStorage.clear();
+  // 저장 alone sends nothing then.
+  localStorage.setItem("deskloom.tidyOnSave", "off");
   mockIPC(
     async (command, args) => {
       const input = structuredClone(args) as Record<string, unknown>;
@@ -1237,7 +1240,7 @@ test("what 정리 취소 does is told in full, and in the same words in the pane
   await ask("치과");
   const text = find(".after-memo .undo .detail")[0].textContent;
   expect(text).toBe(
-    "추가한 할 일과 남은 제안을 지우고, 제목·분류·요약과 다듬은 본문을 정리 전으로 바꿉니다. 직접 바꾼 것은 그대로 둡니다.",
+    "추가한 할 일과 남은 제안을 지우고, 제목·분류·요약·폴더와 다듬은 본문을 정리 전으로 바꿉니다. 직접 바꾼 것은 그대로 둡니다.",
   );
   await click("메모");
   await act(async () => row("치과").click());
@@ -1601,7 +1604,7 @@ test("the box of the memo view shows the tidy and its result there, and the way 
 });
 
 test("the page of a result shows the tidied text, which the memo gets only on a press", async () => {
-  found = { todos: 0, suggestions: [], body: { text: "## 치과\n", isUsed: false } };
+  found = { todos: 0, suggestions: [], body: { original: "글", text: "## 치과\n", isUsed: false } };
   await open();
   await ask("글");
   expect(lines()).toEqual([done("글")]);
@@ -1617,4 +1620,80 @@ test("the page of a result shows the tidied text, which the memo gets only on a 
   expect(find(".after-memo [role=alert]")).toEqual([]);
   await click("원래 본문으로 되돌리기");
   expect(memos[0].body).toBe("글");
+});
+
+const turnOn = () => localStorage.removeItem("deskloom.tidyOnSave");
+
+test("저장 tidies a new memo by itself, and the other button saves it without that", async () => {
+  turnOn();
+  await open();
+  await write("치과");
+  await click("저장");
+  expect(called("tidy_memo")).toHaveLength(1);
+  expect(lines()).toEqual([done("치과")]);
+
+  await write("장보기");
+  await click("정리 없이 저장");
+  await write("산책");
+  await press({ shiftKey: true });
+  expect(called("create_memo")).toHaveLength(3);
+  expect(called("tidy_memo")).toHaveLength(1);
+});
+
+test("the switch turns the tidy of new memos off and on", async () => {
+  turnOn();
+  await open();
+  const checkbox = () => find<HTMLInputElement>(".auto-tidy input")[0];
+  expect(checkbox().checked).toBe(true);
+  await act(async () => checkbox().click());
+  expect(checkbox().checked).toBe(false);
+  await write("치과");
+  expect(button("AI 정리")).toBeDefined();
+  await click("저장");
+  expect(called("tidy_memo")).toEqual([]);
+
+  await act(async () => checkbox().click());
+  await write("장보기");
+  await click("저장");
+  expect(called("tidy_memo")).toHaveLength(1);
+});
+
+test("without the consent 저장 saves first, and then asks once whether to tidy", async () => {
+  turnOn();
+  ai = { available: true, consent: false };
+  await open();
+  await write("치과");
+  await click("저장");
+  expect(memos).toHaveLength(1);
+  expect(find(".consent")[0].textContent).toContain("메모는 저장했습니다.");
+  expect(called("tidy_memo")).toEqual([]);
+
+  await click("동의하고 정리");
+  expect(called("set_ai_consent")).toEqual([{ consent: true }]);
+  expect(called("tidy_memo")).toHaveLength(1);
+  expect(find(".consent")).toEqual([]);
+});
+
+test("a no to the tidy of new memos turns it off, and is not asked again", async () => {
+  turnOn();
+  ai = { available: true, consent: false };
+  await open();
+  await write("치과");
+  await click("저장");
+  await click("취소");
+  expect(find<HTMLInputElement>(".auto-tidy input")[0].checked).toBe(false);
+  await write("장보기");
+  await click("저장");
+  expect(memos).toHaveLength(2);
+  expect(find(".consent")).toEqual([]);
+  expect(called("tidy_memo")).toEqual([]);
+});
+
+test("the page of a result says where the memo went and why its text stayed", async () => {
+  found = { todos: 0, suggestions: [], folder: "건강", keptBody: "unchanged" };
+  await open();
+  await ask("치과");
+  expect(below()).toContain("‘건강’ 폴더에 넣었습니다.");
+  expect(below()).toContain("본문은 고칠 곳이 없어 그대로 두었습니다.");
+  expect(button("정리 취소")).toBeDefined();
 });

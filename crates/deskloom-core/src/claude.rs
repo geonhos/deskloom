@@ -499,6 +499,7 @@ mod tests {
 
     use super::*;
     use crate::ai::Cancellable;
+    use crate::ai::Known;
     use crate::exam_ai::{ExamDates, ExamRequest};
     use crate::gate::AiGate;
     use crate::goal::{GoalDetails, NewTask};
@@ -543,7 +544,16 @@ mod tests {
         permission: &dyn Permission,
     ) -> Result<TidyResult, AiError> {
         let today = "2026-03-10".parse().unwrap();
-        cli.tidy(memo, today, &["건강검진".into()], permission)
+        let known = Known {
+            categories: vec!["건강검진".into()],
+            ..Known::default()
+        };
+        // Only the title matters here.
+        cli.tidy(memo, today, &known, permission)
+            .map(|result| TidyResult {
+                kept_text: None,
+                ..result
+            })
     }
 
     struct Always;
@@ -826,7 +836,7 @@ mod tests {
     fn the_memo_is_not_sent_if_the_permission_ends_during_the_login_check() {
         for (change, expected) in [
             (
-                r#"echo '{"aiConsent":false}' > "$folder/settings.json""#,
+                r#"echo '{"aiStructureConsent":false}' > "$folder/settings.json""#,
                 AiError::NoConsent,
             ),
             (

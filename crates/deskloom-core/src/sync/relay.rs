@@ -542,7 +542,8 @@ mod tests {
         let memos = MemoStore::new(phone.root.path());
         let memo = memos.create(body, now()).unwrap();
         let assistant = RemoteAssistant(phone.service.clone());
-        assistant.tidy(&memo, now().date_naive(), &[], &Cancellable::default())
+        let known = crate::ai::Known::default();
+        assistant.tidy(&memo, now().date_naive(), &known, &Cancellable::default())
     }
 
     /// Everything that the two files of the relay hold, once they are empty again.

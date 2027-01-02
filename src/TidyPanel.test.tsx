@@ -527,7 +527,7 @@ test("where Claude cannot run nothing can be sent, but the rest of the panel sta
 });
 
 test("the preview of a tidied text shows its pictures", async () => {
-  newBody = { text: "바다\n\n![[20260310-1a2b3c4d.jpg]]", isUsed: false };
+  newBody = { original: "내일 치과", text: "바다\n\n![[20260310-1a2b3c4d.jpg]]", isUsed: false };
   await open();
   await click("AI 정리");
   expect(calls).toContainEqual(["read_picture", { name: "20260310-1a2b3c4d.jpg" }]);
@@ -535,22 +535,25 @@ test("the preview of a tidied text shows its pictures", async () => {
 });
 
 test("a tidied text is shown first, replaces the memo's on a press, and can go back", async () => {
-  newBody = { text: "## 치과\n\n- 내일", isUsed: false };
+  newBody = { original: "내일 치가", text: "## 치과\n\n- 내일", isUsed: false };
   await open();
   await click("AI 정리");
-  const preview = document.querySelector(".preview")!;
-  expect(preview.querySelector("h4")!.textContent).toBe("치과");
+  const sides = () => [...document.querySelectorAll(".tidied-text .side")].map((side) => side.textContent);
+  expect(sides()).toEqual(["변경 전내일 치가", expect.stringMatching(/^변경 후치과\s*내일\s*$/)]);
+  expect(document.querySelector(".after .preview h4")!.textContent).toBe("치과");
+  expect(document.querySelector(".before mark")!.textContent).toBe("치가");
+  expect(document.querySelector(".after mark")!.textContent).toBe("치과");
   expect(calls.map(([command]) => command)).toEqual(["tidy_memo"]);
 
   await click("본문에 적용");
   expect(calls.at(-1)).toEqual(["use_tidied_text", { id, revision: "saved", tidied: true }]);
   expect(changes.at(-1)).toEqual({ from: "saved", memo: text(id, "changed") });
-  expect(shown()).toContain("다듬은 본문으로 바꿨습니다.");
+  expect(shown()).toContain("메모 본문이 AI가 다듬은 글로 바뀌어 있습니다.");
 
   await click("원래 본문으로 되돌리기");
   expect(calls.at(-1)).toEqual(["use_tidied_text", { id, revision: "saved", tidied: false }]);
   // It was seen already, so it opens only on a press.
-  expect(document.querySelector(".preview")).toBeNull();
-  await click("보기");
-  expect(document.querySelector(".preview")).not.toBeNull();
+  expect(sides()).toEqual([]);
+  await click("전/후 보기");
+  expect(sides()).toHaveLength(2);
 });

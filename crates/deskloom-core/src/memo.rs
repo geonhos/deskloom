@@ -610,7 +610,7 @@ fn join(folder: &str, name: &str) -> String {
 }
 
 /// Whether a Mac or an iPhone takes both for the same file.
-fn is_same_name(one: &str, other: &str) -> bool {
+pub(crate) fn is_same_name(one: &str, other: &str) -> bool {
     let key = |name: &str| name.nfc().flat_map(char::to_lowercase).collect::<String>();
     key(one) == key(other)
 }

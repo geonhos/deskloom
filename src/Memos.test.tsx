@@ -53,6 +53,8 @@ beforeEach(() => {
   held = {};
   beforeWrite = undefined;
   localStorage.clear();
+  // 저장 alone sends nothing then.
+  localStorage.setItem("deskloom.tidyOnSave", "off");
   // Only these, because React's `act` needs the others.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   mockIPC(
@@ -601,7 +603,7 @@ test("when text cannot be stored the app keeps working and says so", async () =>
   const setItem = () => {
     throw new DOMException("full", "QuotaExceededError");
   };
-  vi.stubGlobal("localStorage", { getItem: () => null, setItem, removeItem: () => {} });
+  vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "deskloom.tidyOnSave" ? "off" : null), setItem, removeItem: () => {} });
   await open();
   await type("새 메모", "빠른 글");
 

@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use uuid::Uuid;
 
-use crate::memo::{Memo, MemoStore};
+use crate::ai::KeptText;
+use crate::memo::{is_same_name, Memo, MemoStore};
 use crate::storage::{
     self, format_timestamp, parse_timestamp, Loaded, StorageError, StorageErrorCode,
 };
@@ -34,8 +35,12 @@ pub struct TidyResult {
     /// Only suggested to the user, like the goal.
     pub events: Vec<SuggestedEvent>,
     pub goal: Option<SuggestedGoal>,
+    /// Where the memo belongs. Only for one that is in no folder.
+    pub folder: Option<String>,
     /// The body, easier to read. It replaces that of the memo only when the user says so.
     pub text: Option<String>,
+    /// Why there is none.
+    pub kept_text: Option<KeptText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +59,8 @@ pub struct TidyRecord {
     before: Metadata,
     after: Metadata,
     todos: Vec<Todo>,
+    /// The folder that the memo went to.
+    folder: Option<String>,
     texts: Option<Texts>,
 }
 
@@ -65,6 +72,11 @@ pub struct Texts {
 }
 
 impl TidyRecord {
+    /// The one that the memo went to, if it was in none.
+    pub fn folder(&self) -> Option<&str> {
+        self.folder.as_deref()
+    }
+
     pub fn texts(&self) -> Option<&Texts> {
         self.texts.as_ref()
     }
@@ -118,6 +130,7 @@ impl TidyRecord {
                 .iter()
                 .map(|json| Todo::from_json(path, json.get()))
                 .collect::<Result<_, _>>()?,
+            folder: file.folder,
             texts: file.texts,
         })
     }
@@ -135,6 +148,7 @@ impl TidyRecord {
             memo_file: self.memo_file.clone(),
             memo_id: self.memo_id.clone(),
             todos: self.todos.iter().map(raw).collect(),
+            folder: self.folder.clone(),
             texts: self.texts.clone(),
         };
         serde_json::to_vec_pretty(&file).expect("a record is always valid JSON")
@@ -153,6 +167,8 @@ struct RecordFile {
     #[serde(rename = "memoID")]
     memo_id: String,
     todos: Vec<Box<RawValue>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     texts: Option<Texts>,
 }
@@ -293,6 +309,8 @@ impl TidyStore {
                 .iter()
                 .map(|todo| Todo::new(&todo.title, todo.due, Some(memo.id()), now))
                 .collect::<Result<_, _>>()?,
+            // The user's own choice stays.
+            folder: result.folder.clone().filter(|_| memo.folder().is_empty()),
             texts: result.text.as_ref().map(|tidied| Texts {
                 original: memo.body.clone(),
                 tidied: tidied.clone(),
@@ -304,7 +322,7 @@ impl TidyStore {
         // One that cannot be read back, as with a time past the year 9999, would block every undo.
         TidyRecord::parse(&path, &data)?;
         storage::create(&path, &data)?;
-        let tidied = match self.memos.save(&tidied, tidied.updated_at()) {
+        let mut tidied = match self.memos.save(&tidied, tidied.updated_at()) {
             Ok(tidied) => tidied,
             Err(error) => {
                 // Nothing was applied. A record that cannot be erased does no harm.
@@ -320,6 +338,12 @@ impl TidyStore {
         for content in events.chain(goal) {
             self.suggestions
                 .create(content, memo.id(), record.id, record.applied_at)?;
+        }
+        if let Some(folder) = &record.folder {
+            // A memo that cannot be moved is tidied all the same.
+            if let Ok(moved) = self.memos.move_to(&tidied, folder) {
+                tidied = moved;
+            }
         }
         Ok((tidied, record))
     }
@@ -409,8 +433,8 @@ impl TidyStore {
         Ok(self.memos.save(&memo, now)?)
     }
 
-    /// Restores each metadata field that still holds the tidied value, and the text if it is still
-    /// the tidied one. Erases the added todos
+    /// Restores each metadata field that still holds the tidied value, and the text and the folder if
+    /// they are still the tidied ones. Erases the added todos
     /// that are unchanged and the suggestions that are open. Only the newest record of a memo can be undone, because an older one no
     /// longer finds its values in the memo.
     ///
@@ -462,6 +486,10 @@ impl TidyStore {
         }
         if restored != memo {
             restored = self.memos.save(&restored, restored.updated_at())?;
+        }
+        let is_moved = |folder: &String| is_same_name(folder, restored.folder());
+        if record.folder.as_ref().is_some_and(is_moved) {
+            restored = self.memos.move_to(&restored, "")?;
         }
         let mut kept_todo_ids = Vec::new();
         for todo in &record.todos {
@@ -646,6 +674,36 @@ mod tests {
         format!(
             r#"{{"after":{{}},"appliedAt":"{applied_at}","before":{{}},"id":"{id}","memoFile":"{memo_id}.md","memoID":"{memo_id}","todos":[]}}"#
         )
+    }
+
+    #[test]
+    fn a_memo_goes_to_its_folder_and_back_unless_the_user_chose_one() {
+        let root = Root::new();
+        let in_folder = |folder: &str| TidyResult {
+            folder: Some(folder.into()),
+            ..ai_result()
+        };
+        let memo = root.memos.create("치과", t0()).unwrap();
+        let (tidied, record) = root.tidy.apply(&in_folder("건강"), &memo, t0()).unwrap();
+        assert_eq!((tidied.folder(), tidied.id()), ("건강", memo.id()));
+        assert_eq!(tidied.updated_at(), memo.updated_at());
+        let (restored, _) = root.tidy.undo_newest(&tidied).unwrap().unwrap();
+        assert_eq!((restored.folder(), restored.id()), ("", memo.id()));
+        assert!(!root.folder.path().join("memos/건강").exists());
+        assert!(root.tidy.records(memo.id()).unwrap().items.is_empty());
+        assert_eq!(record.folder(), Some("건강"));
+
+        // One that the user moved on stays there.
+        let (tidied, _) = root
+            .tidy
+            .apply(&in_folder("건강"), &restored, t0())
+            .unwrap();
+        let moved = root.memos.move_to(&tidied, "가족").unwrap();
+        let (undone, _) = root.tidy.undo_newest(&moved).unwrap().unwrap();
+        assert_eq!(undone.folder(), "가족");
+
+        let (kept, record) = root.tidy.apply(&in_folder("건강"), &undone, t0()).unwrap();
+        assert_eq!((kept.folder(), record.folder()), ("가족", None));
     }
 
     #[test]

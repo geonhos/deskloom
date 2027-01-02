@@ -55,7 +55,8 @@ test("whether the AI can be reached is asked again when the sync changes", async
   await render(<App />);
   const before = calls.ai_state;
   await act(async () => emit("sync-changed"));
-  expect(calls.ai_state).toBe(before + 1);
+  // By the box and by the switch for the tidy of new memos.
+  expect(calls.ai_state).toBe(before + 2);
 });
 
 const button = (text: string) =>

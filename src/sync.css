@@ -14,3 +14,30 @@
 .sync > :is(p, .actions) {
   margin-top: 8px;
 }
+
+.auto-tidy {
+  max-width: 640px;
+  margin-top: 24px;
+}
+
+.auto-tidy label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.auto-tidy input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+
+@media (pointer: coarse) {
+  .auto-tidy label {
+    min-height: 44px;
+  }
+}

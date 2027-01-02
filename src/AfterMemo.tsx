@@ -4,7 +4,7 @@ import { ErrorNotice } from "./ErrorNotice.tsx";
 import { errorCode } from "./errors.ts";
 import { SuggestionCard, type CardActions } from "./SuggestionCard.tsx";
 import type { Suggestion } from "./suggestions.ts";
-import { tidyMessage, type AddedTodo } from "./tidy.ts";
+import { keptBodyText, movedText, tidyMessage, type AddedTodo } from "./tidy.ts";
 import { areaOf, nothingText, STOPPED, SUGGESTIONS } from "./tidyArea.ts";
 import { TidiedText } from "./TidiedText.tsx";
 import { UndoTidy } from "./UndoTidy.tsx";
@@ -167,7 +167,7 @@ type ResultPageProps = Shared & {
 };
 
 function ResultPage({ result, tidies, nothing, children, footer, ...shared }: ResultPageProps) {
-  const { todos = [], body, bodyError, undone, unsentCount, error, canUndo, isBusy } = result;
+  const { todos = [], body, bodyError, keptBody, folder, undone, unsentCount, error, canUndo, isBusy } = result;
   return (
     <Page
       {...shared}
@@ -182,6 +182,8 @@ function ResultPage({ result, tidies, nothing, children, footer, ...shared }: Re
               정리하지 않았습니다. 메모는 저장되어 있습니다.
             </p>
           )}
+          {folder && <p>{movedText(folder)}</p>}
+          {keptBody && <p>{keptBodyText(keptBody)}</p>}
           {nothing && <p>{nothing}</p>}
         </>
       }
@@ -200,8 +202,10 @@ function ResultPage({ result, tidies, nothing, children, footer, ...shared }: Re
     >
       {body && (
         <TidiedText
+          id={result.id}
+          // A new one for each tidy, and once one of the texts is in use.
+          key={`${body.isUsed} ${body.text}`}
           body={body}
-          isNew
           isBusy={isBusy}
           onUse={(isTidied) => void tidies.applyText(result, isTidied)}
         />

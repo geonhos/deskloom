@@ -4,6 +4,7 @@ import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { goalMessage } from "./goals.ts";
 import { ignoreHeldKey } from "./keys.ts";
+import type { Range } from "./diff.ts";
 import { piecesOf, type NoteIndex } from "./links.ts";
 import { toggleTask } from "./markdown.ts";
 import type { Memo } from "./memos.ts";
@@ -12,7 +13,13 @@ import { openWebPage } from "./web.ts";
 import "./note.css";
 
 /** What this needs of a node in the tree of a Markdown text. */
-type Node = { type: string; value?: string; children?: Node[]; data?: object };
+type Node = {
+  type: string;
+  value?: string;
+  children?: Node[];
+  data?: object;
+  position?: { start: { offset?: number } };
+};
 
 /** Makes buttons of the links and the tags in the text, but not of those in code. */
 function remarkNotes() {
@@ -35,6 +42,37 @@ function remarkNotes() {
     });
   };
   return change;
+}
+
+/** Marks parts of the text. Before the other plugins, which leave out where a part was. */
+function remarkMarks(marks: Range[]) {
+  return (tree: Node, file: { toString: () => string }) => {
+    const source = String(file);
+    const change = (node: Node) => {
+      node.children = node.children?.flatMap((child): Node[] => {
+        const from = child.position?.start.offset;
+        const { value } = child;
+        // A text with an escape is another one than in the source.
+        if (child.type !== "text" || value === undefined || from === undefined || !source.startsWith(value, from)) {
+          change(child);
+          return [child];
+        }
+        const parts: Node[] = [];
+        let at = 0;
+        for (const [start, end] of marks) {
+          if (end <= from || start >= from + value.length) continue;
+          const [first, last] = [Math.max(start - from, at), Math.min(end - from, value.length)];
+          if (first > at) parts.push({ type: "text", value: value.slice(at, first) });
+          const children = [{ type: "text", value: value.slice(first, last) }];
+          parts.push({ type: "emphasis", children, data: { hName: "mark" } });
+          at = last;
+        }
+        if (at < value.length) parts.push({ type: "text", value: value.slice(at) });
+        return parts;
+      });
+    };
+    change(tree);
+  };
 }
 
 const PLUGINS = [remarkGfm, remarkBreaks, remarkNotes];
@@ -146,12 +184,14 @@ type NoteViewProps = Actions & {
   text: string;
   /** What the text is. */
   label?: string;
+  /** The parts that stand out, in their order. */
+  marks?: Range[];
   /** For Escape. Without it, the text does not take the focus either. */
   onClose?: () => void;
 };
 
 /** A note as it reads, not as it is typed. HTML in it is shown as text, and only the pictures of the app are loaded. */
-export function NoteView({ text, label = "메모 내용", onClose, ...actions }: NoteViewProps) {
+export function NoteView({ text, label = "메모 내용", marks, onClose, ...actions }: NoteViewProps) {
   const part = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<unknown>();
 
@@ -184,7 +224,7 @@ export function NoteView({ text, label = "메모 내용", onClose, ...actions }:
       >
         <ActionsContext value={{ ...actions, text, onWeb: openWeb }}>
           {text.trim() ? (
-            <Markdown remarkPlugins={PLUGINS} components={COMPONENTS}>
+            <Markdown remarkPlugins={marks ? [[remarkMarks, marks], ...PLUGINS] : PLUGINS} components={COMPONENTS}>
               {text}
             </Markdown>
           ) : (

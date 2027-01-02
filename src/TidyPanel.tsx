@@ -289,10 +289,11 @@ function Panel(props: TidyPanelProps) {
       )}
       {data?.body && !run?.isTidy && (
         <TidiedText
-          // A new one for each tidy, which shows it at once.
-          key={`${outcome?.todos !== undefined} ${data.body.text}`}
+          // A new one for each tidy, and once one of the texts is in use.
+          key={`${data.body.isUsed} ${data.body.text}`}
+          id={id}
           body={data.body}
-          isNew={outcome?.todos !== undefined}
+          comesIntoView={outcome?.todos !== undefined}
           isBusy={isBusy}
           onUse={applyText}
         />
