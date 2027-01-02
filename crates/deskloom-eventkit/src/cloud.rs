@@ -1,6 +1,7 @@
 //! [`Drive`] backed by iCloud Drive. The app needs no iCloud entitlement for it: a Mac opens the folder by
 //! its path, and the user chooses it on iOS.
 
+use std::ffi::c_void;
 use std::io;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -13,7 +14,8 @@ use swift_rs::{autoreleasepool, swift, SRString};
 swift!(fn deskloom_cloud_choose(name: &SRString) -> SRString);
 swift!(fn deskloom_cloud_open(token: &SRString) -> SRString);
 swift!(fn deskloom_cloud_files(path: &SRString) -> SRString);
-swift!(fn deskloom_cloud_watch(path: &SRString, callback: extern "C" fn()));
+// `callback` is an `extern "C" fn()`. The macro takes no function pointers.
+swift!(fn deskloom_cloud_watch(path: &SRString, callback: *const c_void));
 
 pub struct ICloudDrive {
     /// The name of the app's folder there.
@@ -65,6 +67,7 @@ pub fn watch(folder: &Path, handler: impl Fn() + Send + Sync + 'static) {
     }
     let _ = ON_CHANGE.set(Box::new(handler));
     let path = folder.to_string_lossy();
+    let changed = changed as extern "C" fn() as *const c_void;
     autoreleasepool!(unsafe { deskloom_cloud_watch(&path.as_ref().into(), changed) });
 }
 

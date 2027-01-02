@@ -18,7 +18,7 @@ private func withFolder(_ body: (URL) throws -> Void) throws {
         try Data("1".utf8).write(to: device.appending(path: "a.json"))
         let first = try CloudFolder.files(in: folder.path)
         #expect(first.map(\.name) == ["device/a.json"])
-        #expect(first.allSatisfy(\.isReady))
+        #expect(first.allSatisfy { $0.isReady })
         #expect(try CloudFolder.files(in: folder.path) == first)
         try Data("12".utf8).write(to: device.appending(path: "a.json"))
         #expect(try CloudFolder.files(in: folder.path) != first)
