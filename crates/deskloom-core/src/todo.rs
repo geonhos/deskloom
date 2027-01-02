@@ -12,6 +12,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Datelike, NaiveDate, SubsecRound, TimeZone, Utc};
 use serde::de::DeserializeOwned;
@@ -215,6 +216,26 @@ impl TodoStore {
         let todo = Todo::new(title, due, source_memo_id, now)?;
         self.create(&todo)?;
         Ok(todo)
+    }
+
+    /// Adds a todo unless one has this title and day already, done or not. Returns whether it did.
+    pub fn add_once(
+        &self,
+        title: &str,
+        due: Option<Day>,
+        source_memo_id: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<bool, TodoError> {
+        /// From the check to the save, so that of two calls at once one sees the todo of the other.
+        static ADDING: Mutex<()> = Mutex::new(());
+        let _guard = ADDING.lock().unwrap_or_else(PoisonError::into_inner);
+        let todo = Todo::new(title, due, source_memo_id, now)?;
+        let is_same = |other: &Todo| other.title == todo.title && other.due == todo.due;
+        if self.load()?.items.iter().any(is_same) {
+            return Ok(false);
+        }
+        self.create(&todo)?;
+        Ok(true)
     }
 
     pub(crate) fn create(&self, todo: &Todo) -> Result<(), StorageError> {
@@ -486,6 +507,37 @@ mod tests {
 
     fn text(path: &Path) -> String {
         fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn a_todo_is_added_once_whatever_was_done_with_it() {
+        let root = Root::new();
+        let add = |title, due| root.store.add_once(title, due, Some("memo"), t0()).unwrap();
+        assert!(add("치과", day("2026-03-13")));
+        assert!(!add(" 치과 ", day("2026-03-13")));
+        root.store.complete(root.only_todo().id(), t0()).unwrap();
+        assert!(!add("치과", day("2026-03-13")));
+        assert_eq!(root.only_todo().source_memo_id.as_deref(), Some("memo"));
+        // Another day or another title is another todo.
+        assert!(add("치과", day("2026-03-14")));
+        assert!(add("안과", day("2026-03-13")));
+        assert_eq!(root.store.load().unwrap().items.len(), 3);
+    }
+
+    #[test]
+    fn of_two_adds_at_once_only_one_adds_the_todo() {
+        let root = Root::new();
+        let add = || root.store.add_once("치과", None, None, t0()).unwrap();
+        let added = std::thread::scope(|scope| {
+            let calls: Vec<_> = (0..8).map(|_| scope.spawn(add)).collect();
+            calls
+                .into_iter()
+                .map(|call| call.join().unwrap())
+                .filter(|&added| added)
+                .count()
+        });
+        assert_eq!(added, 1);
+        root.only_todo();
     }
 
     #[test]

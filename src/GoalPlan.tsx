@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
-import { errorCode } from "./calendar.ts";
+import { errorCode } from "./errors.ts";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import { formatWeek, localDay, mondayOf, weekOf, type Week } from "./dates.ts";
 import { GoalError } from "./GoalError.tsx";
@@ -154,7 +154,7 @@ export function AskForPlan(props: AskProps) {
     <div ref={askPart} className="ask">
       <p className={isAsking ? "notice" : undefined} role={isAsking ? "status" : undefined}>
         {isAsking
-          ? `${ASK_TEXT[kind].sent} 메모와 일정은 보내지 않았습니다. Claude가 웹을 검색해 계획을 만드는 중입니다. 4분까지 걸릴 수 있으며, 다른 화면을 봐도 계속합니다.`
+          ? `${ASK_TEXT[kind].sent} 메모와 할 일은 보내지 않았습니다. Claude가 웹을 검색해 계획을 만드는 중입니다. 4분까지 걸릴 수 있으며, 다른 화면을 봐도 계속합니다.`
           : ASK_TEXT[kind].before}
         {plan?.tasks.some(isFilled) && " 새 제안이 오면 지금 계획을 대신합니다."}
       </p>

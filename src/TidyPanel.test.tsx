@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Memo } from "./memos.ts";
 import type { AddedTodo, TidyState } from "./tidy.ts";
+import { formatDate } from "./dates.ts";
 import { TidyPanel, type MemoChange } from "./TidyPanel.tsx";
 
 const text = (id: string, revision: string, body = "내일 치과"): Memo => ({
@@ -168,7 +169,7 @@ test("a tidy shows what it did, and can be undone", async () => {
   const terms = [...document.querySelectorAll("dd")].map((term) => term.textContent);
   expect(terms).toEqual(["건강", "내일 치과에 간다."]);
   const items = [...document.querySelectorAll("li")].map((item) => item.textContent);
-  expect(items).toEqual(["치과 가기 3월 11일까지"]);
+  expect(items).toEqual([`치과 가기 ${formatDate("2026-03-11")}까지`]);
 
   keptTodos = 1;
   await click("정리 취소");

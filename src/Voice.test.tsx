@@ -27,8 +27,6 @@ let slow: { command: string; until: Promise<void> } | undefined;
 let visibility: DocumentVisibilityState;
 
 const READS: Record<string, () => unknown> = {
-  calendar_access: () => ({ events: "denied", reminders: "denied" }),
-  list_today_reminders: () => ({ access: "denied", reminders: [] }),
   list_today_goal_tasks: () => ({ tasks: [], unreadable: 0 }),
   list_todos: () => ({ todos: [], unreadable: 0 }),
   list_goals: () => ({ goals: [], unreadable: 0 }),
@@ -39,7 +37,6 @@ const READS: Record<string, () => unknown> = {
   tidy_state: () => ({ category: null, summary: null, excluded: false, canUndo: false, consent: true }),
   voice_supported: () => supported,
   search_files: () => ({ memos: found(memos.map((memo) => ({ ...memo, snippet: memo.body, category: null }))), todos: found([]) }),
-  search_calendar: () => ({ events: found([]), reminders: found([]) }),
 };
 const found = (hits: object[]) => ({ hits, total: hits.length, unreadable: 0, failed: false });
 
@@ -275,7 +272,7 @@ test("removed words come back into the box, unsaved, until something else is wri
 test("Escape in another field does not end the recording", async () => {
   await open();
   await record("치과");
-  const other = document.querySelector<HTMLInputElement>("input[placeholder='할 일이나 일정 추가']")!;
+  const other = document.querySelector<HTMLInputElement>("input[placeholder='할 일 추가']")!;
   other.focus();
   await press({ key: "Escape" }, other);
   expect([box().value, status()]).toEqual(["치과", "녹음 중0:00"]);
@@ -436,7 +433,7 @@ test("without any words nothing is saved, and the typed text stays", async () =>
 const LEFT = "다른 화면으로 이동해 녹음을 멈췄습니다.";
 
 test.each<[string, string, () => Promise<void>]>([
-  ["the agenda", LEFT, () => click("일정")],
+  ["the agenda", LEFT, () => click("할 일")],
   ["the search", LEFT, () => press({ key: "f", metaKey: true })],
   ["another tab", LEFT, () => click("목표")],
   [

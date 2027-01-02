@@ -1,5 +1,4 @@
 import { ConfirmButton } from "./ConfirmButton.tsx";
-import { Connect } from "./Connect.tsx";
 import { formatDueDay } from "./dates.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { whenOf, type GoalSuggestion, type Suggestion } from "./suggestions.ts";
@@ -8,8 +7,6 @@ import "./suggestions.css";
 
 export type CardActions = {
   state: SuggestionsState;
-  /** The calendar or the access to it can be different now. */
-  onChange: () => void;
   /** Whether a goal that the user began from the suggestion with this id would be lost with it. */
   hasUnsaved: (id: string) => boolean;
   /** The user does not want the suggestion with this id. */
@@ -21,10 +18,9 @@ export type CardActions = {
 type SuggestionCardProps = CardActions & { suggestion: Suggestion };
 
 export function SuggestionCard(props: SuggestionCardProps) {
-  const { suggestion, state, onChange, hasUnsaved, onDismiss, onPlan } = props;
+  const { suggestion, state, hasUnsaved, onDismiss, onPlan } = props;
   const { id, title } = suggestion;
-  const { isBusy, similar, access, error } = state.attempts.get(id) ?? {};
-  const isSimilar = similar !== undefined;
+  const { isBusy, error } = state.attempts.get(id) ?? {};
   return (
     <li className="card">
       <div className="card-text">
@@ -37,9 +33,6 @@ export function SuggestionCard(props: SuggestionCardProps) {
         <p className="detail">
           {suggestion.kind === "event" ? whenOf(suggestion) : aboutPlan(suggestion)}
         </p>
-        {isSimilar && (
-          <p role="status">같은 시간에 ‘{similar || "제목 없음"}’ 일정이 이미 있습니다.</p>
-        )}
       </div>
       <div className="actions">
         {hasUnsaved(id) ? (
@@ -64,12 +57,8 @@ export function SuggestionCard(props: SuggestionCardProps) {
           </button>
         )}
         {suggestion.kind === "event" ? (
-          <button
-            type="button"
-            aria-disabled={isBusy}
-            onClick={() => void state.accept(suggestion, isSimilar)}
-          >
-            {isSimilar ? "그래도 넣기" : state.mustConnect ? "캘린더 연결하고 넣기" : "캘린더에 넣기"}
+          <button type="button" aria-disabled={isBusy} onClick={() => void state.accept(suggestion)}>
+            할 일에 넣기
           </button>
         ) : (
           <button
@@ -83,9 +72,6 @@ export function SuggestionCard(props: SuggestionCardProps) {
           </button>
         )}
       </div>
-      {access && access !== "fullAccess" && (
-        <Connect kind="events" status={access} onAnswer={onChange} />
-      )}
       {error !== undefined && <ErrorNotice error={error} />}
     </li>
   );

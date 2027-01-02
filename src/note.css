@@ -1,0 +1,277 @@
+.note {
+  min-height: 240px;
+  color: var(--text-primary);
+  font-size: 15px;
+  line-height: 1.7;
+}
+
+.note:focus-visible {
+  outline: 0;
+}
+
+.note > * + * {
+  margin-top: 12px;
+}
+
+.note :is(p, h3, h4, h5, h6) {
+  color: inherit;
+}
+
+.note :is(h3, h4, h5, h6) {
+  margin-bottom: 0;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.note > :is(h3, h4, h5, h6):not(:first-child) {
+  margin-top: 24px;
+}
+
+.note .h1 {
+  font-size: 20px;
+}
+
+.note .h2 {
+  font-size: 17px;
+}
+
+.note .h3 {
+  font-size: 15px;
+}
+
+.note :is(ul, ol) {
+  padding-left: 24px;
+}
+
+.note ul {
+  list-style: disc;
+}
+
+.note li > :is(ul, ol) {
+  margin-top: 0;
+}
+
+.note .task-list-item {
+  list-style: none;
+}
+
+/* The box stands where the others have their dot. */
+.note .task-list-item > input:first-child,
+.note .task-list-item > p:first-child > input:first-child {
+  margin-left: -24px;
+}
+
+.note input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0 8px 0 0;
+  accent-color: var(--accent);
+  vertical-align: -3px;
+}
+
+.note blockquote {
+  margin-left: 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.note :is(code, pre) {
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 13px;
+}
+
+.note code {
+  padding: 2px 4px;
+}
+
+.note pre {
+  padding: 12px;
+  overflow-x: auto;
+}
+
+.note pre code {
+  padding: 0;
+}
+
+.note hr {
+  border: 0;
+  border-top: 1px solid var(--border-strong);
+}
+
+/* A wide table scrolls by itself, not the page. */
+.note .table {
+  overflow-x: auto;
+}
+
+.note table {
+  border-collapse: collapse;
+}
+
+.note :is(th, td) {
+  padding: 4px 12px;
+  border: 1px solid var(--border-hairline);
+  text-align: left;
+}
+
+/* In the middle of a sentence, and as long as that needs. */
+.note .link {
+  display: inline;
+  font-weight: inherit;
+  text-align: left;
+  text-underline-offset: 3px;
+}
+
+.note .missing {
+  color: var(--text-muted);
+  text-decoration-style: dashed;
+}
+
+.tag {
+  height: 28px;
+  padding: 0 8px;
+  border-color: transparent;
+  border-radius: 14px;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.note .tag {
+  height: auto;
+  padding: 1px 8px;
+  color: var(--accent);
+  line-height: 1.5;
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+/* More than the rows of the list have. */
+.memo-list .tags button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: auto;
+  height: 28px;
+  padding: 0 10px;
+}
+
+.memo-list .tags .tag {
+  background: var(--bg-subtle);
+}
+
+.memo-list .tags .tag[aria-pressed="true"],
+.memo-list .tags .tag[aria-pressed="true"] .detail {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* Stays in sight, above the keyboard and the tabs of a phone, when the text box goes on below. */
+.link-picker {
+  position: sticky;
+  z-index: 1;
+  bottom: calc(max(var(--keyboard, 0px), var(--tabs)) + 8px);
+  max-height: 232px;
+  margin-top: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-surface);
+}
+
+.link-picker [role="option"] {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  cursor: default;
+}
+
+.link-picker .title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.link-picker .detail {
+  flex: none;
+}
+
+.link-picker [aria-selected="true"] {
+  background: var(--bg-subtle);
+}
+
+.link-picker [aria-selected="true"] .detail {
+  color: var(--text-secondary);
+}
+
+.editor > header h2 {
+  margin-right: auto;
+}
+
+/* Its text starts where the lines start. */
+.way-back {
+  margin: 0 0 4px -12px;
+}
+
+.backlinks {
+  margin-top: 24px;
+}
+
+.backlinks li {
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.backlinks button {
+  display: grid;
+  width: 100%;
+  height: auto;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  line-height: 1.6;
+  text-align: left;
+}
+
+.backlinks button:hover:enabled {
+  background: transparent;
+}
+
+.backlinks button:hover .title {
+  color: var(--accent);
+}
+
+.backlinks .detail {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+@media (pointer: coarse) {
+  .note {
+    font-size: 16px;
+  }
+
+  .memo-list .tags button {
+    height: 44px;
+    border-radius: 22px;
+  }
+
+  .link-picker [role="option"] {
+    align-items: center;
+    min-height: 44px;
+  }
+
+  .way-back button {
+    height: 44px;
+  }
+}

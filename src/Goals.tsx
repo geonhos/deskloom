@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { errorCode } from "./calendar.ts";
+import { errorCode } from "./errors.ts";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import { formatDueDay, localDay, mondayOf } from "./dates.ts";
 import type { FoundDates } from "./ExamDates.tsx";
@@ -78,7 +78,7 @@ type GoalsProps = {
   asked: AskedGoal | undefined;
   /** Each new one goes back from a goal to the list. */
   listAsked: object | undefined;
-  /** The trash, the calendar or the access to it can be different now. */
+  /** The trash or the todos can be different now. */
   onChange: () => void;
   /** The revision of the item that was last taken out of the trash. */
   taken: string | undefined;
@@ -89,7 +89,7 @@ type GoalsProps = {
 };
 
 export function Goals(props: GoalsProps) {
-  const { version, list, asked, listAsked, onChange, taken, cards, onPlanned } = props;
+  const { list, asked, listAsked, onChange, taken, cards, onPlanned } = props;
   const suggestions = cards.state.suggestions.filter((suggestion) => suggestion.kind === "goal");
   const { goals, data, error, reload, update, show } = list;
   const [screen, setScreen] = useState<Screen>("list");
@@ -366,7 +366,6 @@ export function Goals(props: GoalsProps) {
       {reachable.map((form) => (
         <div key={form.key} hidden={openForm !== form.key}>
           <NewGoal
-            version={version}
             suggestion={form.suggestion}
             isShown={openForm === form.key}
             onWork={(work) => setWork(form.key, work)}
@@ -382,8 +381,7 @@ export function Goals(props: GoalsProps) {
         return (
           <div key={goal.id} hidden={openId !== goal.id}>
             <GoalDetail
-              version={version}
-              opened={goal}
+                opened={goal}
               listed={listed}
               isGone={data !== undefined && !listed}
               isNew={isNew}

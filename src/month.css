@@ -110,66 +110,6 @@
   margin: 0 -12px 0 auto;
 }
 
-.event-row {
-  border-bottom: 1px solid var(--border-hairline);
-}
-
-.event-row.open .title {
-  font-weight: 600;
-}
-
-.facts {
-  display: grid;
-  gap: 4px;
-  padding: 8px 0 12px;
-}
-
-.facts > div {
-  display: grid;
-  grid-template-columns: 56px minmax(0, 1fr);
-  gap: 12px;
-}
-
-.facts dt {
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-
-.facts dd {
-  white-space: pre-line;
-}
-
-.facts .link {
-  text-align: left;
-  overflow-wrap: anywhere;
-}
-
-.facts .there {
-  display: block;
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-
-.read-only {
-  padding-bottom: 12px;
-  font-size: 13px;
-}
-
-/* The button that deletes, away from the other one. */
-.event-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-bottom: 12px;
-}
-
-/* One thing at a time. */
-.event-actions:has(.confirm) > button {
-  display: none;
-}
-
 .edit h3 {
   margin: 8px 0;
   color: var(--text-primary);
@@ -182,35 +122,19 @@
     width: max(100%, 308px);
     margin-inline: min(0px, (100% - 308px) / 2);
   }
-
-  .event-form .due-time select {
-    padding: 0 2px;
-  }
 }
 
 /* For a finger. */
 @media (max-width: 600px), (pointer: coarse) {
   .month-head button,
   .calendar .more button,
-  .event-form button,
-  .add-entry button,
-  .event-actions button {
+  .add-entry button {
     min-width: 44px;
     height: 44px;
   }
 
-  .event,
-  .event-form .check {
-    min-height: 44px;
-  }
-
-  :is(.event-form, .add-entry) :is(input:not([type="checkbox"]), select) {
+  .add-entry input {
     height: 44px;
-  }
-
-  .calendar .link {
-    margin: -11px 0;
-    padding: 11px 0;
   }
 }
 

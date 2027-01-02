@@ -483,7 +483,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::calendar::LocalTime;
+    use crate::local_time::LocalTime;
     use crate::suggestion::Answer;
 
     fn at(text: &str) -> DateTime<Utc> {

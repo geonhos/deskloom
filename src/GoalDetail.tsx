@@ -31,7 +31,6 @@ import { TaskEditor } from "./TaskEditor.tsx";
 type Change = (goal: Goal) => Promise<Goal>;
 
 type GoalDetailProps = {
-  version: number;
   /** As it was when it was opened. */
   opened: Goal;
   /** As it is in the list, if it is there. */
@@ -48,7 +47,7 @@ type GoalDetailProps = {
   onDelete: (goal: Goal) => Promise<void>;
   /** The goal can be different now. */
   onReload: () => Promise<unknown>;
-  /** The calendar or the access to it can be different now. */
+  /** The todos can be different now. */
   onChange: () => void;
   /** Names the place that `onClose` goes to. */
   backLabel: string;
@@ -57,7 +56,7 @@ type GoalDetailProps = {
 
 /** Stays mounted while hidden, so that open edits, a running call and a plan survive. */
 export function GoalDetail(props: GoalDetailProps) {
-  const { version, opened, listed, isGone, isNew, dates, isShown, asked } = props;
+  const { opened, listed, isGone, isNew, dates, isShown, asked } = props;
   const { onSaved, onDelete, onReload, onChange, backLabel, onClose } = props;
   // Stays as it was last read when it is gone.
   const [goal, setGoal] = useState(listed ?? opened);
@@ -320,7 +319,7 @@ export function GoalDetail(props: GoalDetailProps) {
           onAsk={ask}
         />
       )}
-      <ExamDates exam={exam} title={goal.title} version={version} onChange={onChange} />
+      <ExamDates exam={exam} title={goal.title} onChange={onChange} />
     </>
   );
 }

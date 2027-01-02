@@ -1,57 +1,6 @@
 // Run with `pnpm test`, which sets TZ=Asia/Seoul.
 import { expect, test } from "vitest";
-import type { CalendarEvent, EventTime } from "./calendar.ts";
-import { dueFromInput, formatEventTime, groupByDay, weeksUntil } from "./dates.ts";
-
-const event = (title: string, time: EventTime): CalendarEvent => ({
-  id: title,
-  externalId: title,
-  title,
-  calendarName: "개인",
-  time,
-  occurrenceDate: "2026-03-10",
-  isDetached: false,
-  isRecurring: false,
-});
-
-test("events are grouped by local start day, and running events by the first day shown", () => {
-  const days = groupByDay(
-    [
-      event("휴가", { kind: "allDay", firstDay: "2026-03-08", lastDay: "2026-03-11" }),
-      event("종일", { kind: "allDay", firstDay: "2026-03-11", lastDay: "2026-03-11" }),
-      // 08:00 on 11 March in Seoul, still 10 March in UTC.
-      event("조찬", { kind: "timed", start: "2026-03-10T23:00:00Z", end: "2026-03-11T00:00:00Z", timeZone: null }),
-    ],
-    new Date(2026, 2, 10),
-  );
-  expect(days.map(({ date, events }) => [date.getDate(), events.map(({ title }) => title)])).toEqual([
-    [10, ["휴가"]],
-    [11, ["종일", "조찬"]],
-  ]);
-});
-
-test("event times are written in local time", () => {
-  const cases: [EventTime, string][] = [
-    [{ kind: "allDay", firstDay: "2026-03-10", lastDay: "2026-03-10" }, "종일"],
-    [{ kind: "allDay", firstDay: "2026-03-10", lastDay: "2026-03-12" }, "3월 10일 –\n3월 12일"],
-    [{ kind: "timed", start: "2026-03-10T00:00:00Z", end: "2026-03-10T01:30:00Z", timeZone: null }, "09:00–10:30"],
-    [
-      { kind: "timed", start: "2026-03-10T14:00:00Z", end: "2026-03-10T16:00:00Z", timeZone: null },
-      "3월 10일 23:00 –\n3월 11일 01:00",
-    ],
-  ];
-  for (const [time, expected] of cases) expect(formatEventTime(time)).toBe(expected);
-});
-
-test("the form makes no due date, a date, or a local time", () => {
-  expect(dueFromInput("", "09:00")).toBeNull();
-  expect(dueFromInput("2026-03-10", "")).toEqual({ kind: "date", date: "2026-03-10" });
-  expect(dueFromInput("2026-03-10", "09:00")).toEqual({
-    kind: "dateTime",
-    at: "2026-03-10T00:00:00.000Z",
-    timeZone: "Asia/Seoul",
-  });
-});
+import { weeksUntil } from "./dates.ts";
 
 test.each([
   // From the Monday before a Thursday to an end in the next week.

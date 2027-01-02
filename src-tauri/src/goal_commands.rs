@@ -763,8 +763,6 @@ mod tests {
     use std::fs;
     use std::sync::OnceLock;
 
-    use deskloom_core::calendar::{Access, AccessStatus};
-    use deskloom_core::fake::FakeCalendar;
     use deskloom_core::memo::MemoStore;
     use deskloom_core::todo::TodoStore;
     use deskloom_core::web::WebSource;
@@ -810,12 +808,7 @@ mod tests {
 
         fn with(ask: Option<AskAi>, asked: Arc<Mutex<Vec<Value>>>) -> Self {
             let folder = tempfile::tempdir().unwrap();
-            let access = Access {
-                events: AccessStatus::NotDetermined,
-                reminders: AccessStatus::NotDetermined,
-            };
-            let calendar = Arc::new(FakeCalendar::new(access, vec![]));
-            let app = crate::commands::register(mock_builder(), calendar)
+            let app = crate::commands::register(mock_builder())
                 .manage(GoalStore::new(folder.path()))
                 .manage(MemoStore::new(folder.path()))
                 .manage(TodoStore::new(folder.path()))

@@ -4,7 +4,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
-import { formatDay } from "./dates.ts";
 
 const memo = (id: string, body: string) => ({
   id,
@@ -17,23 +16,19 @@ const memo = (id: string, body: string) => ({
 
 const group = (...hits: object[]) => ({ hits, total: hits.length, unreadable: 0, failed: false });
 const noFiles = { memos: group(), todos: group() };
-const noCalendar = { events: group(), reminders: group() };
 const hit = (id: string, title: string) => ({ ...memo(id, ""), title, snippet: "", category: null });
 
 let root: Root;
-/** What each search command answers to a query. */
+/** What the search answers to a query. */
 let files: (query: string) => unknown;
-let calendar: (query: string) => unknown;
 /** What `list_memos` answers. */
 let list: () => unknown;
 /** What the lists of the home screen answer. */
 let todos: object[];
 /** When set, `list_todos` waits for it. */
 let late: Promise<void> | undefined;
-let reminders: object[];
 let goals: object[];
 let tasks: object[];
-let events: object[];
 
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -42,33 +37,22 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   todos = [];
   late = undefined;
-  reminders = [];
   goals = [];
   tasks = [];
-  events = [];
   files = () => noFiles;
-  calendar = () => noCalendar;
   const memos = [memo("a", "장보기"), memo("b", "치과 예약")];
   list = () => ({ memos, unreadable: 0 });
   mockIPC(
     (command, args) => {
       const { query } = args as { query: string };
       if (command === "search_files") return files(query);
-      if (command === "search_calendar") return calendar(query);
       if (command === "ai_state") return { available: false, consent: false };
       if (command === "voice_supported") return false;
       if (command === "list_suggestions") return { suggestions: [], unreadable: 0 };
       if (command === "list_memos") return list();
       if (command === "list_today_goal_tasks") return { tasks, unreadable: 0 };
       if (command === "list_goals") return { goals, unreadable: 0 };
-      if (command === "list_events") return events;
-      if (command === "event_details") {
-        const { event } = args as { event: object };
-        return { event, calendarId: "c", location: "본관 3층", notes: null, link: null, recurrence: null, alerts: [] };
-      }
-      if (command === "list_today_reminders") return { access: "fullAccess", reminders };
       if (command === "list_todos") return Promise.resolve(late).then(() => ({ todos, unreadable: 0 }));
-      if (command === "calendar_access") return { events: "fullAccess", reminders: "fullAccess" };
       if (command === "tidy_state") return { consent: true };
       if (command === "save_memo") return new Promise(() => {});
       return [];
@@ -114,11 +98,7 @@ const editor = () => document.querySelector<HTMLTextAreaElement>("[aria-label='�
 async function search(query: string) {
   await press("f", { metaKey: true });
   await type(searchBox()!, query);
-  await pause();
 }
-
-/** Until the calendar is searched too. */
-const pause = () => act(async () => void (await vi.advanceTimersByTimeAsync(250)));
 
 /** The text of the search screen. */
 const shown = () => document.querySelector("[role=search]")!.textContent;
@@ -170,28 +150,13 @@ test("a late answer to an older query does not replace a newer one", async () =>
   expect(shown()).not.toContain("옛 결과");
 });
 
-test("the calendar is searched only when typing stops", async () => {
-  const asked: string[] = [];
-  calendar = (query) => {
-    asked.push(query);
-    return noCalendar;
-  };
-  await press("f", { metaKey: true });
-  for (const query of ["치", "치과", "치과 예"]) await type(searchBox()!, query);
-  expect(asked).toEqual([]);
-  expect(shown()).not.toContain("일치하는 항목이 없습니다.");
-  await pause();
-  expect(asked).toEqual(["치과 예"]);
-  expect(shown()).toContain("일치하는 항목이 없습니다.");
-});
-
-test("nothing found is said only once both sources have answered the query", async () => {
+test("nothing found is said only once the query has its answer", async () => {
   let answer!: (value: unknown) => void;
-  calendar = () => new Promise((resolve) => (answer = resolve));
+  files = () => new Promise((resolve) => (answer = resolve));
   await search("없는 말");
   expect(shown()).not.toContain("일치하는 항목이 없습니다.");
 
-  await act(async () => answer(noCalendar));
+  await act(async () => answer(noFiles));
 
   expect(shown()).toContain("일치하는 항목이 없습니다.");
 });
@@ -201,23 +166,20 @@ test("sources that could not be read are named, and the others are shown", async
     memos: { ...group(hit("a", "장보기")), unreadable: 2 },
     todos: { ...group(), failed: true },
   });
-  calendar = () => Promise.reject("broken");
 
   await search("장");
 
   expect(shown()).toContain("장보기");
   expect(shown()).toContain("메모 파일 2개를 읽지 못해 검색에서 뺐습니다.");
   expect(shown()).toContain("할 일을 읽지 못해 검색 결과에서 빠졌습니다.");
-  expect(shown()).toContain("일정과 미리 알림을 검색하지 못했습니다.");
   expect(shown()).not.toContain("일치하는 항목이 없습니다.");
 });
 
-test.each(["memos", "todos", "events", "reminders"])(
+test.each(["memos", "todos"])(
   "a failed source (%s) is named, and nothing is said to be missing",
   async (kind) => {
     const failed = { ...group(), failed: true };
-    if (kind in noFiles) files = () => ({ ...noFiles, [kind]: failed });
-    else calendar = () => ({ ...noCalendar, [kind]: failed });
+    files = () => ({ ...noFiles, [kind]: failed });
     await search("없는 말");
 
     expect(shown()).toContain("읽지 못해 검색 결과에서 빠졌습니다.");
@@ -226,15 +188,10 @@ test.each(["memos", "todos", "events", "reminders"])(
 );
 
 test("an error of an older query does not count as an answer to a newer one", async () => {
-  calendar = () => ({
-    ...noCalendar,
-    reminders: group({ title: "회의 준비", due: null, listName: "집" }),
-  });
   files = () => Promise.reject(new Error("failed"));
   await search("회");
   files = () => new Promise(() => {});
   await type(searchBox()!, "회의");
-  await pause();
   await press("Enter");
 
   expect(searchBox()).not.toBeNull();
@@ -302,16 +259,6 @@ test("Cmd+F during a search puts the focus back into the box", async () => {
   expect(document.activeElement).toBe(searchBox());
 });
 
-test("Enter opens a memo while the calendar has not answered", async () => {
-  files = () => ({ ...noFiles, memos: group(hit("b", "치과 예약")) });
-  calendar = () => new Promise(() => {});
-  await search("치과");
-
-  await press("Enter");
-
-  expect(editor()!.value).toBe("치과 예약");
-});
-
 test.each([
   ["click", () => click(button("치과 예약"))],
   ["Enter in the search box", () => press("Enter")],
@@ -328,18 +275,13 @@ test.each([
 
 const LATER = "2099-12-24";
 const flags = { done: false, overdue: false, later: true };
-const plain = { externalId: null, title: "우유", listName: "집", isRecurring: false };
 
 test.each([
-  ["할 일", "todos", { id: "t", title: "우유", due: LATER, done: false }],
-  ["마감일 없는 미리 알림", "reminders", { ...plain, id: "r", due: null }],
-  ["마감일 있는 미리 알림", "reminders", { ...plain, id: "s", due: { kind: "date", date: LATER } }],
-])("a found item (%s) gets the focus, also from a folded part and from an open goal", async (_, kind, found) => {
-  todos = [{ id: "t", revision: "1", title: "우유", due: LATER, ...flags }];
-  reminders = [
-    { ...plain, id: "r", due: null, day: null, ...flags, later: false },
-    { ...plain, id: "s", due: { kind: "date", date: LATER }, day: LATER, ...flags },
-  ];
+  ["with a day", LATER, "2099년 12월 24일 목요일"],
+  ["without a day", null, "3월 10일 화요일"],
+])("a found todo %s gets the focus, also from an open goal", async (_, due, heading) => {
+  vi.useFakeTimers({ now: new Date("2026-03-10T12:00:00+09:00"), toFake: ["Date"] });
+  todos = [{ id: "t", revision: "1", title: "우유", due, ...flags, later: due !== null }];
   goals = [{ id: "g", title: "집 정리", end: LATER, tasks: [], weeks: [] }];
   await act(async () => void window.dispatchEvent(new Event("focus")));
   await click(button("목표"));
@@ -347,24 +289,16 @@ test.each([
   const shownTitle = () =>
     [...document.querySelectorAll("h1")].filter((h1) => !h1.closest("[hidden]")).map((h1) => h1.textContent);
   expect(shownTitle()).toEqual(["집 정리"]);
-  files = () => ({ ...noFiles, ...(kind === "todos" && { todos: group(found) }) });
-  calendar = () => ({ ...noCalendar, ...(kind !== "todos" && { [kind]: group(found) }) });
+  files = () => ({ ...noFiles, todos: group({ id: "t", title: "우유", due, done: false }) });
   await search("우유");
 
   await click(document.querySelector<HTMLElement>("[role=search] li button")!);
 
-  expect(shownTitle()).not.toContain("집 정리");
-  // One with a day is shown on that day, and one without among all that comes after today.
-  const [title, position, count] = {
-    t: ["2099년 12월 24일 목요일", 0, 2] as const,
-    s: ["2099년 12월 24일 목요일", 1, 2] as const,
-    r: [formatDay(new Date()), 2, 3] as const,
-  }[found.id]!;
-  expect(shownTitle()).toEqual([title]);
+  expect(shownTitle()).toEqual([heading]);
   const rows = [...document.querySelectorAll(".todo .item")];
-  expect(rows).toHaveLength(count);
-  expect(document.activeElement).toBe(rows[position]);
-  expect(rows[position].closest("[hidden]")).toBeNull();
+  expect(rows).toHaveLength(1);
+  expect(document.activeElement).toBe(rows[0]);
+  expect(rows[0].closest("[hidden]")).toBeNull();
 });
 
 test("a found todo gets the focus from a goal that was opened from a task", async () => {
@@ -380,37 +314,6 @@ test("a found todo gets the focus from a goal that was opened from a task", asyn
   await click(document.querySelector<HTMLElement>("[role=search] li button")!);
 
   expect(document.activeElement!.textContent).toBe("우유");
-});
-
-test("a found event shows its day with the event open", async () => {
-  const time = { kind: "timed", start: "2025-02-14T01:00:00Z", end: "2025-02-14T02:00:00Z", timeZone: null };
-  const event = {
-    id: "e",
-    title: "우유 회의",
-    calendarName: "업무",
-    time,
-    occurrenceDate: time.start,
-    isDetached: false,
-    isRecurring: false,
-  };
-  events = [event];
-  await act(async () => void window.dispatchEvent(new Event("focus")));
-  calendar = () => ({ ...noCalendar, events: group(event) });
-  await click(button("메모"));
-  expect(document.querySelector(".event")).toBeNull();
-  await search("우유");
-  await click(document.querySelector<HTMLElement>("[role=search] li button")!);
-
-  expect(searchBox()).toBeNull();
-  expect(document.querySelector(".event")!.textContent).toContain("우유 회의");
-  expect(document.querySelector(".event")!.closest("[hidden]")).toBeNull();
-  expect(document.querySelector("[aria-selected=true] button")!.getAttribute("aria-label")).toBe(
-    "2월 14일 금요일, 일정 1개",
-  );
-  const row = document.querySelector(".event")!;
-  expect(document.activeElement).toBe(row);
-  expect(row.getAttribute("aria-expanded")).toBe("true");
-  expect(document.querySelector(".facts")!.textContent).toContain("본관 3층");
 });
 
 test("the arrow keys move between the search box and the results", async () => {

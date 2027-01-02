@@ -4,10 +4,12 @@ import { Consent } from "./Consent.tsx";
 import type { Quick } from "./drafts.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { isSaveKey, mayMoveFocus, onKey } from "./keys.ts";
+import type { NoteIndex } from "./links.ts";
 import { createMemo, type Memo } from "./memos.ts";
 import { aiState, setAiConsent } from "./tidy.ts";
 import type { BoxHold } from "./useBoxAway.ts";
 import { useKeyboardInset } from "./useKeyboardInset.ts";
+import { useLinkPicker } from "./useLinkPicker.tsx";
 import { useLoad } from "./useLoad.ts";
 import { useVoice } from "./useVoice.ts";
 import { VoiceControls } from "./VoiceControls.tsx";
@@ -20,10 +22,11 @@ type QuickWriteProps = {
   onCreated: (memo: Memo, wantsTidy: boolean) => void;
   onHold: (hold: BoxHold) => void;
   box: RefObject<HTMLTextAreaElement | null>;
+  index: NoteIndex;
 };
 
 export function QuickWrite(props: QuickWriteProps) {
-  const { quick, onChange, isKept, onCreated, onHold, box } = props;
+  const { quick, onChange, isKept, onCreated, onHold, box, index } = props;
   const { text, isBusy } = quick;
   const [error, setError] = useState<unknown>();
   /** The text that the user wants to send, but without the consent. */
@@ -40,6 +43,7 @@ export function QuickWrite(props: QuickWriteProps) {
     part,
     onText: (text) => onChange({ text }),
   });
+  const picker = useLinkPicker({ box, text, index });
   const isRecording = voice.session?.phase === "recording";
   /** The box takes only what is spoken. */
   const isSpeaking = isRecording || voice.session?.phase === "stopping";
@@ -104,11 +108,15 @@ export function QuickWrite(props: QuickWriteProps) {
           rows={Math.min(Math.max(text.split("\n").length, 2), 12)}
           value={text}
           readOnly={isBusy || isSpeaking}
+          {...picker.props}
+          onBlur={picker.onBlur}
           onChange={(event) => {
+            picker.onInput();
             voice.clearNote();
             onChange({ text: event.target.value });
           }}
           onKeyDown={(event) => {
+            if (picker.onKeyDown(event)) return;
             const wantsTidy = event.shiftKey;
             if (wantsTidy && !ai?.available) return;
             onKey(isSaveKey, () => {
@@ -117,6 +125,7 @@ export function QuickWrite(props: QuickWriteProps) {
             })(event);
           }}
         />
+        {picker.list}
         <div className="actions">
           {voice.isSupported && (
             <VoiceControls

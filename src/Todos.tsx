@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { errorCode, type TodayReminder } from "./calendar.ts";
+import { errorCode } from "./errors.ts";
 import { formatDueDay } from "./dates.ts";
 import { whenText } from "./dayList.ts";
 import type { Goal, NewTask, TodayGoalTask } from "./goals.ts";
@@ -13,8 +13,6 @@ import {
   onKey,
   submitOnEnter,
 } from "./keys.ts";
-import { reminderKey } from "./DeleteReminder.tsx";
-import { ReminderNotices, ReminderRow } from "./TodayReminders.tsx";
 import { TaskEditor } from "./TaskEditor.tsx";
 import { GoalTaskNotices } from "./TodayGoalTasks.tsx";
 import { TodoError } from "./TodoError.tsx";
@@ -65,7 +63,7 @@ type TodosProps = {
   today: string;
   /** Unfolds what comes after today. */
   onUnfold: () => void;
-  /** The trash, the reminders or the access to them can be different now. */
+  /** The trash can be different now. */
   onChange: () => void;
   /** The revision of the item that was last taken out of the trash. */
   taken: string | undefined;
@@ -74,10 +72,10 @@ type TodosProps = {
   onOpenGoal: (id: string, opener: HTMLElement) => void;
 };
 
-/** The rows of the todos, the reminders and the tasks, and what happened to them. */
+/** The rows of the todos and the tasks, and what happened to them. */
 export function useTodoRows(props: TodosProps) {
   const { agenda, day, today, onUnfold, onChange, taken, goals, onOpenGoal } = props;
-  const { apple, tasks } = agenda;
+  const { tasks } = agenda;
   const { data, error, reload, update } = agenda.todos;
   const [openTasks, setOpenTasks] = useState(new Map<string, OpenTask>());
   // A write can end after the user went on to another day.
@@ -159,16 +157,14 @@ export function useTodoRows(props: TodosProps) {
     void reload();
   }
 
-  /** Unfolds the place of an item that the user just changed, or says where it is. */
-  function showPlaceOf({ title, day: due, done }: { title: string; day: string | null; done: boolean }) {
+  /** Unfolds the place of a todo that the user just changed, or says where it is. */
+  function placeOf({ title, due, done }: Todo) {
     const isToday = done || !due || due <= today;
     setMoved(undefined);
     if (shownDay.current === today) {
       if (!isToday) onUnfold();
     } else if (due !== shownDay.current) setMoved({ title, to: isToday ? "오늘" : formatDueDay(due) });
   }
-
-  const placeOf = ({ title, due, done }: Todo) => showPlaceOf({ title, day: due, done });
 
   async function toggle({ id, done }: Todo) {
     if (inFlight.current.has(id)) return;
@@ -367,26 +363,6 @@ export function useTodoRows(props: TodosProps) {
     );
   }
 
-  function reminderRow(reminder: TodayReminder, when: string) {
-    const key = reminderKey(reminder);
-    return (
-      <ReminderRow
-        key={key}
-        reminder={reminder}
-        when={when}
-        rowRef={rowRef(key)}
-        isBusy={apple.busy.has(key) || apple.deletion.isDeleting}
-        onToggle={() => {
-          // It goes back there, and keeps the focus only if it is shown.
-          if (reminder.done && !reminder.day) onUnfold();
-          else if (reminder.done) showPlaceOf({ ...reminder, done: false });
-          void apple.toggle(reminder);
-        }}
-        onDelete={() => apple.remove(reminder)}
-      />
-    );
-  }
-
   function closeTask(id: string) {
     if (mayMoveFocus(rowElements.current.get(id))) refocus.current = id;
     setOpenTasks((all) => new Map([...all].filter(([other]) => other !== id)));
@@ -454,8 +430,7 @@ export function useTodoRows(props: TodosProps) {
   /** `shown` is the day of the list that it stands in. */
   function row(item: AgendaItem, shown: string) {
     const when = whenText(item, shown);
-    if (item.kind === "todo") return todoRow(item.todo, when);
-    return item.kind === "reminder" ? reminderRow(item.reminder, when) : taskRow(item.task, when);
+    return item.kind === "todo" ? todoRow(item.todo, when) : taskRow(item.task, when);
   }
 
   /** What is being edited and not in `listed`: it is gone, or in the list of another day. */
@@ -521,7 +496,6 @@ export function useTodoRows(props: TodosProps) {
         ))}
       {toggleError !== undefined && <TodoError error={toggleError} />}
       {error !== undefined && <TodoError error={error} onRetry={reload} />}
-      <ReminderNotices {...apple} />
       <GoalTaskNotices {...tasks} />
       {data !== undefined && data.unreadable > 0 && (
         <p className="notice" role="status">
@@ -532,17 +506,7 @@ export function useTodoRows(props: TodosProps) {
   );
 
   /** For the form that adds. */
-  const forAdd = {
-    canRemind: apple.access === "fullAccess",
-    titleInput: addInput,
-    onSubmit: dismiss,
-    onAdded: show,
-    onReminderAdded: (title: string, due: string) => {
-      showPlaceOf({ title, day: due, done: false });
-      if (!due) onUnfold();
-      void apple.reload();
-    },
-  };
+  const forAdd = { titleInput: addInput, onSubmit: dismiss, onAdded: show };
 
   return { parts, forAdd, row, strays, leave, focusOn: (key: string) => setWanted({ key }) };
 }

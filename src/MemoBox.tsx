@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { AfterMemo } from "./AfterMemo.tsx";
 import type { Quick } from "./drafts.ts";
+import type { NoteIndex } from "./links.ts";
 import type { Memo } from "./memos.ts";
 import { QuickWrite } from "./QuickWrite.tsx";
 import type { CardActions } from "./SuggestionCard.tsx";
@@ -16,13 +17,14 @@ type MemoBoxProps = {
   onMemoCreated: (memo: Memo, wantsTidy: boolean) => void;
   onHold: (hold: BoxHold) => void;
   tidies: Tidies;
+  index: NoteIndex;
   /** What the cards of the suggestions need. */
   cards: CardActions;
 };
 
 /** The box for a new memo, and what comes of it. */
 export function MemoBox(props: MemoBoxProps) {
-  const { quick, onQuickChange, isKept, onMemoCreated, onHold, tidies, cards } = props;
+  const { quick, onQuickChange, isKept, onMemoCreated, onHold, tidies, cards, index } = props;
   const memoBox = useRef<HTMLTextAreaElement>(null);
   return (
     <>
@@ -36,6 +38,7 @@ export function MemoBox(props: MemoBoxProps) {
         }}
         onHold={onHold}
         box={memoBox}
+        index={index}
       />
       <AfterMemo tidies={tidies} {...cards} memoBox={memoBox} />
     </>

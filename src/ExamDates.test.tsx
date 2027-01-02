@@ -4,7 +4,6 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
-import type { AccessStatus, NewEvent } from "./calendar.ts";
 import type { ExamDates, ExamEntry } from "./exams.ts";
 import type { Goal } from "./goals.ts";
 
@@ -13,20 +12,11 @@ let root: Root;
 let answer: ExamDates;
 /** The commands that were called, without the reads. */
 let calls: [string, Record<string, unknown>][];
-/** The code with which a command fails. For `add_exam_event`, only events whose title has `failingTitle`. */
+/** The code with which a command fails. For `add_todo_once`, only those whose title has `failingTitle`. */
 let failures: Record<string, string>;
 let failingTitle: string;
-/** The titles of the events in the calendar. Here each title has only one time. */
-let inCalendar: string[];
-/** The titles of events from the same page and time, by the title of the date that they are like. */
-let similar: Record<string, string>;
-/** When set, an event is saved, but the answer is this error. */
-let lostAnswer: { code?: string } | undefined;
-let access: AccessStatus;
-/** The id of the default calendar. */
-let defaultCalendar: string | undefined;
-/** When set, the access cannot be read. */
-let isAccessUnreadable: boolean;
+/** The titles of the todos. Here each title has only one day. */
+let asTodos: string[];
 /** When set, the commands here answer only when the test runs what is pushed here. */
 let held: { commands: string[]; answers: (() => void)[] } | undefined;
 
@@ -39,7 +29,7 @@ const APPLICATION: ExamEntry = {
   end: { day: "2026-03-26", time: "18:00" },
   timeZone: "Asia/Seoul",
   source: SOURCE,
-  eventTime: { kind: "allDay", firstDay: "2026-03-23", lastDay: "2026-03-26" },
+  todo: { title: "운전면허 1회 원서접수 (18:00까지)", due: "2026-03-26" },
 };
 
 const EXAM: ExamEntry = {
@@ -49,12 +39,7 @@ const EXAM: ExamEntry = {
   end: null,
   timeZone: "Asia/Seoul",
   source: SOURCE,
-  eventTime: {
-    kind: "timed",
-    start: "2026-04-18T00:00:00Z",
-    end: "2026-04-18T01:00:00Z",
-    timeZone: "Asia/Seoul",
-  },
+  todo: { title: "운전면허 1회 필기시험 (09:00)", due: "2026-04-18" },
 };
 
 const RESULT: ExamEntry = {
@@ -64,7 +49,7 @@ const RESULT: ExamEntry = {
   end: null,
   timeZone: null,
   source: { url: "http://blog.example:8080/b", title: "블로그", isOfficial: false },
-  eventTime: { kind: "allDay", firstDay: "2026-05-08", lastDay: "2026-05-08" },
+  todo: { title: "운전면허 1회 합격자 발표", due: "2026-05-08" },
 };
 
 const goal = (id: string, title: string, end: string): Goal => ({
@@ -82,20 +67,15 @@ const found = (...entries: ExamEntry[]): ExamDates => ({ status: "found", exam: 
 function run(command: string, args: Record<string, unknown>): unknown {
   if (command === "find_exam_dates") return answer;
   if (command === "propose_goal") return { weeks: [], tasks: [], sources: [], foundPages: true, done: [] };
-  if (command === "request_calendar_access") return (access = "fullAccess");
   if (command === "create_goal") {
     const { title, end } = args.goal as Goal;
     return goal("new", title, end);
   }
-  if (command === "add_exam_event") {
-    const { title } = args as NewEvent;
-    if (inCalendar.includes(title)) return { status: "alreadyThere" };
-    if (similar[title] && args.otherTitles) {
-      return { status: "possiblyThere", title: similar[title] };
-    }
-    inCalendar.push(title);
-    if (lostAnswer) throw lostAnswer;
-    return { status: "added" };
+  if (command === "add_todo_once") {
+    const title = args.title as string;
+    if (asTodos.includes(title)) return false;
+    asTodos.push(title);
+    return true;
   }
   return null;
 }
@@ -107,28 +87,11 @@ beforeEach(() => {
   calls = [];
   failures = {};
   failingTitle = "";
-  inCalendar = [];
-  similar = {};
-  lostAnswer = undefined;
-  access = "fullAccess";
-  defaultCalendar = "home";
-  isAccessUnreadable = false;
+  asTodos = [];
   held = undefined;
   localStorage.clear();
   mockIPC(
     async (command, args) => {
-      if (command === "calendar_access" && isAccessUnreadable) throw { code: "internal", message: "" };
-      if (command === "calendar_access") return { events: access, reminders: "denied" };
-      if (command === "list_event_calendars") {
-        const account = "iCloud";
-        return [
-          { id: "home", name: "개인", account },
-          { id: "work", name: "업무", account },
-        ].map((calendar) => ({ ...calendar, isDefault: calendar.id === defaultCalendar }));
-      }
-      if (command === "list_events") return [];
-      if (command === "first_weekday") return 0;
-      if (command === "list_today_reminders") return { access: "denied", reminders: [] };
       if (command === "ai_state") return { available: false, consent: false };
       if (command === "voice_supported") return false;
       if (command === "list_suggestions") return { suggestions: [], unreadable: 0 };
@@ -143,7 +106,7 @@ beforeEach(() => {
       if (held?.commands.includes(command)) {
         await new Promise<void>((resolve) => held!.answers.push(resolve));
       }
-      const isSpared = command === "add_exam_event" && !(input as NewEvent).title.includes(failingTitle);
+      const isSpared = command === "add_todo_once" && !(input.title as string).includes(failingTitle);
       if (failures[command] && !isSpared) throw { code: failures[command], message: "" };
       return structuredClone(run(command, input));
     },
@@ -260,7 +223,8 @@ test("each date shows when it is and where it comes from", async () => {
     "4월 18일 (토) 09:00",
     "5월 8일 (금)",
   ]);
-  expect(row("필기").textContent).toContain("끝나는 시각을 알 수 없어 1시간 일정으로 넣습니다.");
+  expect(row("원서접수").textContent).toContain("마지막 날인 3월 26일 할 일로 넣습니다.");
+  expect(row("필기").textContent).not.toContain("마지막 날");
   expect(row("필기").textContent).toContain(
     "출처 www.exam.example · 공식 페이지로 보임",
   );
@@ -270,170 +234,71 @@ test("each date shows when it is and where it comes from", async () => {
   expect(document.activeElement!.textContent).toBe("운전면허");
 });
 
-test("without a default calendar the user chooses one", async () => {
-  defaultCalendar = undefined;
-  await search();
-  const select = () => find<HTMLSelectElement>(".exam-calendar select")[0];
-  expect(select().selectedOptions[0].textContent).toBe("캘린더를 고르십시오");
-  await click("캘린더에 넣기");
-  expect(called("add_exam_event")).toEqual([]);
-
-  await type(select(), "work");
-  // A later default does not take the place of the choice.
-  defaultCalendar = "home";
-  await act(async () => void window.dispatchEvent(new Event("focus")));
-  expect(select().value).toBe("work");
-  await click("캘린더에 넣기");
-  expect(called("add_exam_event").map(({ calendarId }) => calendarId)).toEqual(["work", "work"]);
-});
-
 test("nothing is added before the press, and then only what is chosen", async () => {
   await search();
-  expect(find(".exam-calendar select")).toEqual([]);
   expect(["원서접수", "필기", "발표"].map((title) => box(title).checked)).toEqual([true, true, false]);
   await tick("원서접수");
   await tick("발표");
-  expect(called("add_exam_event")).toEqual([]);
+  expect(called("add_todo_once")).toEqual([]);
 
-  await click("캘린더에 넣기");
-  expect(called("add_exam_event")).toEqual([
-    {
-      title: "운전면허 1회 필기시험",
-      time: {
-        kind: "timed",
-        start: "2026-04-18T00:00:00Z",
-        end: "2026-04-18T01:00:00Z",
-        timeZone: "Asia/Seoul",
-      },
-      calendarId: null,
-      notes: [
-        "Claude가 웹에서 찾은 날짜라 틀릴 수 있습니다. 출처에서 확인하십시오.",
-        "날짜: 4월 18일 (토) 09:00",
-        "끝나는 시각을 알 수 없어 1시간으로 넣었습니다.",
-        "출처: 시험일정",
-        "https://www.exam.example/a",
-      ].join("\n"),
-      url: "https://www.exam.example/a",
-      otherTitles: [],
-    },
-    {
-      title: "운전면허 1회 합격자 발표",
-      time: { kind: "allDay", firstDay: "2026-05-08", lastDay: "2026-05-08" },
-      calendarId: null,
-      notes: [
-        "Claude가 웹에서 찾은 날짜라 틀릴 수 있습니다. 출처에서 확인하십시오.",
-        "날짜: 5월 8일 (금)",
-        "출처: 블로그",
-        "http://blog.example:8080/b",
-      ].join("\n"),
-      url: "http://blog.example:8080/b",
-      otherTitles: [],
-    },
+  await click("할 일에 넣기");
+  expect(called("add_todo_once")).toEqual([
+    { title: "운전면허 1회 필기시험 (09:00)", due: "2026-04-18" },
+    { title: "운전면허 1회 합격자 발표", due: "2026-05-08" },
   ]);
-  expect(panel()).toContain("일정 2개를 캘린더에 넣었습니다.");
+  expect(panel()).toContain("날짜 2개를 할 일에 넣었습니다.");
 });
 
-test("a period with times is an event for whole days whose title has the deadline", async () => {
-  answer = found(APPLICATION);
-  await search();
-  expect(row("원서접수").textContent).toContain(
-    "종일 일정으로 넣고, 끝나는 시각은 제목에 적습니다.",
-  );
-  await click("캘린더에 넣기");
-  const [event] = called("add_exam_event");
-  expect(event).toMatchObject({
-    title: "운전면허 1회 원서접수 (3월 26일 18:00까지)",
-    time: { kind: "allDay", firstDay: "2026-03-23", lastDay: "2026-03-26" },
-    calendarId: null,
+test("another time zone is named", async () => {
+  answer = found({
+    ...EXAM,
+    start: { day: "2026-06-06", time: "08:00" },
+    end: { day: "2026-06-06", time: "12:00" },
+    timeZone: "America/New_York",
   });
-  expect(event.notes).toContain("날짜: 3월 23일 (월) 10:00 – 3월 26일 (목) 18:00");
-});
-
-test("dates at one time are told apart by the titles that they have in the calendar", async () => {
-  const eventTime = { kind: "allDay" as const, firstDay: "2026-05-08", lastDay: "2026-05-08" };
-  const day = "2026-05-08";
-  const next = { ...APPLICATION, title: "2회 원서접수", start: { day, time: null }, eventTime };
-  answer = found(EXAM, { ...next, end: { day, time: "18:00" } }, RESULT);
-  await search();
-  await tick("발표");
-  await click("캘린더에 넣기");
-  const sent = called("add_exam_event").map(({ title, otherTitles }) => [title, otherTitles]);
-  expect(sent).toEqual([
-    ["운전면허 1회 필기시험", []],
-    ["운전면허 2회 원서접수 (5월 8일 18:00까지)", ["운전면허 1회 합격자 발표"]],
-    ["운전면허 1회 합격자 발표", ["운전면허 2회 원서접수 (5월 8일 18:00까지)"]],
-  ]);
-});
-
-test("another time zone is named, on screen and in the event", async () => {
-  const timeZone = "America/New_York";
-  const eventTime = {
-    kind: "timed" as const,
-    start: "2026-06-06T12:00:00Z",
-    end: "2026-06-06T16:00:00Z",
-    timeZone,
-  };
-  answer = found(
-    { ...APPLICATION, timeZone },
-    {
-      ...EXAM,
-      start: { day: "2026-06-06", time: "08:00" },
-      end: { day: "2026-06-06", time: "12:00" },
-      timeZone,
-      eventTime,
-    },
-  );
   await search();
   expect(row("필기").querySelector(".when")!.textContent).toBe(
     "6월 6일 (토) 08:00–12:00 · America/New_York 기준",
   );
-  expect(row("필기").textContent).not.toContain("1시간");
-  await click("캘린더에 넣기");
-  const [application, exam] = called("add_exam_event");
-  expect(application.title).toBe(
-    "운전면허 1회 원서접수 (3월 26일 18:00까지, America/New_York 기준)",
-  );
-  expect(exam.time).toEqual(eventTime);
-  expect(exam.notes).toContain("날짜: 6월 6일 (토) 08:00–12:00 · America/New_York 기준");
 });
 
 test("a failure names what is missing, and a retry adds only that", async () => {
-  failures.add_exam_event = "noCalendar";
+  failures.add_todo_once = "io";
   failingTitle = "원서접수";
   await search();
-  await click("캘린더에 넣기");
-  expect(inCalendar).toEqual(["운전면허 1회 필기시험"]);
-  expect(panel()).toContain("일정 1개를 캘린더에 넣었습니다.");
+  await click("할 일에 넣기");
+  expect(asTodos).toEqual(["운전면허 1회 필기시험 (09:00)"]);
+  expect(panel()).toContain("날짜 1개를 할 일에 넣었습니다.");
   expect(alerts()).toHaveLength(1);
-  expect(alerts()[0]).toContain("일정 1개를 넣지 못했습니다.");
-  expect(alerts()[0]).toContain("‘1회 원서접수’: 일정을 넣을 캘린더를 찾지 못했습니다.");
-  expect(row("필기").textContent).toContain("캘린더에 넣었습니다.");
-  expect(row("원서접수").textContent).not.toContain("캘린더에 넣었습니다.");
+  expect(alerts()[0]).toContain("날짜 1개를 넣지 못했습니다.");
+  expect(alerts()[0]).toContain("‘1회 원서접수’: 파일을 읽거나 쓰지 못했습니다.");
+  expect(row("필기").textContent).toContain("할 일에 넣었습니다.");
+  expect(row("원서접수").textContent).not.toContain("할 일에 넣었습니다.");
 
   failures = {};
-  await click("캘린더에 넣기");
-  expect(inCalendar).toEqual([
-    "운전면허 1회 필기시험",
-    "운전면허 1회 원서접수 (3월 26일 18:00까지)",
+  await click("할 일에 넣기");
+  expect(asTodos).toEqual([
+    "운전면허 1회 필기시험 (09:00)",
+    "운전면허 1회 원서접수 (18:00까지)",
   ]);
   expect(alerts()).toEqual([]);
   // What was added is not even asked for again.
-  expect(called("add_exam_event")).toHaveLength(3);
+  expect(called("add_todo_once")).toHaveLength(3);
 
-  // What is in the calendar cannot be added again.
+  // What is a todo already cannot be added again.
   await tick("필기");
   expect(box("필기").checked).toBe(true);
-  await click("캘린더에 넣기");
-  expect(inCalendar).toHaveLength(2);
+  await click("할 일에 넣기");
+  expect(asTodos).toHaveLength(2);
   await tick("발표");
-  await click("캘린더에 넣기");
-  expect(inCalendar.slice(2)).toEqual(["운전면허 1회 합격자 발표"]);
+  await click("할 일에 넣기");
+  expect(asTodos.slice(2)).toEqual(["운전면허 1회 합격자 발표"]);
 });
 
-test("a new search marks what is in the calendar and does not tick it", async () => {
+test("a new search marks what became a todo and does not tick it", async () => {
   await search();
-  await click("캘린더에 넣기");
-  expect(inCalendar).toHaveLength(2);
+  await click("할 일에 넣기");
+  expect(asTodos).toHaveLength(2);
 
   // Nothing found in between, and another title for the same date.
   answer = { status: "notFound" };
@@ -445,161 +310,62 @@ test("a new search marks what is in the calendar and does not tick it", async ()
     false,
     false,
   ]);
-  const mark = "전에 캘린더에 넣은 날짜입니다. 다시 골라도 캘린더에 없을 때만 넣습니다.";
+  const mark = "전에 할 일에 넣은 날짜입니다. 다시 골라도 할 일에 없을 때만 넣습니다.";
   expect(row("원서접수").textContent).toContain(mark);
   expect(row("필기").textContent).toContain(mark);
   expect(row("발표").textContent).not.toContain(mark);
-  await click("캘린더에 넣기");
-  expect(inCalendar).toHaveLength(2);
+  await click("할 일에 넣기");
+  expect(asTodos).toHaveLength(2);
 
   await tick("원서접수");
-  await click("캘린더에 넣기");
-  expect(inCalendar).toHaveLength(2);
-  expect(row("원서접수").textContent).toContain("이미 캘린더에 있습니다.");
-  expect(panel()).toContain("일정 1개는 이미 캘린더에 있어 넣지 않았습니다.");
+  await click("할 일에 넣기");
+  expect(asTodos).toHaveLength(2);
+  expect(row("원서접수").textContent).toContain("이미 할 일에 있습니다.");
+  expect(panel()).toContain("날짜 1개는 이미 할 일에 있어 넣지 않았습니다.");
 
-  // The user deleted it in the calendar.
-  inCalendar = [];
+  // The user deleted the todo.
+  asTodos = [];
   await click("시험 일정 찾기");
   await tick("원서접수");
-  await click("캘린더에 넣기");
-  expect(inCalendar).toEqual(["운전면허 1회 원서접수 (3월 26일 18:00까지)"]);
-});
-
-test("a similar event leaves the date to the user, and the others are added", async () => {
-  similar = { "운전면허 1회 필기시험": "<b>기능시험</b>" };
-  failures.add_exam_event = "noCalendar";
-  failingTitle = "발표";
-  await search();
-  await tick("발표");
-  await click("캘린더에 넣기");
-  expect(inCalendar).toEqual(["운전면허 1회 원서접수 (3월 26일 18:00까지)"]);
-  expect(panel()).toContain("일정 1개를 캘린더에 넣었습니다.");
-  expect(panel()).toContain(
-    "일정 1개는 같은 시간에 비슷한 일정이 있어 넣지 않았습니다. 위 목록에서 정하십시오.",
-  );
-  expect(alerts()[0]).toContain("일정 1개를 넣지 못했습니다.");
-  expect(row("필기").textContent).toContain("같은 시간에 ‘<b>기능시험</b>’ 일정이 이미 있습니다.");
-  expect(row("필기").textContent).not.toContain("캘린더에 넣었습니다.");
-  // It can still be left out.
-  await tick("필기");
-  expect(box("필기").checked).toBe(false);
-  expect(panel()).not.toContain("비슷한 일정이 있어");
-
-  await act(async () => {
-    const add = button("1회 필기시험 그래도 넣기");
-    add.click();
-    add.click();
-  });
-  const sent = called("add_exam_event").filter(({ otherTitles }) => otherTitles === null);
-  expect(sent).toMatchObject([{ title: "운전면허 1회 필기시험", calendarId: null }]);
-  expect(inCalendar.slice(1)).toEqual(["운전면허 1회 필기시험"]);
-  expect(row("필기").textContent).toContain("캘린더에 넣었습니다.");
-  expect(button("1회 필기시험 그래도 넣기")).toBeUndefined();
-  expect(document.activeElement).toBe(box("필기"));
-});
-
-test("a similar date whose answer was lost is not added again", async () => {
-  answer = found(EXAM);
-  similar = { "운전면허 1회 필기시험": "운전면허 기능시험" };
-  await search();
-  await click("캘린더에 넣기");
-  lostAnswer = { code: "internal" };
-  await click("1회 필기시험 그래도 넣기");
-  expect(alerts()[0]).toContain("이미 캘린더에 들어갔을 수 있습니다.");
-  expect(document.body.textContent).not.toContain("비슷한 일정이 있어");
-  await click("1회 필기시험 그래도 넣기");
-  expect(row("필기").textContent).toContain("이미 캘린더에 있습니다.");
-  expect(inCalendar).toEqual(["운전면허 1회 필기시험"]);
+  await click("할 일에 넣기");
+  expect(asTodos).toEqual(["운전면허 1회 원서접수 (18:00까지)"]);
 });
 
 test("another exam with the same dates has no mark after a new search", async () => {
   await search();
-  await click("캘린더에 넣기");
+  await click("할 일에 넣기");
   answer = { ...found(APPLICATION, EXAM), exam: "기능장" } as ExamDates;
   await click("시험 일정 찾기");
   expect(box("원서접수").checked).toBe(true);
   expect(box("필기").checked).toBe(true);
-  expect(panel()).not.toContain("전에 캘린더에");
+  expect(panel()).not.toContain("전에 할 일에");
 });
 
 test("another date of the same kind has no mark after a new search", async () => {
   answer = found(EXAM);
   await search();
-  await click("캘린더에 넣기");
+  await click("할 일에 넣기");
   answer = found({ ...EXAM, start: { day: "2026-04-18", time: "13:00" } });
   await click("시험 일정 찾기");
   expect(box("필기").checked).toBe(true);
-  expect(panel()).not.toContain("전에 캘린더에");
-});
-
-test.each([{ code: "internal" }, { code: "somethingNew" }, {}])(
-  "after the error %j the event may be there, and a retry finds it",
-  async (error) => {
-    answer = found(EXAM);
-    lostAnswer = error;
-    await search();
-    await click("캘린더에 넣기");
-    expect(alerts()).toEqual([
-      "‘1회 필기시험’: 문제가 생겨 결과를 알 수 없으며, 이미 캘린더에 들어갔을 수 있습니다. 다시 누르면 캘린더를 먼저 확인하고 없을 때만 넣습니다.",
-    ]);
-    expect(panel()).not.toContain("넣지 못했습니다");
-    expect(box("필기").checked).toBe(true);
-
-    await click("캘린더에 넣기");
-    expect(alerts()).toEqual([]);
-    expect(row("필기").textContent).toContain("이미 캘린더에 있습니다.");
-    expect(inCalendar).toEqual(["운전면허 1회 필기시험"]);
-  },
-);
-
-test("the outcome of an add stays when the access cannot be read after it", async () => {
-  await search();
-  isAccessUnreadable = true;
-  await click("캘린더에 넣기");
-  const text = panel();
-  const outcome = text.indexOf("일정 2개를 캘린더에 넣었습니다.");
-  expect(outcome).toBeGreaterThan(-1);
-  expect(text.indexOf("문제가 생겨 처리하지 못했습니다.")).toBeGreaterThan(outcome);
-  isAccessUnreadable = false;
-  await click("다시 시도");
-  expect(button("캘린더에 넣기")).toBeDefined();
+  expect(panel()).not.toContain("전에 할 일에");
 });
 
 test("a second press adds each date once, and no search starts meanwhile", async () => {
   answer = found(EXAM);
-  held = { commands: ["add_exam_event"], answers: [] };
+  held = { commands: ["add_todo_once"], answers: [] };
   await search();
   await act(async () => {
-    const add = button("캘린더에 넣기");
+    const add = button("할 일에 넣기");
     add.click();
     add.click();
   });
   await click("넣는 중");
   await click("시험 일정 찾기");
   await act(async () => held!.answers[0]());
-  expect(inCalendar).toEqual(["운전면허 1회 필기시험"]);
-  expect(called("add_exam_event")).toHaveLength(1);
+  expect(asTodos).toEqual(["운전면허 1회 필기시험 (09:00)"]);
+  expect(called("add_todo_once")).toHaveLength(1);
   expect(called("find_exam_dates")).toHaveLength(1);
-});
-
-test("without access to the calendar the user can give it, and then add", async () => {
-  access = "notDetermined";
-  await search();
-  expect(panel()).toContain("캘린더에 접근할 수 없어 아직 넣을 수 없습니다.");
-  expect(button("캘린더에 넣기")).toBeUndefined();
-  await click("캘린더 연결");
-  expect(called("request_calendar_access")).toEqual([{ kind: "events" }]);
-  expect(inCalendar).toEqual([]);
-  await click("캘린더에 넣기");
-  expect(inCalendar).toHaveLength(2);
-});
-
-test("access that was turned off says where to turn it on", async () => {
-  access = "denied";
-  await search();
-  expect(panel()).toContain("시스템 설정 > 개인정보 보호 및 보안 > 캘린더");
-  expect(button("캘린더에 넣기")).toBeUndefined();
 });
 
 test("a cancel stops the search and drops a late answer, also for the next search", async () => {
@@ -636,19 +402,19 @@ test("a search goes on in another view, and its result and choices stay", async 
   expect(called("cancel_exam_search")).toEqual([]);
 });
 
-test("the dates go along when the goal is saved, with what is in the calendar", async () => {
+test("the dates go along when the goal is saved, with what became a todo", async () => {
   await search();
   await tick("원서접수");
-  await click("캘린더에 넣기");
+  await click("할 일에 넣기");
   await type(endField(), "2026-04-30");
   await click("계획 제안받기");
   await click("승인");
   expect(find("h1")[0].textContent).toBe("면허 따기");
   await tick("원서접수");
-  await click("캘린더에 넣기");
-  expect(inCalendar).toEqual([
-    "운전면허 1회 필기시험",
-    "운전면허 1회 원서접수 (3월 26일 18:00까지)",
+  await click("할 일에 넣기");
+  expect(asTodos).toEqual([
+    "운전면허 1회 필기시험 (09:00)",
+    "운전면허 1회 원서접수 (18:00까지)",
   ]);
   // Also what was added before the save has its mark in a later search.
   await click("시험 일정 찾기");
@@ -662,16 +428,16 @@ test("nothing is chosen, added or searched while the goal is being saved", async
   await click("계획 제안받기");
   await click("승인");
   await tick("원서접수");
-  await click("캘린더에 넣기");
+  await click("할 일에 넣기");
   await click("시험 일정 찾기");
   expect(box("원서접수").checked).toBe(true);
-  expect(called("add_exam_event")).toEqual([]);
+  expect(called("add_todo_once")).toEqual([]);
   expect(called("find_exam_dates")).toHaveLength(1);
 
   await act(async () => held!.answers[0]());
   expect(find("h1")[0].textContent).toBe("면허 따기");
-  await click("캘린더에 넣기");
-  expect(inCalendar).toHaveLength(2);
+  await click("할 일에 넣기");
+  expect(asTodos).toHaveLength(2);
   // The marks go along to later searches too.
   await click("시험 일정 찾기");
   expect(box("원서접수").checked).toBe(false);
@@ -711,11 +477,11 @@ test("the end of the goal changes only by a press, which says what it replaces",
     title: "1회 실기시험",
     start: { day: "2027-01-09", time: null },
     end: { day: "2027-01-22", time: null },
-    eventTime: { kind: "allDay", firstDay: "2027-01-09", lastDay: "2027-01-22" },
+    todo: { title: "운전면허 1회 실기시험", due: "2027-01-22" },
   };
   answer = found(APPLICATION, EXAM, second);
   await search();
-  await click("캘린더에 넣기");
+  await click("할 일에 넣기");
   expect(endField().value).toBe("");
   expect(row("원서접수").textContent).not.toContain("끝낼 날짜");
   expect(button("2027년 1월 22일을 끝낼 날짜로 쓰기")).toBeDefined();
@@ -738,7 +504,7 @@ test.each<[ExamDates, string]>([
   await search();
   expect(panel()).toContain(text);
   expect(alerts()).toEqual([]);
-  expect(button("캘린더에 넣기")).toBeUndefined();
+  expect(button("할 일에 넣기")).toBeUndefined();
 });
 
 test("one of several exams searches again with its name", async () => {

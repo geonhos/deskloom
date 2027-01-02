@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { AI_MESSAGES } from "./ai.ts";
-import { errorCode } from "./calendar.ts";
+import { errorCode } from "./errors.ts";
 import type { Week } from "./dates.ts";
 import type { WebSource } from "./web.ts";
 

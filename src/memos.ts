@@ -32,8 +32,14 @@ export const restoreMemo = (revision: string) => invoke<string>("restore_memo", 
 /** Moves one memo from the app's trash to the trash of the Mac. An iPhone deletes it. */
 export const discardMemo = (revision: string) => invoke<null>("discard_memo", { revision });
 
+/** The title, or else the first line, without the mark of a heading. */
 export const titleOf = (title: string | null, body: string) =>
-  title || body.split("\n").find((line) => line.trim())?.trim() || "내용 없음";
+  title ||
+  body
+    .split("\n")
+    .map((line) => line.trim().replace(/^#{1,6}\s+/, ""))
+    .find((line) => line) ||
+  "내용 없음";
 
 /** The list with the memo at its top, for a memo that was just written. */
 export const withFirst = (memo: Memo) => (list: MemoList | undefined) => ({

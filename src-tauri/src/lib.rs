@@ -3,7 +3,6 @@
 mod commands;
 mod exam_commands;
 mod goal_commands;
-mod reminder_commands;
 mod search_commands;
 mod suggestion_commands;
 mod tidy_commands;
@@ -18,8 +17,8 @@ use deskloom_core::goal::GoalStore;
 use deskloom_core::memo::MemoStore;
 use deskloom_core::todo::TodoStore;
 use deskloom_core::voice::Voice;
-use deskloom_eventkit::{speech, EventKitCalendar};
-use tauri::{Emitter, Manager};
+use deskloom_eventkit::speech;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -27,7 +26,7 @@ pub fn run() {
     let recording = voice.clone();
     speech::on_event(move |id, event| recording.receive(id, event));
     let move_to_trash: commands::MoveToTrash = trash::move_to_trash;
-    commands::register(tauri::Builder::default(), Arc::new(EventKitCalendar))
+    commands::register(tauri::Builder::default())
         .manage(move_to_trash)
         .manage::<todo_commands::Clock>(|| Local::now().fixed_offset())
         .manage(goal_commands::Planner::new())
@@ -41,15 +40,7 @@ pub fn run() {
             app.manage(TodoStore::new(&root));
             app.manage(GoalStore::new(&root));
             app.manage(MemoStore::new(root));
-            let app = app.handle().clone();
-            app.manage(exam_commands::Browser::new(app.clone()));
-            // Off the main thread, because this opens the event store.
-            std::thread::spawn(move || {
-                deskloom_eventkit::on_change(move || {
-                    // Fails only while the app is quitting.
-                    let _ = app.emit("calendar-changed", ());
-                });
-            });
+            app.manage(exam_commands::Browser::new(app.handle().clone()));
             Ok(())
         })
         .run(tauri::generate_context!())

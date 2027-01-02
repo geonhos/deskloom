@@ -7,22 +7,10 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
-import type { CalendarEvent } from "./calendar.ts";
-import { formatDue, formatUpdated } from "./dates.ts";
-import { reminderKey } from "./DeleteReminder.tsx";
-import {
-  searchCalendar,
-  searchFiles,
-  type CalendarResults,
-  type FileResults,
-  type Group,
-  type MemoHit,
-} from "./search.ts";
+import { formatDate, formatUpdated } from "./dates.ts";
+import { searchFiles, type Group, type MemoHit } from "./search.ts";
 import { useLoad } from "./useLoad.ts";
 import "./search.css";
-
-/** The calendar is slow to read, so it is searched only when typing stops for this long. */
-const CALENDAR_DELAY_MS = 250;
 
 /** Whether the Korean input method is still composing a syllable. */
 const isComposing = (event: KeyboardEvent) => event.isComposing || event.keyCode === 229;
@@ -81,21 +69,9 @@ export function useSearch() {
   return { isSearching, open, close, back };
 }
 
-/** With the year only when it is not this year. */
-function withYear(date: string | Date, text: string) {
-  const year = new Date(date).getFullYear();
-  return year === new Date().getFullYear() ? text : `${year}년 ${text}`;
-}
-
-const day = (date: string) => withYear(`${date}T00:00`, formatDue({ kind: "date", date }));
-
-const moment = (at: string) => withYear(at, formatDue({ kind: "dateTime", at, timeZone: null }));
-
 const NAMES = {
   memos: { title: "메모", object: "메모를" },
   todos: { title: "할 일", object: "할 일을" },
-  events: { title: "일정", object: "일정을" },
-  reminders: { title: "미리 알림", object: "미리 알림을" },
 };
 
 type SectionProps<T> = {
@@ -126,7 +102,7 @@ function Results<T>({ kind, group, onOpen, children }: SectionProps<T>) {
           <h2 id={`search-${kind}`}>{title}</h2>
           <ul>
             {hits.map((hit, index) => (
-              // Ids can repeat, and events have none of their own.
+              // Ids can repeat.
               <li key={index}>
                 <button type="button" onClick={() => onOpen(hit)}>
                   {children(hit)}
@@ -164,44 +140,21 @@ function useAnswer<T>(search: (query: string) => Promise<T>, query: string, vers
   };
 }
 
-/** `value` once it has not changed for `delay`. */
-function useSettled(value: string, delay: number) {
-  const [settled, setSettled] = useState(value);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setSettled(value), delay);
-    return () => window.clearTimeout(timer);
-  }, [value, delay]);
-  // Without a wait when there is nothing to search.
-  return value.trim() ? settled : value;
-}
-
-const groupsOf = (results: FileResults | CalendarResults | undefined): Group<unknown>[] =>
-  Object.values(results ?? {});
-
 type SearchProps = {
   version: number;
   onClose: () => void;
   onOpenMemo: (memo: MemoHit) => void;
-  /** Gets the key that the list knows the todo or the reminder by. */
-  onOpenItem: (key: string) => void;
-  onOpenEvent: (event: CalendarEvent) => void;
+  onOpenTodo: (id: string) => void;
 };
 
-export function Search({ version, onClose, onOpenMemo, onOpenItem, onOpenEvent }: SearchProps) {
+export function Search({ version, onClose, onOpenMemo, onOpenTodo }: SearchProps) {
   const [query, setQuery] = useState("");
   const files = useAnswer(searchFiles, query, version);
-  const calendarQuery = useSettled(query, CALENDAR_DELAY_MS);
-  const calendar = useAnswer(searchCalendar, calendarQuery, version);
-  const isCalendarAnswered = calendar.isAnswered && calendarQuery === query;
-  const isAnswered = files.isAnswered && isCalendarAnswered;
   const hasNothing =
     query.trim() &&
-    isAnswered &&
-    files.error === undefined &&
-    calendar.error === undefined &&
-    [...groupsOf(files.results), ...groupsOf(calendar.results)].every(
-      ({ total, failed }) => total === 0 && !failed,
-    );
+    files.isAnswered &&
+    files.results &&
+    [files.results.memos, files.results.todos].every(({ total, failed }) => total === 0 && !failed);
 
   // Braces, because newer engines answer with a promise, which is no cleanup.
   useEffect(() => {
@@ -219,10 +172,7 @@ export function Search({ version, onClose, onOpenMemo, onOpenItem, onOpenEvent }
       items[index + step]?.focus();
     } else if (event.key === "Enter" && index === 0) {
       event.preventDefault();
-      // A memo or todo is the first hit, whether or not the calendar has answered.
-      const isFirstKnown =
-        groupsOf(files.results).some(({ total }) => total > 0) || isCalendarAnswered;
-      if (files.isAnswered && isFirstKnown) items[1]?.click();
+      if (files.isAnswered) items[1]?.click();
     }
   }
 
@@ -237,7 +187,7 @@ export function Search({ version, onClose, onOpenMemo, onOpenItem, onOpenEvent }
       <input
         autoFocus
         aria-label="검색어"
-        placeholder="메모, 할 일, 일정 검색"
+        placeholder="메모, 할 일 검색"
         enterKeyHint="search"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
@@ -246,14 +196,6 @@ export function Search({ version, onClose, onOpenMemo, onOpenItem, onOpenEvent }
         <div className="error" role="alert">
           <p>메모와 할 일을 검색하지 못했습니다.</p>
           <button type="button" onClick={files.reload}>
-            다시 시도
-          </button>
-        </div>
-      )}
-      {calendar.error !== undefined && (
-        <div className="error" role="alert">
-          <p>일정과 미리 알림을 검색하지 못했습니다.</p>
-          <button type="button" onClick={calendar.reload}>
             다시 시도
           </button>
         </div>
@@ -275,44 +217,17 @@ export function Search({ version, onClose, onOpenMemo, onOpenItem, onOpenEvent }
           </>
         )}
       </Results>
-      <Results kind="todos" group={files.results?.todos} onOpen={({ id }) => onOpenItem(id)}>
+      <Results kind="todos" group={files.results?.todos} onOpen={({ id }) => onOpenTodo(id)}>
         {(todo) => (
           <>
             <span className="title">{todo.title}</span>
             {(todo.done || todo.due) && (
               <span className="detail">
-                {[todo.done && "완료", todo.due && `마감 ${day(todo.due)}`]
+                {[todo.done && "완료", todo.due && `마감 ${formatDate(todo.due)}`]
                   .filter(Boolean)
                   .join(" · ")}
               </span>
             )}
-          </>
-        )}
-      </Results>
-      <Results kind="events" group={calendar.results?.events} onOpen={onOpenEvent}>
-        {({ title, time, calendarName, isRecurring }) => (
-          <>
-            <span className="title">{title || "제목 없음"}</span>
-            <span className="detail">
-              {time.kind === "allDay" ? `${day(time.firstDay)} 종일` : moment(time.start)}
-              {` · ${calendarName}`}
-              {isRecurring && " · 반복"}
-            </span>
-          </>
-        )}
-      </Results>
-      <Results
-        kind="reminders"
-        group={calendar.results?.reminders}
-        onOpen={(reminder) => onOpenItem(reminderKey(reminder))}
-      >
-        {({ title, due, listName }) => (
-          <>
-            <span className="title">{title || "제목 없음"}</span>
-            <span className="detail">
-              {due && `${due.kind === "date" ? day(due.date) : moment(due.at)} · `}
-              {listName}
-            </span>
           </>
         )}
       </Results>

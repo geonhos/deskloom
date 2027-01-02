@@ -1,7 +1,7 @@
 import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
-import { formatDue } from "./dates.ts";
+import { formatDate } from "./dates.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
-import { errorCode } from "./calendar.ts";
+import { errorCode } from "./errors.ts";
 import { SuggestionCard, type CardActions } from "./SuggestionCard.tsx";
 import type { Suggestion } from "./suggestions.ts";
 import { tidyMessage, type AddedTodo } from "./tidy.ts";
@@ -257,7 +257,7 @@ function AddedTodos({ todos }: { todos: AddedTodo[] }) {
       {todos.map(({ title, due }, index) => (
         <li key={index} className="added-todo">
           {title}
-          {due && <span className="detail"> {formatDue({ kind: "date", date: due })}까지</span>}
+          {due && <span className="detail"> {formatDate(due)}까지</span>}
         </li>
       ))}
     </Group>
@@ -276,7 +276,7 @@ function Suggestions({ suggestions, actions }: SuggestionsProps) {
   const [events, goals] = [cards("event"), cards("goal")];
   return (
     <>
-      {events.length > 0 && <Group title="캘린더에 넣을 일정">{events}</Group>}
+      {events.length > 0 && <Group title="할 일에 넣을 일정">{events}</Group>}
       {goals.length > 0 && <Group title="계획할 목표">{goals}</Group>}
     </>
   );
