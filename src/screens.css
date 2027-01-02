@@ -274,3 +274,9 @@
 .goal-list li {
   border-bottom: 1px solid var(--border-hairline);
 }
+
+.empty-trash {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}

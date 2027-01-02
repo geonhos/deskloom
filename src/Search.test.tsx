@@ -15,7 +15,7 @@ const memo = (id: string, body: string) => ({
 });
 
 const group = (...hits: object[]) => ({ hits, total: hits.length, unreadable: 0, failed: false });
-const noFiles = { memos: group(), todos: group() };
+const noFiles = { memos: group(), todos: group(), goals: group() };
 const hit = (id: string, title: string) => ({ ...memo(id, ""), title, snippet: "", category: null });
 
 let root: Root;
@@ -166,6 +166,7 @@ test("sources that could not be read are named, and the others are shown", async
   files = () => ({
     memos: { ...group(hit("a", "장보기")), unreadable: 2 },
     todos: { ...group(), failed: true },
+    goals: group(),
   });
 
   await search("장");

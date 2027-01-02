@@ -96,6 +96,30 @@ export function Trash({ version, onClose, onTaken }: TrashProps) {
     void reload();
   }
 
+  /** All that is on screen, one after the other. Stops at the first that fails. */
+  async function empty() {
+    const { discardIsFinal } = data!;
+    setSelected(undefined);
+    setIsBusy(true);
+    setDone(undefined);
+    setFailure(undefined);
+    let count = 0;
+    for (const { kind, revision } of rows) {
+      try {
+        await KINDS[kind].discard(revision);
+      } catch (cause) {
+        setFailure({ kind, error: cause });
+        break;
+      }
+      count++;
+    }
+    // Once, because it reads all lists again. The newest is the one that can have an undo.
+    if (count > 0) onTaken(rows[0].revision);
+    if (count > 0) setDone(`${count}개를 ${discardIsFinal ? "완전히 삭제했습니다." : "Mac 휴지통으로 옮겼습니다."}`);
+    await reload();
+    setIsBusy(false);
+  }
+
   const FailureNotice = KINDS[failure?.kind ?? "memo"].Failure;
 
   return (
@@ -124,6 +148,21 @@ export function Trash({ version, onClose, onTaken }: TrashProps) {
         <p className="notice" role="status">
           휴지통 파일 {data.unreadable}개를 읽지 못했습니다. 파일은 휴지통에 그대로 있습니다.
         </p>
+      )}
+      {rows.length > 0 && !item && (
+        <div className="empty-trash">
+          <ConfirmButton
+            label="휴지통 비우기"
+            // What came into the trash in the meantime was not part of the question.
+            seen={rows.map(({ revision }) => revision).join(" ")}
+            isBusy={isBusy}
+            onConfirm={() => void empty()}
+          >
+            {data?.discardIsFinal
+              ? `휴지통에 있는 ${rows.length}개를 완전히 삭제하시겠습니까? 되돌릴 수 없습니다.`
+              : `휴지통에 있는 ${rows.length}개를 Mac 휴지통으로 옮기시겠습니까?`}
+          </ConfirmButton>
+        </div>
       )}
       <div className={item ? "memos editing" : "memos"}>
         <div className="memo-list">

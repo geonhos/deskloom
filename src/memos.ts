@@ -20,6 +20,8 @@ export type Memo = {
   isNamedByTitle?: boolean;
   /** Other titles that links can use. */
   aliases?: string[];
+  /** The user keeps it at the top of the list. */
+  isPinned?: boolean;
 };
 
 export type MemoList = { memos: Memo[]; unreadable: number };
@@ -45,6 +47,14 @@ export const followTitle = (id: string, revision: string, old: string, isLinked:
 
 /** Gives the file the name of the title, whatever name it has. */
 export const nameByTitle = (id: string, revision: string) => invoke<Memo>("name_by_title", { id, revision });
+
+/** In place of the title from the AI. With a blank one, the first line is the title again. */
+export const setMemoTitle = (id: string, revision: string, title: string) =>
+  invoke<Memo>("set_memo_title", { id, revision, title });
+
+/** Keeps the memo at the top of the list, or no longer. */
+export const setMemoPinned = (id: string, revision: string, pinned: boolean) =>
+  invoke<Memo>("set_memo_pinned", { id, revision, pinned });
 
 /** Moves the memo to the app's trash. Resolves to the revision it has there. */
 export const deleteMemo = (id: string, revision: string) =>

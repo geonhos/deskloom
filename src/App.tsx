@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { indexOf } from "./links.ts";
 import { AskNotes, useAskNotes } from "./AskNotes.tsx";
 import { DayView } from "./DayView.tsx";
 import { Goals, useGoalForms, useGoalList, type AskedGoal } from "./Goals.tsx";
+import { foldersOf } from "./folders.ts";
 import { KeptNotices } from "./KeptNotices.tsx";
 import { singleClicks } from "./keys.ts";
+import { hasTag, indexOf, sameTag } from "./links.ts";
 import { MemoBox } from "./MemoBox.tsx";
 import { Memos } from "./Memos.tsx";
 import { listMemos, withFirst, type Memo } from "./memos.ts";
@@ -30,6 +31,7 @@ const NAMES = Object.keys(VIEWS) as View[];
 const BACK = {
   memos: "메모로 돌아가기",
   agenda: "할 일로 돌아가기",
+  search: "검색으로 돌아가기",
 };
 
 type OpenedMemo = Pick<Memo, "id" | "revision" | "duplicateId">;
@@ -55,6 +57,11 @@ export function App() {
   const tidies = useTidies(memos.data?.memos, (change) => tidiedRef.current?.(change));
   const linkCache = useRef<Parameters<typeof indexOf>[1]>(new Map());
   const index = useMemo(() => indexOf(memos.data?.memos ?? [], linkCache.current), [memos.data]);
+  /** Only the memos with the tag and in the folder are in the list. */
+  const [chosen, setChosen] = useState<{ tag?: string; folder?: string }>({});
+  const folders = useMemo(() => foldersOf(memos.data?.memos ?? []), [memos.data]);
+  const folder = folders.find(({ path }) => path === chosen.folder)?.path;
+  const tag = index.tags.find(({ name }) => chosen.tag !== undefined && sameTag(name, chosen.tag))?.name;
   const fileVersion = version + tidyCount + goalChanges;
   const goals = useGoalList(fileVersion, countGoalChange);
   const agenda = useAgenda(fileVersion, goals);
@@ -93,10 +100,10 @@ export function App() {
   function openGoal(
     goal: { id: string } | { suggestion: GoalSuggestion },
     from: keyof typeof BACK,
-    opener: HTMLElement,
+    opener?: HTMLElement,
   ) {
     show("goals", { opener, target: null });
-    setAskedGoal({ ...goal, back: { label: BACK[from], go: () => show(from) } });
+    setAskedGoal({ ...goal, back: { label: BACK[from], go: () => (from === "search" ? search.open() : show(from)) } });
   }
 
   const cards = {
@@ -172,6 +179,8 @@ export function App() {
       {isSearching && (
         <Search
           version={version}
+          query={search.query}
+          onQuery={search.setQuery}
           ask={(typed) => (
             <AskNotes
               typed={typed}
@@ -192,6 +201,10 @@ export function App() {
             show("agenda", { target: null });
             setWanted({ key });
           }}
+          onOpenGoal={(id) => {
+            closeSearch();
+            openGoal({ id }, "search");
+          }}
         />
       )}
       <div hidden={isSearching}>
@@ -206,7 +219,12 @@ export function App() {
               onQuickChange={(quick) => setKept((current) => ({ ...current, quick }))}
               isKept={!keptState.isStoreFailing}
               onHold={setBoxHold}
+              folder={folder}
               onMemoCreated={(created, wantsTidy) => {
+                // Or the list would not have the memo that was just written.
+                if (tag !== undefined && !hasTag(indexOf([created]).tagsOf(created), tag)) {
+                  setChosen({ folder });
+                }
                 memos.update(withFirst(created));
                 void memos.reload();
                 tidies.saved(created, wantsTidy);
@@ -236,6 +254,10 @@ export function App() {
           version={version}
           memos={memos}
           index={index}
+          folders={folders}
+          folder={folder}
+          tag={tag}
+          onChoose={(change) => setChosen((current) => ({ ...current, ...change }))}
           keptState={keptState}
           opened={openedMemo}
           onChange={() => setTidyCount((current) => current + 1)}

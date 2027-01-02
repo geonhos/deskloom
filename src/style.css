@@ -484,3 +484,12 @@ button[aria-disabled="true"]:hover {
     transition: none;
   }
 }
+
+.memo-list .preview {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

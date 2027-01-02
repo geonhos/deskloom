@@ -1,5 +1,7 @@
-//! The command of the search screen. It needs a managed [`MemoStore`] and [`TodoStore`].
+//! The command of the search screen. It needs a managed [`MemoStore`], [`TodoStore`] and
+//! [`GoalStore`].
 
+use deskloom_core::goal::GoalStore;
 use deskloom_core::memo::MemoStore;
 use deskloom_core::search::{self, FileResults};
 use deskloom_core::todo::TodoStore;
@@ -9,10 +11,12 @@ use tauri::{async_runtime::spawn_blocking, State};
 pub async fn search_files(
     memos: State<'_, MemoStore>,
     todos: State<'_, TodoStore>,
+    goals: State<'_, GoalStore>,
     query: String,
 ) -> Result<FileResults, String> {
     let (memos, todos) = (memos.inner().clone(), todos.inner().clone());
-    spawn_blocking(move || search::search_files(&query, &memos, &todos))
+    let goals = goals.inner().clone();
+    spawn_blocking(move || search::search_files(&query, &memos, &todos, &goals))
         .await
         .map_err(|error| error.to_string())
 }
@@ -38,6 +42,7 @@ mod tests {
             .unwrap();
         app.manage(MemoStore::new(root));
         app.manage(TodoStore::new(root));
+        app.manage(GoalStore::new(root));
         app.manage::<Clock>(|| "2026-03-10T09:00:00+09:00".parse().unwrap());
         WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
@@ -84,6 +89,7 @@ mod tests {
                 "todos": group(json!([
                     { "id": todo["id"], "title": "우유", "due": null, "done": false }
                 ]), 1),
+                "goals": group(json!([]), 0),
             })
         );
     }
