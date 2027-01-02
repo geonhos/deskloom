@@ -241,6 +241,7 @@ mod tests {
 
     use deskloom_core::ai;
     use deskloom_core::memo::MemoStore;
+    use deskloom_core::suggestion::SuggestedGoal;
     use deskloom_core::todo::{Day, Todo};
     use serde_json::{json, Value};
     use tauri::{
@@ -270,8 +271,14 @@ mod tests {
             let folder = tempfile::tempdir().unwrap();
             let now = "2026-03-10T00:00:00Z".parse().unwrap();
             let memo = MemoStore::new(folder.path()).create("a", now).unwrap();
-            let answer = json!({ "title": "a", "events": events, "goal": goal });
-            let result = ai::parse_answer(&answer, now.date_naive()).unwrap();
+            let answer = json!({ "title": "a", "events": events });
+            let mut result = ai::parse_answer(&answer, now.date_naive()).unwrap();
+            // Of older versions, whose files are still there.
+            result.goal = goal["title"].as_str().map(|title| SuggestedGoal {
+                title: title.into(),
+                end: None,
+                exam: goal["exam"].as_str().map(Into::into),
+            });
             let suggestions = Suggestions::new(folder.path());
             suggestions.tidies.apply(&result, &memo, now).unwrap();
 
