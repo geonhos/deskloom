@@ -27,6 +27,8 @@ const todo = (title: string, due: string | null, more: Partial<Todo> = {}): Todo
 const todos = () => (answers.list_todos as { todos: Todo[] }).todos;
 
 beforeEach(() => {
+  // An edit that one test leaves open is there for the next one.
+  localStorage.clear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers({ now: new Date(`${TODAY}T12:20:00+09:00`) });
   failing = [];
