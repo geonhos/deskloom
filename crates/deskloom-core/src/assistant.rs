@@ -6,7 +6,7 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ai::{self, AiError, Permission};
+use crate::ai::{self, AiError, Known, Permission};
 use crate::exam_ai::{ExamDates, ExamRequest};
 use crate::goal_ai::{PlanRequest, ProposedPlan};
 use crate::memo::Memo;
@@ -60,7 +60,7 @@ pub trait Assistant: Send + Sync {
     /// after the permission does.
     fn ask(&self, ask: Ask, permission: &dyn Permission) -> Result<Answer, AiError>;
 
-    /// Sends the memo's body and `categories`. `today` is the user's local date.
+    /// Sends the memo's body and what is `known` of the others. `today` is the user's local date.
     ///
     /// Refuses a memo that is excluded from AI or blank before it starts anything. That is decided
     /// by `memo` as given, so pass one that was just loaded.
@@ -68,17 +68,19 @@ pub trait Assistant: Send + Sync {
         &self,
         memo: &Memo,
         today: NaiveDate,
-        categories: &[String],
+        known: &Known,
         permission: &dyn Permission,
     ) -> Result<TidyResult, AiError> {
         let ask = Ask {
             kind: Kind::Tidy,
-            input: ai::input(memo, today, categories)?,
+            input: ai::input(memo, today, known)?,
             memos: vec![memo.id().to_owned()],
         };
         let answer = self.ask(ask, permission)?.answer;
+        let text = ai::tidied_text(&answer, &memo.body, &known.titles);
         Ok(TidyResult {
-            text: ai::tidied_text(&answer, &memo.body),
+            kept_text: text.as_ref().err().copied(),
+            text: text.ok(),
             ..ai::parse_answer(&answer, today)?
         })
     }

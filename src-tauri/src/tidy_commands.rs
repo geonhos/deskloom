@@ -1,12 +1,11 @@
 //! The commands that tidy memos. They need a managed [`Tidier`]. Nothing is sent unless the user asks
 //! for it.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
 use chrono::{DateTime, FixedOffset, Local, NaiveDate};
-use deskloom_core::ai::{AiError, Permission};
+use deskloom_core::ai::{AiError, KeptText, Known, Permission};
 use deskloom_core::assistant::SharedAssistant;
 use deskloom_core::gate::AiGate;
 use deskloom_core::memo::{Memo, MemoStore};
@@ -18,18 +17,14 @@ use tauri::{async_runtime::spawn_blocking, State};
 
 use crate::commands::{Arg, BadArgument, MemoView};
 
-/// Sends a memo to the AI with the local date and the categories in use while the permission lasts,
+/// Sends a memo to the AI with the local date and what is known of the others while the permission lasts,
 /// and waits for the answer.
 type AskAi = Arc<
-    dyn Fn(&Memo, NaiveDate, &[String], &dyn Permission) -> Result<TidyResult, AiError>
-        + Send
-        + Sync,
+    dyn Fn(&Memo, NaiveDate, &Known, &dyn Permission) -> Result<TidyResult, AiError> + Send + Sync,
 >;
 
 fn ask_with(assistant: SharedAssistant) -> AskAi {
-    Arc::new(move |memo, today, categories, permission| {
-        assistant.tidy(memo, today, categories, permission)
-    })
+    Arc::new(move |memo, today, known, permission| assistant.tidy(memo, today, known, permission))
 }
 
 #[tauri::command]
@@ -203,7 +198,7 @@ impl Tidier {
         }
         let known = self.record_count(id)?;
         let today = (self.clock)().date_naive();
-        let result = ask(memo, today, &categories(&memos), &call)?;
+        let result = ask(memo, today, &Known::of(&memos, memo), &call)?;
 
         let now = (self.clock)().to_utc();
         let applied = call.while_allowed(|| self.tidies.apply(&result, memo, now))?;
@@ -225,6 +220,10 @@ impl Tidier {
             memo: MemoView::new(&tidied, false),
             todos: todos.collect(),
             body: TidiedBody::of(&record, &tidied),
+            kept_body: result.kept_text,
+            folder: Some(tidied.folder())
+                .filter(|folder| *folder != memo.folder())
+                .map(str::to_owned),
             category: tidied.category,
             summary: tidied.summary,
         })
@@ -299,17 +298,6 @@ fn find_revision<'a>(memos: &'a [Memo], id: &str, revision: &str) -> Result<&'a 
     Ok(memo)
 }
 
-/// The categories in use, without those that only memos excluded from AI have.
-fn categories(memos: &[Memo]) -> Vec<String> {
-    let shared = memos.iter().filter(|memo| !memo.excluded_from_ai);
-    let categories: BTreeSet<_> = shared
-        .filter_map(|memo| memo.category.as_deref())
-        .map(str::trim)
-        .filter(|category| !category.is_empty())
-        .collect();
-    categories.into_iter().map(str::to_owned).collect()
-}
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TidyState {
@@ -325,6 +313,7 @@ pub struct TidyState {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TidiedBody {
+    original: String,
     text: String,
     is_used: bool,
 }
@@ -334,6 +323,7 @@ impl TidiedBody {
         let texts = record.texts()?;
         let is_used = memo.body == texts.tidied;
         (is_used || memo.body == texts.original).then(|| Self {
+            original: texts.original.clone(),
             text: texts.tidied.clone(),
             is_used,
         })
@@ -349,6 +339,7 @@ pub struct AiState {
 
 /// The memo's category and summary after a tidy, and what it added.
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Tidied {
     /// As it is now.
     memo: MemoView,
@@ -356,6 +347,10 @@ pub struct Tidied {
     summary: Option<String>,
     todos: Vec<AddedTodo>,
     body: Option<TidiedBody>,
+    /// Why there is no tidied text.
+    kept_body: Option<KeptText>,
+    /// The one that the memo went to.
+    folder: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -571,12 +566,12 @@ mod tests {
             let folder = tempfile::tempdir().unwrap();
             let asked = Arc::<Mutex<Vec<_>>>::default();
             let (root, calls) = (folder.path().to_owned(), asked.clone());
-            let ask: AskAi = Arc::new(move |memo, today, categories, _| {
+            let ask: AskAi = Arc::new(move |memo, today, known, _| {
                 let call = (
                     memo.id().to_owned(),
                     memo.body.clone(),
                     today.to_string(),
-                    categories.to_vec(),
+                    known.categories.clone(),
                 );
                 calls.lock().unwrap().push(call);
                 ask(&root)
@@ -711,7 +706,7 @@ mod tests {
         root.set_consent(true);
         root.set_consent(false);
         refused();
-        root.write("settings.json", r#"{"aiConsent":true"#);
+        root.write("settings.json", r#"{"aiStructureConsent":true"#);
         refused();
         assert_eq!(*root.asked.lock().unwrap(), []);
         assert_eq!(root.read("memos/a.md"), MEMO);
@@ -764,6 +759,8 @@ mod tests {
                     { "title": "보험 확인", "due": null },
                 ],
                 "body": null,
+                "keptBody": null,
+                "folder": null,
             })
         );
         assert!(root.read("memos/a.md").ends_with("---\n내일 치과\r\n"));
@@ -800,7 +797,8 @@ mod tests {
         };
         assert_eq!(use_text(true).unwrap_err()["code"], "conflict");
         let tidied = root.call("tidy_memo").unwrap();
-        let waiting = json!({ "text": "내일 치과.\n", "isUsed": false });
+        let waiting =
+            json!({ "original": "내일 치과\r\n", "text": "내일 치과.\n", "isUsed": false });
         assert_eq!(tidied["body"], waiting);
         assert_eq!(root.state()["body"], waiting);
         assert!(root.read("memos/a.md").ends_with("---\n내일 치과\r\n"));
@@ -1049,7 +1047,11 @@ mod tests {
         };
         assert_eq!(consent(true), Err(json!("notAvailable")));
         assert!(!folder.path().join("settings.json").exists());
-        write(folder.path(), "settings.json", r#"{"aiConsent":true}"#);
+        write(
+            folder.path(),
+            "settings.json",
+            r#"{"aiStructureConsent":true}"#,
+        );
         consent(false).unwrap();
         let state = invoke(&window, "ai_state", json!({})).unwrap();
         assert_eq!(state["consent"], false);
@@ -1059,12 +1061,18 @@ mod tests {
     fn the_old_setting_for_automatic_tidies_allows_nothing() {
         let root = Root::new(|_| Ok(answer()));
         let state = || invoke(&root.window, "ai_state", json!({})).unwrap();
-        root.write("settings.json", r#"{"aiConsent":false,"autoTidy":true}"#);
+        root.write(
+            "settings.json",
+            r#"{"aiStructureConsent":false,"autoTidy":true}"#,
+        );
         assert_eq!(state(), json!({ "available": true, "consent": false }));
         assert_eq!(root.call("tidy_memo").unwrap_err()["code"], "noConsent");
         assert_eq!(*root.asked.lock().unwrap(), []);
 
-        root.write("settings.json", r#"{"aiConsent":true,"autoTidy":false}"#);
+        root.write(
+            "settings.json",
+            r#"{"aiStructureConsent":true,"autoTidy":false}"#,
+        );
         assert_eq!(state(), json!({ "available": true, "consent": true }));
         root.call("tidy_memo").unwrap();
     }

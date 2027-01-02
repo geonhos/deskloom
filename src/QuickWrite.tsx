@@ -10,6 +10,7 @@ import type { NoteIndex } from "./links.ts";
 import { createMemo, type Memo } from "./memos.ts";
 import { onSyncChange } from "./syncStatus.ts";
 import { aiState, setAiConsent } from "./tidy.ts";
+import { setTidiesOnSave, tidiesOnSave, useTidiesOnSave } from "./tidyOnSave.ts";
 import type { BoxHold } from "./useBoxAway.ts";
 import { useKeyboardInset } from "./useKeyboardInset.ts";
 import { useLinkPicker } from "./useLinkPicker.tsx";
@@ -24,6 +25,8 @@ type QuickWriteProps = {
   /** The text is stored, and survives the end of the app. */
   isKept: boolean;
   onCreated: (memo: Memo, wantsTidy: boolean) => void;
+  /** The user agreed to the tidy of a memo that is saved already. */
+  onAgreed: (memo: Memo) => void;
   onHold: (hold: BoxHold) => void;
   box: RefObject<HTMLTextAreaElement | null>;
   index: NoteIndex;
@@ -32,11 +35,14 @@ type QuickWriteProps = {
 };
 
 export function QuickWrite(props: QuickWriteProps) {
-  const { quick, onChange, isKept, onCreated, onHold, box, index, folder } = props;
+  const { quick, onChange, isKept, onCreated, onAgreed, onHold, box, index, folder } = props;
   const { text, isBusy } = quick;
   const [error, setError] = useState<unknown>();
   /** The text that the user wants to send, but without the consent. */
   const [asked, setAsked] = useState<string>();
+  /** The memo that was saved and would have been tidied, but without the consent. */
+  const [savedFirst, setSavedFirst] = useState<Memo>();
+  const isOnSave = useTidiesOnSave();
   const { data: ai, reload: reloadAi } = useLoad(aiState, 0);
   // An iPhone reaches the AI only through the sync.
   useEffect(() => {
@@ -63,24 +69,38 @@ export function QuickWrite(props: QuickWriteProps) {
   // The question is about this text only.
   if (asked !== undefined && asked !== text) setAsked(undefined);
 
-  const isInUse = Boolean(isBusy) || voice.session !== undefined || asked !== undefined;
+  const isInUse = Boolean(isBusy) || voice.session !== undefined || asked !== undefined || savedFirst !== undefined;
   const news = voice.note ?? error;
   useLayoutEffect(() => onHold({ isInUse, news }), [isInUse, news, onHold]);
 
-  /** With `wantsTidy`, the memo is sent to Claude too, which needs the consent first. */
-  async function save(wantsTidy: boolean, isNewlyAgreed = false) {
+  /** Whether `저장` tidies the memo too. Then the other button saves it without that. */
+  const isAutomatic = Boolean(ai?.available && ai.consent) && isOnSave;
+
+  /** Without the consent, a tidy that the user asked for waits for it with the text in the box. For one
+   * that starts by itself, the memo is saved first. */
+  async function save(how: "plain" | "asked" | "automatic", isNewlyAgreed = false) {
     if (inFlight.current || !text.trim()) return;
     inFlight.current = true;
     onChange({ text, isBusy: true });
     setError(undefined);
+    setSavedFirst(undefined);
     voice.clearNote();
     voice.callOffStart();
     try {
+      let wantsTidy = how === "asked";
+      let isConsentMissing = false;
+      if (how === "automatic" && tidiesOnSave()) {
+        // The memo is saved, whatever the AI says.
+        const now = await aiState().catch(() => undefined);
+        wantsTidy = Boolean(now?.available && now.consent);
+        isConsentMissing = Boolean(now?.available && !now.consent);
+      }
       if (isNewlyAgreed) {
         await setAiConsent(true);
+        void reloadAi();
         setAsked(undefined);
         box.current?.focus();
-      } else if (wantsTidy && !(await aiState()).consent) {
+      } else if (how === "asked" && !(await aiState()).consent) {
         onChange({ text });
         return setAsked(text);
       }
@@ -90,6 +110,7 @@ export function QuickWrite(props: QuickWriteProps) {
       const created = await createMemo(text, folder);
       onChange({ text: "" });
       onCreated(created, wantsTidy);
+      if (isConsentMissing) setSavedFirst(created);
       // The buttons go away.
       if (mayMoveFocus(part.current)) box.current?.focus({ preventScroll: true });
     } catch (cause) {
@@ -131,10 +152,10 @@ export function QuickWrite(props: QuickWriteProps) {
           onPaste={pictures.onPaste}
           onKeyDown={(event) => {
             if (picker.onKeyDown(event) || onMarkdownKey(event)) return;
-            const wantsTidy = event.shiftKey;
-            if (wantsTidy && !ai?.available) return;
+            const isOther = event.shiftKey;
+            if (isOther && !ai?.available) return;
             onKey(isSaveKey, () => {
-              if (!isSpeaking) void save(wantsTidy);
+              if (!isSpeaking) void save(!isOther ? "automatic" : isAutomatic ? "plain" : "asked");
               else if (isRecording) voice.press();
             })(event);
           }}
@@ -179,9 +200,9 @@ export function QuickWrite(props: QuickWriteProps) {
                   className="keys"
                   data-keys="⌘⇧↩"
                   disabled={isBusy}
-                  onClick={() => void save(true)}
+                  onClick={() => void save(isAutomatic ? "plain" : "asked")}
                 >
-                  AI 정리
+                  {isAutomatic ? "정리 없이 저장" : "AI 정리"}
                 </button>
               )}
               <button
@@ -189,7 +210,7 @@ export function QuickWrite(props: QuickWriteProps) {
                 className="primary keys"
                 data-keys="⌘↩"
                 disabled={isBusy}
-                onClick={() => void save(false)}
+                onClick={() => void save("automatic")}
               >
                 {isBusy ? "저장하는 중" : "저장"}
               </button>
@@ -219,13 +240,33 @@ export function QuickWrite(props: QuickWriteProps) {
       {error !== undefined && <ErrorNotice error={error} />}
       {asked !== undefined && !isSpeaking && (
         <Consent
-          onAgree={() => void save(true, true)}
+          onAgree={() => void save("asked", true)}
           onCancel={() => {
             setAsked(undefined);
             box.current?.focus();
           }}
         >
           <p>취소하면 저장하지도 보내지도 않으며, 글은 위 칸에 그대로 남습니다.</p>
+        </Consent>
+      )}
+      {savedFirst && !isSpeaking && (
+        <Consent
+          onAgree={async () => {
+            try {
+              await setAiConsent(true);
+              setSavedFirst(undefined);
+              void reloadAi();
+              onAgreed(savedFirst);
+            } catch (cause) {
+              setError(cause);
+            }
+          }}
+          onCancel={() => {
+            setTidiesOnSave(false);
+            setSavedFirst(undefined);
+          }}
+        >
+          <p>메모는 저장했습니다. 취소하면 보내지 않고 자동 정리를 끕니다.</p>
         </Consent>
       )}
     </>

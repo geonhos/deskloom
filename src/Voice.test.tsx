@@ -55,6 +55,8 @@ beforeEach(() => {
   visibility = "visible";
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
   localStorage.clear();
+  // 저장 alone sends nothing then.
+  localStorage.setItem("deskloom.tidyOnSave", "off");
   mockIPC(
     async (command, args) => {
       if (command === failing) throw { code: "internal", message: "" };

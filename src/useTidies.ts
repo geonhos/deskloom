@@ -2,10 +2,16 @@ import { useEffect, useRef, useState } from "react";
 import { errorCode } from "./errors.ts";
 import { listMemos, titleOf, type Memo } from "./memos.ts";
 import { listSuggestions } from "./suggestions.ts";
-import { applyTidiedText, memoOfFailure, tidyMemo, tidyState,
+import {
+  applyTidiedText,
+  memoOfFailure,
+  tidyMemo,
+  tidyState,
   undoTidy,
   type AddedTodo,
-  type TidiedBody } from "./tidy.ts";
+  type KeptBody,
+  type TidiedBody,
+} from "./tidy.ts";
 import type { MemoChange } from "./TidyPanel.tsx";
 import { onRunStart, runOf, startRun, textUsed, tidied, undone } from "./tidyRuns.ts";
 
@@ -55,6 +61,10 @@ export type TidyResult = {
   body?: TidiedBody;
   /** Why the memo did not get that text, or the one from before. */
   bodyError?: unknown;
+  /** Why there is no tidied text. */
+  keptBody?: KeptBody;
+  /** The folder that the memo went to. */
+  folder?: string;
   /** What its undo did. */
   undone?: string;
   /** How many memos were not sent, because the consent is gone. */
@@ -85,8 +95,8 @@ async function look(id: string) {
 }
 
 /**
- * Tidies the memos of the box for which the user asked for it, one after the other. Nothing else
- * starts one, so after a restart what is left waits for the user. `memos` are the listed ones. A list
+ * Tidies the memos of the box, one after the other: those that the user asked for, and each new one
+ * while that is on. After a restart what is left waits for the user. `memos` are the listed ones. A list
  * can leave out a memo for a moment, so that only hides what there is to say about it.
  * `onTidied` is like `onChanged` of the tidy panel, and can be called from an old render.
  */
@@ -213,7 +223,7 @@ export function useTidies(
     const outcome = call.then(tidied, (error: unknown) => ({ error }));
     startRun(id, { isTidy: true, from: "box", outcome });
     try {
-      const { memo: changed, todos, body } = await call;
+      const { memo: changed, todos, body, keptBody, folder } = await call;
       onTidied({ from: revision, memo: changed });
       const title = titleOf(changed.title, changed.body);
       // Asked here, because the list on screen can be older than the tidy.
@@ -222,7 +232,16 @@ export function useTidies(
           suggestions.some(({ memoId }) => memoId === id) || (unreadable > 0 ? undefined : false),
         () => undefined,
       );
-      put({ id, title, todos, hasSuggestions, body: body ?? undefined, canUndo: todos.length > 0 });
+      put({
+        id,
+        title,
+        todos,
+        hasSuggestions,
+        body: body ?? undefined,
+        keptBody: keptBody ?? undefined,
+        folder: folder ?? undefined,
+        canUndo: todos.length > 0 || Boolean(folder),
+      });
     } catch (error) {
       const changed = memoOfFailure(error);
       onTidied(changed && { from: revision, memo: changed });

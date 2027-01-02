@@ -18,6 +18,8 @@ export type TidyState = {
 
 /** What the newest tidy made of the text of the memo. Gone once the user wrote another text. */
 export type TidiedBody = {
+  /** The text from before. */
+  original: string;
   text: string;
   /** The memo has it, and not the text from before any more. */
   isUsed: boolean;
@@ -36,7 +38,22 @@ export type Tidied = {
   summary: string | null;
   todos: AddedTodo[];
   body?: TidiedBody | null;
+  /** Why there is no tidied text. */
+  keptBody?: KeptBody | null;
+  /** The folder that the memo went to. */
+  folder?: string | null;
 };
+
+export type KeptBody = "unchanged" | "tooLong" | "unsafe";
+
+export const keptBodyText = (reason: KeptBody) =>
+  ({
+    unchanged: "본문은 고칠 곳이 없어 그대로 두었습니다.",
+    tooLong: "메모가 길어 본문은 다듬지 않았습니다.",
+    unsafe: "AI가 다듬은 글에서 숫자, 링크나 태그가 빠지거나 바뀌어 본문을 그대로 두었습니다.",
+  })[reason];
+
+export const movedText = (folder: string) => `‘${folder}’ 폴더에 넣었습니다.`;
 
 export type Undone = {
   /** As it is now. */
@@ -47,7 +64,7 @@ export type Undone = {
 
 export const tidyState = (id: string) => invoke<TidyState>("tidy_state", { id });
 
-/** Sends the memo to the AI and applies the answer. Can take minutes. Only when the user asks for it. */
+/** Sends the memo to the AI and applies the answer. Can take minutes. */
 export const tidyMemo = (id: string, revision: string) =>
   invoke<Tidied>("tidy_memo", { id, revision });
 

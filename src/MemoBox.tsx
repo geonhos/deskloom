@@ -38,6 +38,7 @@ export function MemoBox(props: MemoBoxProps) {
           cards.state.clearNote();
           onMemoCreated(memo, wantsTidy);
         }}
+        onAgreed={(memo) => tidies.saved(memo, true)}
         onHold={onHold}
         box={memoBox}
         index={index}

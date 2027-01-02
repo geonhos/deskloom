@@ -6,7 +6,9 @@ use serde_json::{Map, Value};
 
 use crate::storage::{self, StorageError, StorageErrorCode};
 
-const AI_CONSENT: &str = "aiConsent";
+/// Not `aiConsent`, which older versions wrote. Those said that nothing is sent without a press, and
+/// sent nothing of other memos. So the user is asked again.
+const AI_CONSENT: &str = "aiStructureConsent";
 
 /// Calls block on file access, so never make them on the UI thread.
 #[derive(Debug, Clone)]
@@ -72,10 +74,10 @@ mod tests {
     fn a_damaged_file_is_no_consent_and_can_be_replaced() {
         for content in [
             b"".as_slice(),
-            b"{\"aiConsent\":true",
+            b"{\"aiStructureConsent\":true",
             b"[true]",
-            b"{\"aiConsent\":\"true\"}",
-            b"{\"aiConsent\":1}",
+            b"{\"aiStructureConsent\":\"true\"}",
+            b"{\"aiStructureConsent\":1}",
             b"\xff\xfe",
         ] {
             let root = tempfile::tempdir().unwrap();
@@ -90,9 +92,9 @@ mod tests {
     #[test]
     fn a_file_with_the_old_setting_for_automatic_tidies_still_loads_and_that_gives_no_consent() {
         for (content, consent) in [
-            (r#"{"aiConsent":true,"autoTidy":true}"#, true),
-            (r#"{"aiConsent":true,"autoTidy":false}"#, true),
-            (r#"{"aiConsent":false,"autoTidy":true}"#, false),
+            (r#"{"aiStructureConsent":true,"autoTidy":true}"#, true),
+            (r#"{"aiStructureConsent":true,"autoTidy":false}"#, true),
+            (r#"{"aiStructureConsent":false,"autoTidy":true}"#, false),
             (r#"{"autoTidy":true}"#, false),
         ] {
             let root = tempfile::tempdir().unwrap();
@@ -108,7 +110,7 @@ mod tests {
     fn an_unreadable_file_is_no_consent() {
         let root = tempfile::tempdir().unwrap();
         let elsewhere = root.path().join("elsewhere.json");
-        fs::write(&elsewhere, r#"{"aiConsent":true}"#).unwrap();
+        fs::write(&elsewhere, r#"{"aiStructureConsent":true}"#).unwrap();
         symlink(&elsewhere, root.path().join("settings.json")).unwrap();
         let settings = SettingsStore::new(root.path());
         assert!(!settings.has_ai_consent());
@@ -127,7 +129,7 @@ mod tests {
         let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(
             saved,
-            serde_json::json!({ "aiConsent": true, "other": [1] })
+            serde_json::json!({ "aiStructureConsent": true, "other": [1] })
         );
     }
 }

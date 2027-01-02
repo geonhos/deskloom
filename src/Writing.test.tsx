@@ -52,6 +52,8 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   localStorage.clear();
+  // 저장 alone sends nothing then.
+  localStorage.setItem("deskloom.tidyOnSave", "off");
   calls = [];
   stuck = undefined;
   pictures = {};

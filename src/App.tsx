@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AskNotes, useAskNotes } from "./AskNotes.tsx";
+import { AutoTidy } from "./AutoTidy.tsx";
 import { DayView } from "./DayView.tsx";
 import { Goals, useGoalForms, useGoalList, type AskedGoal } from "./Goals.tsx";
 import { foldersOf } from "./folders.ts";
@@ -267,6 +268,7 @@ export function App() {
           onDeleted={tidies.drop}
           tidiedRef={tidiedRef}
         />
+        <AutoTidy />
         <Sync />
       </div>
       <div id={idOf("agenda")} hidden={isSearching || view !== "agenda"}>

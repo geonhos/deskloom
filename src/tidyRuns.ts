@@ -1,4 +1,4 @@
-import type { AddedTodo, Tidied, Undone } from "./tidy.ts";
+import { keptBodyText, movedText, type AddedTodo, type Tidied, type Undone } from "./tidy.ts";
 
 /** What an action led to. */
 export type Outcome = { done?: string; todos?: AddedTodo[]; error?: unknown };
@@ -39,8 +39,15 @@ export function onRunStart(listener: Listener) {
   return () => void listeners.delete(listener);
 }
 
-export const tidied = ({ todos }: Tidied): Outcome => ({
-  done: todos.length > 0 ? "정리했습니다." : "정리했습니다. 추가한 할 일은 없습니다.",
+export const tidied = ({ todos, folder, keptBody }: Tidied): Outcome => ({
+  done: [
+    "정리했습니다.",
+    folder && movedText(folder),
+    keptBody && keptBodyText(keptBody),
+    todos.length === 0 && "추가한 할 일은 없습니다.",
+  ]
+    .filter(Boolean)
+    .join(" "),
   todos,
 });
 
