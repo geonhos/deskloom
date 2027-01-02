@@ -4,6 +4,7 @@ mod commands;
 mod exam_commands;
 mod goal_commands;
 mod note_commands;
+mod picture_commands;
 mod search_commands;
 mod suggestion_commands;
 mod sync_commands;
@@ -17,6 +18,7 @@ use std::sync::Arc;
 use chrono::Local;
 use deskloom_core::goal::GoalStore;
 use deskloom_core::memo::MemoStore;
+use deskloom_core::picture::PictureStore;
 use deskloom_core::todo::TodoStore;
 use deskloom_core::voice::Voice;
 use deskloom_eventkit::speech;
@@ -48,6 +50,7 @@ pub fn run() {
             app.manage(suggestion_commands::Suggestions::new(&root));
             app.manage(TodoStore::new(&root));
             app.manage(GoalStore::new(&root));
+            app.manage(PictureStore::new(&root));
             app.manage(MemoStore::new(root));
             app.manage(exam_commands::Browser::new(app.handle().clone()));
             Ok(())

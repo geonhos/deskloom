@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { isOnlyPictures } from "./pictures.ts";
 
 // These types mirror the memo commands in src-tauri/src/commands.rs.
 
@@ -72,8 +73,8 @@ export const titleOf = (title: string | null, body: string) =>
   body
     .split("\n")
     .map((line) => line.trim().replace(/^#{1,6}\s+/, ""))
-    .find((line) => line) ||
-  "내용 없음";
+    .find((line) => line && !isOnlyPictures(line)) ||
+  (body.trim() ? "그림" : "내용 없음");
 
 /** The list with the memo at its top, for a memo that was just written. */
 export const withFirst = (memo: Memo) => (list: MemoList | undefined) => ({

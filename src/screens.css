@@ -85,7 +85,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.quick .voice:not(:has(+ .voice-state)),
+.quick .voice:not(:has(+ .voice-state), :has(+ .picture-button)),
+.quick .picture-button,
 .quick .voice-state {
   margin-right: auto;
 }

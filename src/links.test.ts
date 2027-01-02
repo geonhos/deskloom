@@ -113,3 +113,9 @@ test("a link finds a memo by its file, its folder and a former title, but a titl
   expect(index.isLinked("약국")).toBe(true);
   expect(index.isLinked("치과")).toBe(false);
 });
+
+test("a picture is neither a link nor a tag, but an embedded memo is a link", () => {
+  const name = "20260310-1a2b3c4d.jpg";
+  const pieces = piecesOf(`앞 ![[${name}|300]] ![[회의]]`);
+  expect(pieces.map(({ picture, link }) => picture ?? link?.target)).toEqual([undefined, name, undefined, "회의"]);
+});

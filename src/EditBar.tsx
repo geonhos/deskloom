@@ -47,10 +47,11 @@ type EditBarProps = {
   box: RefObject<HTMLTextAreaElement | null>;
   isDisabled: boolean;
   onLink: () => void;
+  onPicture: () => void;
 };
 
 /** The buttons for what Markdown writes with marks, which are hard to find on the keyboard of a phone. */
-export function EditBar({ box, isDisabled, onLink }: EditBarProps) {
+export function EditBar({ box, isDisabled, onLink, onPicture }: EditBarProps) {
   const bar = useRef<HTMLDivElement>(null);
   useCaretAbove(bar, box);
   const button = (label: string, press: () => void, more: { title?: string; name?: string } = {}) => (
@@ -76,6 +77,7 @@ export function EditBar({ box, isDisabled, onLink }: EditBarProps) {
       {button("체크", change((text, from, to) => toggleLines(text, from, to, "task")))}
       {button("목록", change((text, from, to) => toggleLines(text, from, to, "bullet")))}
       {button("링크", onLink, { title: "[[" })}
+      {button("그림", onPicture)}
       {button("⇤", change((text, from, to) => indentItems(text, from, to, true)), { name: "내어쓰기" })}
       {button("⇥", change((text, from, to) => indentItems(text, from, to, false)), { name: "들여쓰기" })}
     </div>

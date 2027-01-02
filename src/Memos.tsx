@@ -42,6 +42,7 @@ import { runOf } from "./tidyRuns.ts";
 import { Trash } from "./Trash.tsx";
 import { useBoxAway, type BoxHold } from "./useBoxAway.ts";
 import type { KeptState } from "./useKept.ts";
+import { usePictures } from "./usePictures.tsx";
 import { useLinkPicker } from "./useLinkPicker.tsx";
 import type { Loaded } from "./useLoad.ts";
 
@@ -290,6 +291,7 @@ export function Memos(props: MemosProps) {
   const isChanged = obstacle === "changed";
 
   const picker = useLinkPicker({ box: editorBox, text: draft?.text ?? memo?.body ?? "", index, self: memo });
+  const pictures = usePictures(editorBox);
 
   useLayoutEffect(() => {
     if (!wantsEnd.current || !editorBox.current) return;
@@ -738,6 +740,7 @@ export function Memos(props: MemosProps) {
                 edit(key, memo, event.target.value);
                 onLineBreak(event);
               }}
+              onPaste={pictures.onPaste}
               onKeyDown={(event) => {
                 if (picker.onKeyDown(event) || onMarkdownKey(event)) return;
                 onKey(isSaveKey, trySave)(event);
@@ -754,7 +757,11 @@ export function Memos(props: MemosProps) {
               box={editorBox}
               isDisabled={Boolean(isBusy || (isDuplicate && !draft))}
               onLink={picker.start}
+              onPicture={pictures.choose}
             />
+            {pictures.input}
+            {pictures.isBusy && <p className="notice" role="status">그림을 넣는 중입니다.</p>}
+            {pictures.notice}
           </div>
         )}
         {item?.title && !isDuplicate && !isConflict && (

@@ -1,5 +1,7 @@
 // What the editor does to a text in Markdown. Nothing here touches the screen.
 
+import { isOnlyPictures } from "./pictures.ts";
+
 /** Puts `insert` in place of what is between `start` and `end`. `select` is what is selected after it. */
 export type Edit = { start: number; end: number; insert: string; select?: [number, number] };
 
@@ -133,7 +135,10 @@ const MAX_PREVIEW = 120;
 /** The start of a text on one line, as it reads. Leaves out the line that `title` was taken from. */
 export function previewOf(title: string | null, body: string): string {
   // Long enough for the title and the preview.
-  const lines = body.slice(0, 1000).split("\n").filter((line) => line.trim());
+  const lines = body
+    .slice(0, 1000)
+    .split("\n")
+    .filter((line) => line.trim() && !isOnlyPictures(line));
   const plain = (line: string) =>
     line
       .trim()
@@ -142,6 +147,7 @@ export function previewOf(title: string | null, body: string): string {
       // An item without a text.
       .replace(/^(?:[-*+]|\d{1,9}[.)])?[ \t]*(?:\[[ xX]\])?$/, "")
       .replace(/^(?:`{3,}|~{3,}|[-*_]{3,}$).*/, "")
+      .replace(/!\[\[\d{8}-[0-9a-f]{8}\.\w+(?:\|[^[\]]*)?\]\]/g, "")
       .replace(/!?\[\[([^[\]|]+)(?:\|([^[\]]+))?\]\]/g, (_, target: string, shown?: string) => shown ?? target)
       .replace(/!?\[([^[\]]*)\]\([^()\s]*\)/g, "$1")
       .replace(/(\*\*|__|~~|`)(?=\S)(.+?)\1/g, "$2");

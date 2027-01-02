@@ -13,6 +13,7 @@ import { aiState, setAiConsent } from "./tidy.ts";
 import type { BoxHold } from "./useBoxAway.ts";
 import { useKeyboardInset } from "./useKeyboardInset.ts";
 import { useLinkPicker } from "./useLinkPicker.tsx";
+import { usePictures } from "./usePictures.tsx";
 import { useLoad } from "./useLoad.ts";
 import { useVoice } from "./useVoice.ts";
 import { VoiceControls } from "./VoiceControls.tsx";
@@ -54,6 +55,7 @@ export function QuickWrite(props: QuickWriteProps) {
     onText: (text) => onChange({ text }),
   });
   const picker = useLinkPicker({ box, text, index });
+  const pictures = usePictures(box);
   const isRecording = voice.session?.phase === "recording";
   /** The box takes only what is spoken. */
   const isSpeaking = isRecording || voice.session?.phase === "stopping";
@@ -126,6 +128,7 @@ export function QuickWrite(props: QuickWriteProps) {
             onChange({ text: event.target.value });
             onLineBreak(event);
           }}
+          onPaste={pictures.onPaste}
           onKeyDown={(event) => {
             if (picker.onKeyDown(event) || onMarkdownKey(event)) return;
             const wantsTidy = event.shiftKey;
@@ -137,6 +140,7 @@ export function QuickWrite(props: QuickWriteProps) {
           }}
         />
         {picker.list}
+        {pictures.input}
         <div className="actions">
           {voice.isSupported && (
             <VoiceControls
@@ -148,6 +152,18 @@ export function QuickWrite(props: QuickWriteProps) {
                 voice.cancel();
               }}
             />
+          )}
+          {!voice.session && (
+            <button
+              type="button"
+              className="picture-button"
+              disabled={isBusy || pictures.isBusy}
+              // The text box keeps the focus and its cursor.
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={pictures.choose}
+            >
+              그림
+            </button>
           )}
           {!isSpeaking && text.trim() && (
             <>
@@ -199,6 +215,7 @@ export function QuickWrite(props: QuickWriteProps) {
           )}
         </p>
       )}
+      {pictures.notice}
       {error !== undefined && <ErrorNotice error={error} />}
       {asked !== undefined && !isSpeaking && (
         <Consent
