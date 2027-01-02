@@ -15,8 +15,8 @@ type MonthGridProps = {
   /** The chosen day. */
   day: string;
   today: string;
-  /** How many events and how many open todos a day has. */
-  countOn: (day: string) => { events: number; todos: number };
+  /** How many open todos a day has. */
+  countOn: (day: string) => number;
   chosenRef: Ref<HTMLButtonElement>;
   /** With whether it was chosen with the keyboard, which then goes to it. */
   onChoose: (day: string, isKey: boolean) => void;
@@ -62,8 +62,7 @@ export function MonthGrid(props: MonthGridProps) {
         {weeks.map((week) => (
           <tr key={week[0]}>
             {week.map((other) => {
-              const { events, todos } = countOn(other);
-              const counts = [events > 0 && `일정 ${events}개`, todos > 0 && `할 일 ${todos}개`];
+              const count = countOn(other);
               const isChosen = other === day;
               return (
                 <td key={other} role="gridcell" aria-selected={isChosen}>
@@ -73,12 +72,12 @@ export function MonthGrid(props: MonthGridProps) {
                     className={isSameMonth(other, day) ? undefined : "outside"}
                     tabIndex={isChosen ? 0 : -1}
                     aria-current={other === today ? "date" : undefined}
-                    aria-label={[formatDay(parseDay(other)), ...counts].filter(Boolean).join(", ")}
+                    aria-label={[formatDay(parseDay(other)), count > 0 && `할 일 ${count}개`].filter(Boolean).join(", ")}
                     onClick={() => onChoose(other, false)}
                   >
                     {Number(other.slice(8))}
                     <span className="dots" aria-hidden="true">
-                      {Array.from({ length: Math.min(events + todos, MAX_DOTS) }, (_, index) => (
+                      {Array.from({ length: Math.min(count, MAX_DOTS) }, (_, index) => (
                         <i key={index} />
                       ))}
                     </span>

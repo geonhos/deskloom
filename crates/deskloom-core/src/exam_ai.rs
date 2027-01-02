@@ -7,8 +7,9 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::ai::{text, AiError};
-use crate::calendar::{EventTime, LocalTime, TimeZoneName};
 use crate::goal::GoalError;
+use crate::local_time::{todo_title, LocalTime};
+use crate::todo::Day;
 use crate::web::{plain, web_pages, WebSource};
 
 /// The same for every exam, because other processes may see it.
@@ -97,7 +98,7 @@ pub struct ExamEntry {
     /// The last day, or the time on it. Never before `start`.
     pub end: Option<LocalTime>,
     /// The IANA name of the zone of the exam's country. If it is `None`, there are no times.
-    pub time_zone: Option<TimeZoneName>,
+    pub time_zone: Option<String>,
     pub source: WebSource,
 }
 
@@ -226,14 +227,21 @@ impl ExamRequest {
 }
 
 impl ExamEntry {
-    /// How it goes into a calendar. It is timed only if it starts at a known time and stays on that
-    /// day, and without a known end it lasts for an hour. All else takes up its whole days in the
-    /// exam's country, because a timed event over several days is hard to read in a calendar.
-    pub fn event_time(&self) -> EventTime {
-        let is_one_day = self.end.is_none_or(|end| end.day == self.start.day);
-        let zone = self.time_zone.as_ref().filter(|_| is_one_day);
-        let zone = zone.and_then(|name| name.parse().ok());
-        EventTime::local(self.start, self.end, zone)
+    /// The title of the todo that it becomes, which also names the exam.
+    pub fn todo_title(&self, exam: &str) -> String {
+        let title = match self.title.contains(exam) {
+            true => self.title.clone(),
+            false => format!("{exam} {}", self.title),
+        };
+        todo_title(&title, self.start, self.end)
+    }
+
+    /// The day of that todo. What must be done in a period is due on its last day.
+    pub fn todo_day(&self) -> Day {
+        match (self.kind, self.end) {
+            (ExamEntryKind::Application, Some(end)) => end.day,
+            _ => self.start.day,
+        }
     }
 }
 
@@ -280,7 +288,6 @@ pub fn schema() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::todo::Day;
 
     const PAGE: &str = "https://www.exam.example/schedule?year=2026";
 
@@ -542,92 +549,17 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_goes_into_a_calendar_at_the_time_of_the_exams_country() {
-        let days = |first: &str, last: &str| EventTime::AllDay {
-            first_day: first.parse().unwrap(),
-            last_day: last.parse().unwrap(),
-        };
-        let timed = |start: &str, end: &str, zone: &str| EventTime::Timed {
-            start: start.parse().unwrap(),
-            end: end.parse().unwrap(),
-            time_zone: Some(zone.into()),
-        };
-        let (seoul, new_york) = ("Asia/Seoul", "America/New_York");
-        for (start, end, zone, expected) in [
-            (
-                "2026-04-18",
-                json!(null),
-                json!(null),
-                days("2026-04-18", "2026-04-18"),
-            ),
-            (
-                "2026-04-18",
-                json!("2026-04-20"),
-                json!(new_york),
-                days("2026-04-18", "2026-04-20"),
-            ),
-            (
-                "2026-04-18T09:00",
-                json!("2026-04-18T11:30"),
-                json!(seoul),
-                timed("2026-04-18T00:00:00Z", "2026-04-18T02:30:00Z", seoul),
-            ),
-            // The end is not known.
-            (
-                "2026-04-18T09:00",
-                json!(null),
-                json!(seoul),
-                timed("2026-04-18T00:00:00Z", "2026-04-18T01:00:00Z", seoul),
-            ),
-            (
-                "2026-04-18T09:00",
-                json!("2026-04-18"),
-                json!(seoul),
-                timed("2026-04-18T00:00:00Z", "2026-04-18T01:00:00Z", seoul),
-            ),
-            (
-                "2026-04-18T09:00",
-                json!("2026-04-18T09:00"),
-                json!(seoul),
-                timed("2026-04-18T00:00:00Z", "2026-04-18T01:00:00Z", seoul),
-            ),
-            // In winter time and in summer time.
-            (
-                "2026-12-05T08:00",
-                json!("2026-12-05T12:00"),
-                json!(new_york),
-                timed("2026-12-05T13:00:00Z", "2026-12-05T17:00:00Z", new_york),
-            ),
-            (
-                "2026-06-06T08:00",
-                json!("2026-06-06T12:00"),
-                json!(new_york),
-                timed("2026-06-06T12:00:00Z", "2026-06-06T16:00:00Z", new_york),
-            ),
-            // Over several days, also with times.
-            (
-                "2026-03-23T10:00",
-                json!("2026-03-26T18:00"),
-                json!(seoul),
-                days("2026-03-23", "2026-03-26"),
-            ),
-            (
-                "2026-04-18",
-                json!("2026-04-18T18:00"),
-                json!(seoul),
-                days("2026-04-18", "2026-04-18"),
-            ),
-            // The clocks skip this time.
-            (
-                "2027-03-14T02:30",
-                json!(null),
-                json!(new_york),
-                days("2027-03-14", "2027-03-14"),
-            ),
-        ] {
-            let period = entry(json!({ "start": start, "end": end, "timeZone": zone }));
+    fn a_period_to_apply_is_due_on_its_last_day_and_all_else_on_its_first() {
+        for (kind, day) in [("application", "2026-03-26"), ("exam", "2026-03-23")] {
+            let period = entry(json!({
+                "kind": kind, "title": "접수", "timeZone": "Asia/Seoul",
+                "start": "2026-03-23T10:00", "end": "2026-03-26T18:00",
+            }));
             let taken = taken(&[period], &[PAGE.into()]);
-            assert_eq!(taken[0].event_time(), expected, "{start} {end} {zone}");
+            assert_eq!(taken[0].todo_day().to_string(), day, "{kind}");
+            let title = "정보처리기사 접수 (3월 23일 10:00~3월 26일 18:00)";
+            assert_eq!(taken[0].todo_title("정보처리기사"), title);
+            assert_eq!(taken[0].todo_title("접수"), &title["정보처리기사 ".len()..]);
         }
     }
 

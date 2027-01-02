@@ -13,7 +13,7 @@ import {
 import { useLoad } from "./useLoad.ts";
 
 /**
- * Loads on its own, like the reminders. `onSaved` gets the goal of each write, and `onFailed` tells that
+ * Loads on its own, apart from the todos. `onSaved` gets the goal of each write, and `onFailed` tells that
  * the goals can be different from those on screen. Both must make `version` go up.
  */
 export function useTodayGoalTasks(

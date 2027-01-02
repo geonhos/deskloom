@@ -111,8 +111,6 @@ impl From<Busy> for VoiceFailure {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use deskloom_core::calendar::{Access, AccessStatus};
-    use deskloom_core::fake::FakeCalendar;
     use deskloom_core::voice::Recognizer;
     use serde_json::{json, Value};
     use tauri::{
@@ -158,12 +156,7 @@ mod tests {
     #[test]
     fn the_commands_run_one_recording_at_a_time_and_a_new_page_ends_it() {
         let recognizer = Arc::new(FakeRecognizer::default());
-        let denied = Access {
-            events: AccessStatus::Denied,
-            reminders: AccessStatus::Denied,
-        };
-        let calendar = Arc::new(FakeCalendar::new(denied, vec![]));
-        let app = crate::commands::register(mock_builder(), calendar)
+        let app = crate::commands::register(mock_builder())
             .manage(Voice::new(recognizer.clone()))
             .build(mock_context(noop_assets()))
             .unwrap();

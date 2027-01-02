@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import { errorCode } from "./calendar.ts";
+import { errorCode } from "./errors.ts";
 import { onSyncChange, syncStatus, turnOffSync, turnOnSync, type SyncStatus } from "./syncStatus.ts";
 import { useLoad } from "./useLoad.ts";
 import "./sync.css";

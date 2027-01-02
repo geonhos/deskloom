@@ -57,14 +57,12 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   mockIPC(
     (command, args) => {
-      if (command === "calendar_access") return { events: "denied", reminders: "denied" };
       if (command === "ai_state") return { available: true, consent: true };
       if (command === "voice_supported") return false;
       if (command === "sync_status") return null;
       if (command === "list_suggestions") return { suggestions: [], unreadable: 0 };
       if (command === "list_goals") return { goals: [], unreadable: 0 };
       if (command === "list_today_goal_tasks") return { tasks: [], unreadable: 0 };
-      if (command === "list_today_reminders") return { access: "denied", reminders: [] };
       // Each answer is taken when the call is made, as a slow one would be.
       const answer = <T,>(value: T, queue: (() => void)[] | undefined) =>
         queue ? new Promise<T>((resolve) => queue.push(() => resolve(value))) : value;
@@ -300,7 +298,7 @@ test("Cmd+1 to Cmd+3 switch between the views, in the order of the tabs, and Cmd
     await shortcut(key);
     seen.push(current());
   }
-  expect(seen).toEqual(["일정", "목표", "메모", "메모", "일정"]);
+  expect(seen).toEqual(["할 일", "목표", "메모", "메모", "할 일"]);
 });
 
 test("a save sends the version the user started from, not the refetched one", async () => {
@@ -1994,7 +1992,7 @@ test("the today screen shows the todos of a tidy that ends while it is open", as
   await click("장보기");
   held.tidy = [];
   await click("AI 정리");
-  await click("일정");
+  await click("할 일");
   const rows = () => [...document.querySelectorAll(".todo .title")].map((title) => title.textContent);
   expect(rows()).toEqual([]);
   await release(held.tidy);

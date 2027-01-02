@@ -73,8 +73,6 @@ beforeEach(() => {
   mockIPC(
     (command, args) => {
       if (failures[command]) return Promise.reject({ code: failures[command], message: "" });
-      if (command === "calendar_access") return { events: "denied", reminders: "denied" };
-      if (command === "list_today_reminders") return { access: "denied", reminders: [] };
       if (command === "ai_state") return { available: false, consent: false };
       if (command === "voice_supported") return false;
       if (command === "sync_status") return null;
@@ -129,7 +127,7 @@ const click = (element: HTMLElement) => act(async () => element.click());
 /** The app starts at the summary. */
 async function open() {
   await act(async () => root.render(<App />));
-  await click(button("일정"));
+  await click(button("할 일"));
 }
 
 const row = (title: string) =>
@@ -151,7 +149,7 @@ test("goal tasks stand below what is due by today, and above what is done and wh
     { id: "2", revision: "1", title: "세금", due: "2026-03-20", later: true, ...flags },
   ];
   await open();
-  await click(button("다음 일정·할 일 1개"));
+  await click(button("다음 할 일 1개"));
 
   expect(outline()).toEqual([
     "우유",
@@ -159,7 +157,7 @@ test("goal tasks stand below what is due by today, and above what is done and wh
     "1장 읽기목표 · 자격증 따기",
     "청소",
     "책장 비우기목표 · 집 정리",
-    "다음 일정·할 일 1개",
+    "다음 할 일 1개",
     "3월 20일 금요일",
     "세금",
   ]);
@@ -218,7 +216,7 @@ const heading = () => find("h1")[0];
 test("a goal that was opened from here does not open again when the list is read again", async () => {
   await open();
   await openGoalOf("책장 비우기");
-  await click(button("일정으로 돌아가기"));
+  await click(button("할 일로 돌아가기"));
 
   await act(async () => window.dispatchEvent(new Event("focus")));
 
@@ -233,7 +231,7 @@ test("a change shows in the goal and in the list of today", async () => {
   expect(checkbox("1장 읽기").checked).toBe(true);
 
   await click(checkbox("1장 읽기"));
-  await click(button("일정"));
+  await click(button("할 일"));
   expect(checkbox("1장 읽기").checked).toBe(false);
 });
 
@@ -243,7 +241,7 @@ test("the open row of a task opens its goal, also again, and gets the focus back
   expect(heading().textContent).toBe("집 정리");
   expect(document.activeElement).toBe(heading());
 
-  await click(button("일정으로 돌아가기"));
+  await click(button("할 일로 돌아가기"));
   expect(document.activeElement).toBe(button("목표 열기"));
 
   await openGoalOf("책장 비우기");
@@ -323,7 +321,7 @@ test("a task is deleted only after the question", async () => {
 
   expect(calls).toEqual([["delete_goal_task", { id: "a", revision: "1", taskId: "t2" }]]);
   expect(row("1장 읽기")).toBeUndefined();
-  expect(document.activeElement).toBe(find("[aria-label='새 할 일이나 일정']")[0]);
+  expect(document.activeElement).toBe(find("[aria-label='새 할 일']")[0]);
 });
 
 test("without a task the view says that it is empty, but not while goal tasks load", async () => {

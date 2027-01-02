@@ -35,7 +35,6 @@
   color: var(--text-primary);
 }
 
-.card > .connect,
 .card > .error {
   flex-basis: 100%;
 }

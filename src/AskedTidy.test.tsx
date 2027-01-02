@@ -4,7 +4,6 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
-import type { AccessStatus } from "./calendar.ts";
 import type { Memo } from "./memos.ts";
 import type { Accepted, Suggestion } from "./suggestions.ts";
 import type { AiState } from "./tidy.ts";
@@ -20,7 +19,6 @@ let found: { todos: number; suggestions: Suggestion[] };
 /** The memos that were tidied, or excluded from it. */
 let tidiedIds: Set<string>;
 let excludedIds: Set<string>;
-let access: AccessStatus;
 let accepted: Accepted;
 /** The commands that were called, without the reads. */
 let calls: [string, Record<string, unknown>][];
@@ -28,7 +26,7 @@ let calls: [string, Record<string, unknown>][];
 let failures: Record<string, string>;
 /** When set, the commands here answer only when the test runs what is pushed here. */
 let held: { commands: string[]; answers: (() => void)[] } | undefined;
-let eventReads: number;
+let todoReads: number;
 
 const LATER = "2026-04-18";
 const EVENT = { kind: "event" as const, memoId: "m", start: { day: "2026-03-13", time: "15:00" }, end: null };
@@ -50,7 +48,7 @@ const EXAM = {
   end: null,
   timeZone: null,
   source: { url: "https://www.exam.example/a", title: "일정", isOfficial: true },
-  eventTime: { kind: "allDay", firstDay: LATER, lastDay: LATER },
+  todo: { title: "기사 따기 필기시험", due: LATER },
 };
 
 const next = (memo: Memo, title: string | null): Memo => {
@@ -60,13 +58,8 @@ const next = (memo: Memo, title: string | null): Memo => {
 };
 
 const READS: Record<string, (args: Record<string, unknown>) => unknown> = {
-  calendar_access: () => ({ events: access, reminders: "denied" }),
-  list_events: () => (eventReads++, []),
-  first_weekday: () => 0,
-  list_event_calendars: () => [],
-  list_today_reminders: () => ({ access: "denied", reminders: [] }),
   list_today_goal_tasks: () => ({ tasks: [], unreadable: 0 }),
-  list_todos: () => ({ todos: [], unreadable: 0 }),
+  list_todos: () => (todoReads++, { todos: [], unreadable: 0 }),
   list_goals: () => ({ goals: [], unreadable: 0 }),
   list_trash: () => ({ items: [], unreadable: 0 }),
   list_memos: () => ({ memos, unreadable: 0 }),
@@ -123,13 +116,9 @@ function run(command: string, args: Record<string, unknown>): unknown {
       if (!memo) throw { code: "conflict", message: "" };
       tidiedIds.delete(memo.id);
       return { memo: next(memo, null), keptTodos: 0 };
-    case "request_calendar_access":
-      return access;
     case "accept_event_suggestion":
-      if (accepted.outcome !== "possiblyThere" || args.anyway) {
-        suggestions = suggestions.filter(({ id }) => id !== args.id);
-      }
-      return args.anyway ? { outcome: "added" } : accepted;
+      suggestions = suggestions.filter(({ id }) => id !== args.id);
+      return accepted;
     case "dismiss_suggestion":
       suggestions = suggestions.filter(({ id }) => id !== args.id);
       return null;
@@ -160,12 +149,11 @@ beforeEach(() => {
   found = { todos: 2, suggestions: [] };
   tidiedIds = new Set();
   excludedIds = new Set();
-  access = "fullAccess";
-  accepted = { outcome: "added" };
+  accepted = "added";
   calls = [];
   failures = {};
   held = undefined;
-  eventReads = 0;
+  todoReads = 0;
   localStorage.clear();
   mockIPC(
     async (command, args) => {
@@ -1090,63 +1078,33 @@ test("a memo that is deleted during its tidy leaves nothing to say", async () =>
   expect(lines()).toEqual([]);
 });
 
-test("an event goes into the calendar by one press, and the events are read again", async () => {
+test("an event becomes a todo by one press, and the todos are read again", async () => {
   suggestions = [event("e", "치과")];
   await open();
   await openSuggestions();
-  expect(find(".card")[0].textContent).toContain("3월 13일 (금) 15:00부터 1시간");
-  const reads = eventReads;
+  expect(find(".card")[0].textContent).toContain("3월 13일 (금) 15:00");
+  const reads = todoReads;
   held = { commands: ["accept_event_suggestion"], answers: [] };
-  await click("캘린더에 넣기");
-  await click("캘린더에 넣기");
+  await click("할 일에 넣기");
+  await click("할 일에 넣기");
   await release();
 
-  expect(called("accept_event_suggestion")).toEqual([{ id: "e", calendarId: null, anyway: false }]);
+  expect(called("accept_event_suggestion")).toEqual([{ id: "e" }]);
   expect(cards()).toEqual([]);
-  expect(below()).toContain("‘치과’ 일정을 캘린더에 넣었습니다.");
-  expect(eventReads).toBeGreaterThan(reads);
+  expect(below()).toContain("‘치과’ 일정을 할 일에 넣었습니다.");
+  expect(todoReads).toBeGreaterThan(reads);
   await save("장보기");
   expect(below()).toBe("");
 });
 
-test("an event that is there already is said to be, and one at the same time leaves it to the user", async () => {
-  suggestions = [event("e", "치과"), event("f", "회의")];
-  accepted = { outcome: "alreadyThere" };
-  await open();
-  await openSuggestions();
-  await click("캘린더에 넣기");
-  expect(below()).toContain("‘치과’ 일정은 이미 캘린더에 있습니다.");
-
-  accepted = { outcome: "possiblyThere", title: "주간 회의" };
-  await click("캘린더에 넣기");
-  expect(cards()).toEqual(["회의"]);
-  expect(below()).toContain("같은 시간에 ‘주간 회의’ 일정이 이미 있습니다.");
-  await click("그래도 넣기");
-  expect(called("accept_event_suggestion").at(-1)).toEqual({ id: "f", calendarId: null, anyway: true });
-  expect(cards()).toEqual([]);
-});
-
-test("without access the button connects first and then adds, or says why it cannot", async () => {
+test("an event that is a todo already is said to be", async () => {
   suggestions = [event("e", "치과")];
-  access = "notDetermined";
+  accepted = "alreadyThere";
   await open();
   await openSuggestions();
-  await click("캘린더 연결하고 넣기");
-  expect(called("request_calendar_access")).toEqual([{ kind: "events" }]);
-  expect(called("accept_event_suggestion")).toEqual([]);
-
-  access = "denied";
-  await click("캘린더 연결하고 넣기");
-  expect(find(".card")[0].textContent).toContain("캘린더 접근이 꺼져 있습니다.");
-  expect(called("accept_event_suggestion")).toEqual([]);
-
-  failures = {};
-  held = { commands: ["request_calendar_access"], answers: [] };
-  await click("캘린더에 넣기");
-  access = "fullAccess";
-  await release();
-  expect(called("accept_event_suggestion")).toHaveLength(1);
+  await click("할 일에 넣기");
   expect(cards()).toEqual([]);
+  expect(below()).toContain("‘치과’ 일정은 이미 할 일에 있습니다.");
 });
 
 test("a suggestion that is passed over goes away, and one that fails stays with the reason", async () => {
@@ -1190,7 +1148,7 @@ test("a result lists what came of its memo in groups, and closing it leaves the 
   ]);
   expect(groups).toEqual([
     ["추가한 할 일", "할 일 0"],
-    ["캘린더에 넣을 일정", "치과"],
+    ["할 일에 넣을 일정", "치과"],
     ["계획할 목표", "기사 따기"],
   ]);
 
@@ -1311,9 +1269,9 @@ test("a result with only suggestions goes once the last has its answer and the u
   found = { todos: 0, suggestions: [event("e", "치과")] };
   await open();
   await ask("치과");
-  await click("캘린더에 넣기");
+  await click("할 일에 넣기");
   expect(lines()).toEqual([done("치과")]);
-  expect(below()).toContain("‘치과’ 일정을 캘린더에 넣었습니다.");
+  expect(below()).toContain("‘치과’ 일정을 할 일에 넣었습니다.");
   await click("닫기");
   expect(below()).toBe("");
 });

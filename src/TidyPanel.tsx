@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type SyntheticEvent } from "react";
-import { errorCode } from "./calendar.ts";
+import { errorCode } from "./errors.ts";
 import { Consent } from "./Consent.tsx";
-import { formatDue } from "./dates.ts";
+import { formatDate } from "./dates.ts";
 import { ignoreHeldKey } from "./keys.ts";
 import type { Memo } from "./memos.ts";
 import {
@@ -272,7 +272,7 @@ function Panel(props: TidyPanelProps) {
             {outcome.todos.map(({ title, due }, index) => (
               <li key={index}>
                 {title}
-                {due && <span className="detail"> {formatDue({ kind: "date", date: due })}까지</span>}
+                {due && <span className="detail"> {formatDate(due)}까지</span>}
               </li>
             ))}
           </ul>

@@ -9,7 +9,7 @@ export type EventSuggestion = {
   kind: "event";
   title: string;
   start: LocalTime;
-  /** The last day, or the time on it. Without one, an event with a time lasts for an hour. */
+  /** The last day, or the time on it */
   end: LocalTime | null;
 };
 
@@ -33,16 +33,11 @@ export const listSuggestions = () => invoke<SuggestionList>("list_suggestions");
 
 export const dismissSuggestion = (id: string) => invoke<null>("dismiss_suggestion", { id });
 
-/** With `possiblyThere`, nothing was saved: another event starts at the same time. */
-export type Accepted =
-  | { outcome: "added" | "alreadyThere" }
-  | { outcome: "possiblyThere"; title: string };
+/** With `alreadyThere`, a todo has the same title and day. */
+export type Accepted = "added" | "alreadyThere";
 
-/** Goes to the default calendar. `anyway` is for a user who has seen what is `possiblyThere`. */
-export const acceptEventSuggestion = (id: string, anyway: boolean) =>
-  invoke<Accepted>("accept_event_suggestion", { id, calendarId: null, anyway });
+/** Makes a todo of it, on the day it starts. Its title tells the time. */
+export const acceptEventSuggestion = (id: string) =>
+  invoke<Accepted>("accept_event_suggestion", { id });
 
-export function whenOf({ start, end }: EventSuggestion): string {
-  const when = formatPeriod(start, end);
-  return start.time && !end ? `${when}부터 1시간` : when;
-}
+export const whenOf = ({ start, end }: EventSuggestion) => formatPeriod(start, end);

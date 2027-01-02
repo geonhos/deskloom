@@ -8,15 +8,14 @@ import { ignoreHeldKey } from "./keys.ts";
 import type { GoalSuggestion } from "./suggestions.ts";
 
 type NewGoalProps = {
-  version: number;
   /** What the form starts from. The first look at it also starts what it is for. */
   suggestion?: GoalSuggestion;
   isShown: boolean;
   /** Tells what is here now, or nothing if it is as untouched as at the start. */
   onWork: (work?: FormWork) => void;
-  /** The dates of the exam go along, with those that are in the calendar already. */
+  /** The dates of the exam go along, with those that are todos already. */
   onCreated: (goal: Goal, dates?: FoundDates) => void;
-  /** The calendar or the access to it can be different now. */
+  /** The todos can be different now. */
   onChange: () => void;
   /** Names the place that `onClose` goes to. */
   backLabel: string;
@@ -28,7 +27,7 @@ export type FormWork = { title: string; isUnsaved: boolean };
 
 /** Stays mounted while hidden, so that the text, a running call and a plan survive. */
 export function NewGoal(props: NewGoalProps) {
-  const { version, suggestion, isShown, onWork, onCreated, onChange, backLabel, onClose } = props;
+  const { suggestion, isShown, onWork, onCreated, onChange, backLabel, onClose } = props;
   const [start] = useState<GoalDetails>(() => ({
     title: suggestion?.title ?? "",
     end: suggestion?.endDate ?? "",
@@ -149,7 +148,6 @@ export function NewGoal(props: NewGoalProps) {
         <ExamDates
           exam={exam}
           title={fields.title}
-          version={version}
           onChange={onChange}
           isSaving={isSaving}
           goalEnd={{

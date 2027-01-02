@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { errorCode } from "./calendar.ts";
+import { errorCode } from "./errors.ts";
 import { listMemos, titleOf, type Memo } from "./memos.ts";
 import { listSuggestions } from "./suggestions.ts";
 import { memoOfFailure, tidyMemo, tidyState, undoTidy, type AddedTodo } from "./tidy.ts";

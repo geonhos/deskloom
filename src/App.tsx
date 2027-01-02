@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { onCalendarChange, type CalendarEvent } from "./calendar.ts";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { indexOf } from "./links.ts";
+import { AskNotes, useAskNotes } from "./AskNotes.tsx";
 import { DayView } from "./DayView.tsx";
 import { Goals, useGoalForms, useGoalList, type AskedGoal } from "./Goals.tsx";
 import { KeptNotices } from "./KeptNotices.tsx";
 import { singleClicks } from "./keys.ts";
 import { MemoBox } from "./MemoBox.tsx";
 import { Memos } from "./Memos.tsx";
-import { listMemos, withFirst } from "./memos.ts";
+import { listMemos, withFirst, type Memo } from "./memos.ts";
 import { Search, useSearch } from "./Search.tsx";
-import type { MemoHit } from "./search.ts";
 import type { GoalSuggestion } from "./suggestions.ts";
 import { Summary } from "./Summary.tsx";
 import { onFilesChange } from "./syncStatus.ts";
@@ -16,7 +16,6 @@ import { Sync } from "./Sync.tsx";
 import type { MemoChange } from "./TidyPanel.tsx";
 import { useAgenda } from "./useAgenda.ts";
 import type { BoxHold } from "./useBoxAway.ts";
-import { useEvents } from "./useEvents.ts";
 import { useKept } from "./useKept.ts";
 import { useLoad } from "./useLoad.ts";
 import { useSuggestions } from "./useSuggestions.ts";
@@ -24,18 +23,19 @@ import { useTidies } from "./useTidies.ts";
 import { idOf, useViews, VIEWS, type View } from "./useViews.ts";
 import "./screens.css";
 
-const CHANGE_DELAY_MS = 300;
 const DAY_CHECK_MS = 60_000;
 
 const NAMES = Object.keys(VIEWS) as View[];
 
 const BACK = {
   memos: "메모로 돌아가기",
-  agenda: "일정으로 돌아가기",
+  agenda: "할 일로 돌아가기",
 };
 
-/** What the user asked to see: the todo or reminder with a key, an event, or today. */
-type Wanted = { key: string } | { event?: CalendarEvent };
+type OpenedMemo = Pick<Memo, "id" | "revision" | "duplicateId">;
+
+/** What the user asked to see: the todo with a key, or today. */
+type Wanted = { key?: string };
 
 export function App() {
   /** Goes up when all lists must be read again. */
@@ -53,8 +53,9 @@ export function App() {
   /** Set by the memo view, which knows the unsaved text. */
   const tidiedRef = useRef<(change?: MemoChange) => void>(undefined);
   const tidies = useTidies(memos.data?.memos, (change) => tidiedRef.current?.(change));
+  const linkCache = useRef<Parameters<typeof indexOf>[1]>(new Map());
+  const index = useMemo(() => indexOf(memos.data?.memos ?? [], linkCache.current), [memos.data]);
   const fileVersion = version + tidyCount + goalChanges;
-  const events = useEvents(version);
   const goals = useGoalList(fileVersion, countGoalChange);
   const agenda = useAgenda(fileVersion, goals);
   const forms = useGoalForms();
@@ -62,9 +63,10 @@ export function App() {
   const { view, show } = useViews();
   const [boxHold, setBoxHold] = useState<BoxHold>({ isInUse: false });
   const search = useSearch();
+  const asking = useAskNotes();
   const { isSearching, close: closeSearch } = search;
   /** The memo that search asked to open. */
-  const [openedMemo, setOpenedMemo] = useState<MemoHit>();
+  const [openedMemo, setOpenedMemo] = useState<OpenedMemo>();
   /** A new object each time. */
   const [wanted, setWanted] = useState<Wanted>();
   const [askedGoal, setAskedGoal] = useState<AskedGoal>();
@@ -82,10 +84,10 @@ export function App() {
     [closeSearch, show],
   );
 
-  function openFound(wanted: Wanted) {
+  function openFromSearch({ id, revision, duplicateId }: OpenedMemo) {
     closeSearch();
-    show("agenda", { target: null });
-    setWanted(wanted);
+    show("memos", { target: null });
+    setOpenedMemo({ id, revision, duplicateId });
   }
 
   function openGoal(
@@ -99,7 +101,6 @@ export function App() {
 
   const cards = {
     state: suggested,
-    onChange: refresh,
     hasUnsaved: forms.hasUnsaved,
     onDismiss: async (id: string) => {
       if (await suggested.dismiss(id)) forms.discard(id);
@@ -119,19 +120,9 @@ export function App() {
   }, [choose, isSearching, view]);
 
   useEffect(() => {
-    // One sync sends many change events, so wait until they stop.
-    let timer: number | undefined;
-    const unlisten = onCalendarChange(() => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(refresh, CHANGE_DELAY_MS);
-    });
-    // Access can change in System Settings, and the day can change, while the app is in the background.
+    // The files and the day can change while the app is in the background.
     window.addEventListener("focus", refresh);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("focus", refresh);
-      void unlisten.then((stop) => stop());
-    };
+    return () => window.removeEventListener("focus", refresh);
   }, [refresh]);
 
   // Another device changed something.
@@ -181,14 +172,26 @@ export function App() {
       {isSearching && (
         <Search
           version={version}
+          ask={(typed) => (
+            <AskNotes
+              typed={typed}
+              asking={asking}
+              memos={memos.data?.memos ?? []}
+              index={index}
+              onOpen={openFromSearch}
+              onSaved={(memo) => {
+                memos.update(withFirst(memo));
+                openFromSearch(memo);
+              }}
+            />
+          )}
           onClose={search.back}
-          onOpenMemo={(memo) => {
+          onOpenMemo={openFromSearch}
+          onOpenTodo={(key) => {
             closeSearch();
-            show("memos", { target: null });
-            setOpenedMemo({ ...memo });
+            show("agenda", { target: null });
+            setWanted({ key });
           }}
-          onOpenItem={(key) => openFound({ key })}
-          onOpenEvent={(event) => openFound({ event })}
         />
       )}
       <div hidden={isSearching}>
@@ -209,6 +212,7 @@ export function App() {
                 tidies.saved(created, wantsTidy);
               }}
               tidies={tidies}
+              index={index}
               cards={{
                 ...cards,
                 onPlan: (suggestion, opener) => openGoal({ suggestion }, "memos", opener),
@@ -219,7 +223,6 @@ export function App() {
           isShown={!isSearching && view === "memos"}
           summary={
             <Summary
-              events={events}
               agenda={agenda}
               goals={goals}
               onOpen={(view, opener) => {
@@ -232,6 +235,7 @@ export function App() {
           }
           version={version}
           memos={memos}
+          index={index}
           keptState={keptState}
           opened={openedMemo}
           onChange={() => setTidyCount((current) => current + 1)}
@@ -245,9 +249,6 @@ export function App() {
       </div>
       <div id={idOf("agenda")} hidden={isSearching || view !== "agenda"}>
         <DayView
-          version={version}
-          fileVersion={fileVersion}
-          nextDays={events}
           agenda={agenda}
           goals={goals}
           asked={wanted}

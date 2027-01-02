@@ -1,15 +1,9 @@
-//! The commands of the search screen. They need a managed [`MemoStore`], [`TodoStore`] and [`Clock`].
-//! Files and the calendar have their own command, so that a slow calendar does not hold back memos.
+//! The command of the search screen. It needs a managed [`MemoStore`] and [`TodoStore`].
 
-use std::sync::Arc;
-
-use deskloom_core::calendar::CalendarProvider;
 use deskloom_core::memo::MemoStore;
-use deskloom_core::search::{self, CalendarResults, FileResults};
+use deskloom_core::search::{self, FileResults};
 use deskloom_core::todo::TodoStore;
 use tauri::{async_runtime::spawn_blocking, State};
-
-use crate::todo_commands::Clock;
 
 #[tauri::command]
 pub async fn search_files(
@@ -23,25 +17,10 @@ pub async fn search_files(
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-pub async fn search_calendar(
-    provider: State<'_, Arc<dyn CalendarProvider>>,
-    clock: State<'_, Clock>,
-    query: String,
-) -> Result<CalendarResults, String> {
-    let provider = provider.inner().clone();
-    let now = clock();
-    spawn_blocking(move || search::search_calendar(&query, provider.as_ref(), now))
-        .await
-        .map_err(|error| error.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use deskloom_core::calendar::{Access, AccessStatus};
-    use deskloom_core::fake::FakeCalendar;
     use serde_json::{json, Value};
     use tauri::{
         ipc::{CallbackFn, InvokeBody},
@@ -51,14 +30,10 @@ mod tests {
     };
 
     use super::*;
+    use crate::todo_commands::Clock;
 
     fn window(root: &Path) -> WebviewWindow<MockRuntime> {
-        let access = Access {
-            events: AccessStatus::NotDetermined,
-            reminders: AccessStatus::NotDetermined,
-        };
-        let calendar = Arc::new(FakeCalendar::new(access, vec![]));
-        let app = crate::commands::register(mock_builder(), calendar)
+        let app = crate::commands::register(mock_builder())
             .build(mock_context(noop_assets()))
             .unwrap();
         app.manage(MemoStore::new(root));
@@ -86,7 +61,7 @@ mod tests {
     }
 
     #[test]
-    fn the_screen_gets_hits_of_both_commands() {
+    fn the_screen_gets_memos_and_todos() {
         let root = tempfile::tempdir().unwrap();
         let window = window(root.path());
         let memo = invoke(&window, "create_memo", json!({ "body": "우유\n두 팩" }));
@@ -95,7 +70,7 @@ mod tests {
 
         let group = |hits: Value, total| json!({ "hits": hits, "total": total, "unreadable": 0, "failed": false });
         assert_eq!(
-            invoke(&window, "search_files", query.clone()),
+            invoke(&window, "search_files", query),
             json!({
                 "memos": group(json!([{
                     "id": memo["id"],
@@ -110,10 +85,6 @@ mod tests {
                     { "id": todo["id"], "title": "우유", "due": null, "done": false }
                 ]), 1),
             })
-        );
-        assert_eq!(
-            invoke(&window, "search_calendar", query),
-            json!({ "events": group(json!([]), 0), "reminders": group(json!([]), 0) })
         );
     }
 }

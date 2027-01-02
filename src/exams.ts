@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { errorCode, type EventTime, type NewEvent } from "./calendar.ts";
-import { formatDate, formatPeriod, type LocalTime } from "./dates.ts";
+import { errorCode } from "./errors.ts";
+import { formatPeriod, type LocalTime } from "./dates.ts";
 import { goalMessage } from "./goals.ts";
 import type { WebSource } from "./web.ts";
 
@@ -17,8 +17,8 @@ export type ExamEntry = {
   /** The IANA name. Without one there are no times. */
   timeZone: string | null;
   source: WebSource;
-  /** How it goes into the calendar. */
-  eventTime: EventTime;
+  /** The todo that it becomes. `due` is the last day of an application period. */
+  todo: { title: string; due: string };
 };
 
 export type ExamDates =
@@ -34,31 +34,6 @@ export const findExamDates = (requestId: string, name: string) =>
 /** Stops the search with this id, also if it has not started yet. */
 export const cancelExamSearch = (requestId: string) =>
   invoke<null>("cancel_exam_search", { requestId });
-
-/**
- * What came of an add. Something is saved only with `added`. An event is `alreadyThere` if it has the
- * same time and title, and `possiblyThere` if it has the same time and source, but this other title.
- */
-export type Added =
-  | { status: "added" | "alreadyThere" }
-  | { status: "possiblyThere"; title: string };
-
-/**
- * `otherTitles` are those of the other events at this time from the same search, which are never
- * `possiblyThere`. With `null`, nothing is, because the user wants the event all the same.
- */
-export const addExamEvent = (event: NewEvent, otherTitles: string[] | null) =>
-  invoke<Added>("add_exam_event", { ...event, otherTitles });
-
-/** The time zone only says how the time is shown. */
-const timeKey = ({ eventTime }: ExamEntry) => JSON.stringify({ ...eventTime, timeZone: null });
-
-export const isSameTime = (one: ExamEntry, other: ExamEntry) => timeKey(one) === timeKey(other);
-
-/** The errors after which the event is surely not in the calendar. */
-const NOT_ADDED = ["invalidInput", "notAuthorized", "noCalendar", "eventKit"];
-
-export const mayBeAdded = (error: unknown) => !NOT_ADDED.includes(errorCode(error) ?? "");
 
 const MESSAGES: Record<string, string> = {
   emptyTitle: "시험 이름을 적으십시오.",
@@ -79,46 +54,4 @@ export function formatWhen(entry: ExamEntry): string {
   const when = formatPeriod(entry.start, entry.end);
   const zone = otherZone(entry);
   return zone ? `${when} · ${zone} 기준` : when;
-}
-
-/** The time at which an event for whole days ends, which the calendar would not show. */
-function deadline(entry: ExamEntry): string | undefined {
-  const { end, eventTime } = entry;
-  if (eventTime.kind !== "allDay" || !end?.time) return undefined;
-  const zone = otherZone(entry);
-  return `${formatDate(end.day)} ${end.time}까지${zone ? `, ${zone} 기준` : ""}`;
-}
-
-/** Whether the event lasts an hour only because the source gives no end. */
-const isEndUnknown = ({ start, end, eventTime }: ExamEntry) =>
-  eventTime.kind === "timed" && (!end?.time || end.time === start.time);
-
-/** What the calendar will show in another way than the source. */
-export function eventNote(entry: ExamEntry): string | undefined {
-  if (isEndUnknown(entry)) return "끝나는 시각을 알 수 없어 1시간 일정으로 넣습니다.";
-  if (deadline(entry)) return "종일 일정으로 넣고, 끝나는 시각은 제목에 적습니다.";
-  if (entry.eventTime.kind === "allDay" && entry.start.time) {
-    return "종일 일정으로 넣고, 시작 시각은 메모에 적습니다.";
-  }
-  return undefined;
-}
-
-export function toEvent(exam: string, entry: ExamEntry, calendarId: string | null): NewEvent {
-  const { title, source, eventTime } = entry;
-  const name = title.includes(exam) ? title : `${exam} ${title}`;
-  const until = deadline(entry);
-  const notes = [
-    "Claude가 웹에서 찾은 날짜라 틀릴 수 있습니다. 출처에서 확인하십시오.",
-    `날짜: ${formatWhen(entry)}`,
-    isEndUnknown(entry) && "끝나는 시각을 알 수 없어 1시간으로 넣었습니다.",
-    `출처: ${source.title}`,
-    source.url,
-  ];
-  return {
-    title: until ? `${name} (${until})` : name,
-    time: eventTime,
-    calendarId,
-    notes: notes.filter(Boolean).join("\n"),
-    url: source.url,
-  };
 }

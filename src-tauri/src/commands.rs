@@ -2,18 +2,11 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
-use deskloom_core::calendar::{
-    Access, AccessKind, AccessStatus, CalendarError, CalendarProvider, Due, ErrorCode, Event,
-    EventCalendar, EventChanges, EventDeletion, EventDetails, EventEdit, EventRange, EventSpan,
-    EventTime, NewEvent, NewReminder, Reminder, ReminderList, Repeat, Repeats,
-};
 use deskloom_core::goal::{GoalStore, TrashedGoal};
 use deskloom_core::memo::{Memo, MemoStore, TrashedMemo};
-use deskloom_core::reminders::TodayReminders;
 use deskloom_core::storage::{StorageError, StorageErrorCode};
 use deskloom_core::todo::{TodoStore, TrashedTodo};
 use serde::{Deserialize, Serialize};
@@ -24,211 +17,75 @@ use tauri::{
 };
 
 use crate::{
-    exam_commands, goal_commands, reminder_commands, search_commands, suggestion_commands,
+    exam_commands, goal_commands, note_commands, search_commands, suggestion_commands,
     sync_commands, tidy_commands, todo_commands, trash, voice_commands,
 };
-
-pub(crate) type Provider = Arc<dyn CalendarProvider>;
 
 /// Moves a file to the system trash, or deletes it on a device that has none.
 pub type MoveToTrash = fn(&Path) -> io::Result<()>;
 
 /// The memo commands also need a managed [`MemoStore`], [`TodoStore`], [`GoalStore`] and
 /// [`MoveToTrash`]. The caller adds the stores once it knows the folder.
-pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<R> {
-    builder
-        .manage(provider)
-        .manage(Arc::new(TodayReminders::default()))
-        .invoke_handler(tauri::generate_handler![
-            calendar_access,
-            request_calendar_access,
-            list_events,
-            event_details,
-            first_weekday,
-            list_event_calendars,
-            add_event,
-            edit_event,
-            delete_event,
-            list_reminder_lists,
-            add_reminder,
-            reminder_commands::list_today_reminders,
-            reminder_commands::complete_reminder,
-            reminder_commands::uncomplete_reminder,
-            reminder_commands::delete_reminder,
-            list_memos,
-            create_memo,
-            save_memo,
-            delete_memo,
-            restore_memo,
-            list_trash,
-            discard_memo,
-            tidy_commands::tidy_state,
-            tidy_commands::tidy_memo,
-            tidy_commands::undo_tidy,
-            tidy_commands::set_excluded_from_ai,
-            tidy_commands::set_ai_consent,
-            tidy_commands::ai_state,
-            suggestion_commands::list_suggestions,
-            suggestion_commands::dismiss_suggestion,
-            suggestion_commands::accept_event_suggestion,
-            todo_commands::list_todos,
-            todo_commands::add_todo,
-            todo_commands::edit_todo,
-            todo_commands::complete_todo,
-            todo_commands::uncomplete_todo,
-            todo_commands::delete_todo,
-            todo_commands::restore_todo,
-            todo_commands::discard_todo,
-            goal_commands::list_goals,
-            goal_commands::list_today_goal_tasks,
-            goal_commands::propose_goal,
-            goal_commands::propose_goal_again,
-            goal_commands::cancel_proposal,
-            goal_commands::create_goal,
-            goal_commands::approve_goal_plan,
-            goal_commands::edit_goal,
-            goal_commands::delete_goal,
-            goal_commands::restore_goal,
-            goal_commands::discard_goal,
-            goal_commands::add_goal_task,
-            goal_commands::edit_goal_task,
-            goal_commands::delete_goal_task,
-            goal_commands::complete_goal_task,
-            goal_commands::uncomplete_goal_task,
-            exam_commands::find_exam_dates,
-            exam_commands::cancel_exam_search,
-            exam_commands::open_web_page,
-            exam_commands::add_exam_event,
-            search_commands::search_files,
-            search_commands::search_calendar,
-            sync_commands::sync_status,
-            sync_commands::turn_on_sync,
-            sync_commands::turn_off_sync,
-            voice_commands::voice_supported,
-            voice_commands::start_voice,
-            voice_commands::stop_voice,
-            voice_commands::cancel_voice
-        ])
-}
-
-#[tauri::command]
-async fn calendar_access(provider: State<'_, Provider>) -> Result<Access, CalendarError> {
-    blocking(&provider, |provider| provider.access()).await
-}
-
-#[tauri::command]
-async fn request_calendar_access(
-    provider: State<'_, Provider>,
-    kind: Arg<AccessKind>,
-) -> Result<AccessStatus, CalendarError> {
-    let kind = kind.0?;
-    blocking(&provider, move |provider| provider.request_access(kind)).await
-}
-
-#[tauri::command]
-async fn list_events(
-    provider: State<'_, Provider>,
-    start: Arg<DateTime<Utc>>,
-    end: Arg<DateTime<Utc>>,
-) -> Result<Vec<Event>, CalendarError> {
-    let range = EventRange::new(start.0?, end.0?)?;
-    blocking(&provider, move |provider| provider.events(&range)).await
-}
-
-/// `event` is the version on screen.
-#[tauri::command]
-async fn event_details(
-    provider: State<'_, Provider>,
-    event: Arg<Event>,
-) -> Result<EventDetails, CalendarError> {
-    let event = event.0?;
-    blocking(&provider, move |provider| provider.event_details(&event)).await
-}
-
-#[tauri::command]
-async fn first_weekday(provider: State<'_, Provider>) -> Result<u8, CalendarError> {
-    blocking(&provider, |provider| provider.first_weekday()).await
-}
-
-#[tauri::command]
-async fn list_event_calendars(
-    provider: State<'_, Provider>,
-) -> Result<Vec<EventCalendar>, CalendarError> {
-    blocking(&provider, |provider| provider.event_calendars()).await
-}
-
-/// Without `calendar_id`, the event goes to the default calendar.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each is a field of the event that the UI sends"
-)]
-#[tauri::command]
-async fn add_event(
-    provider: State<'_, Provider>,
-    title: Arg<String>,
-    time: Arg<EventTime>,
-    calendar_id: Arg<Option<String>>,
-    location: Arg<Option<String>>,
-    notes: Arg<Option<String>>,
-    url: Arg<Option<String>>,
-    repeats: Arg<Option<Repeats>>,
-    alert: Arg<Option<i64>>,
-) -> Result<Event, CalendarError> {
-    let event = NewEvent::new(&title.0?, time.0?)?
-        .in_calendar(calendar_id.0?)
-        .with_location(location.0?)
-        .with_notes(notes.0?)
-        .with_url(url.0?)?
-        .repeating(repeats.0?)?
-        .with_alert(alert.0?);
-    blocking(&provider, move |provider| provider.add_event(&event)).await
-}
-
-/// Changes an event because the user saved it. The AI must never get this command. `seen` is what
-/// was on screen when the user began.
-#[tauri::command]
-async fn edit_event(
-    provider: State<'_, Provider>,
-    seen: Arg<EventDetails>,
-    span: Arg<EventSpan>,
-    changes: Arg<EventChanges>,
-) -> Result<(), CalendarError> {
-    let edit = EventEdit::new(seen.0?, span.0?, changes.0?)?;
-    blocking(&provider, move |provider| provider.edit_event(&edit)).await
-}
-
-/// Deletes an event because the user confirmed it. The AI must never get this command. `seen` is
-/// what is on screen.
-#[tauri::command]
-async fn delete_event(
-    provider: State<'_, Provider>,
-    seen: Arg<EventDetails>,
-    span: Arg<EventSpan>,
-) -> Result<(), CalendarError> {
-    let deletion = EventDeletion::new(seen.0?, span.0?)?;
-    blocking(&provider, move |provider| provider.delete_event(&deletion)).await
-}
-
-#[tauri::command]
-async fn list_reminder_lists(
-    provider: State<'_, Provider>,
-) -> Result<Vec<ReminderList>, CalendarError> {
-    blocking(&provider, |provider| provider.reminder_lists()).await
-}
-
-/// Without `list_id`, the reminder goes to the default list.
-#[tauri::command]
-async fn add_reminder(
-    provider: State<'_, Provider>,
-    title: Arg<String>,
-    due: Arg<Option<Due>>,
-    list_id: Arg<Option<String>>,
-    repeats: Arg<Option<Repeat>>,
-) -> Result<Reminder, CalendarError> {
-    let reminder = NewReminder::new(&title.0?, due.0?)?
-        .in_list(list_id.0?)
-        .repeating(repeats.0?)?;
-    blocking(&provider, move |provider| provider.add_reminder(&reminder)).await
+pub fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
+    builder.invoke_handler(tauri::generate_handler![
+        list_memos,
+        create_memo,
+        save_memo,
+        move_memo,
+        follow_title,
+        name_by_title,
+        delete_memo,
+        restore_memo,
+        list_trash,
+        discard_memo,
+        tidy_commands::tidy_state,
+        tidy_commands::tidy_memo,
+        tidy_commands::undo_tidy,
+        tidy_commands::set_excluded_from_ai,
+        tidy_commands::set_ai_consent,
+        tidy_commands::ai_state,
+        suggestion_commands::list_suggestions,
+        suggestion_commands::dismiss_suggestion,
+        suggestion_commands::accept_event_suggestion,
+        todo_commands::list_todos,
+        todo_commands::add_todo,
+        todo_commands::add_todo_once,
+        todo_commands::edit_todo,
+        todo_commands::complete_todo,
+        todo_commands::uncomplete_todo,
+        todo_commands::delete_todo,
+        todo_commands::restore_todo,
+        todo_commands::discard_todo,
+        goal_commands::list_goals,
+        goal_commands::list_today_goal_tasks,
+        goal_commands::propose_goal,
+        goal_commands::propose_goal_again,
+        goal_commands::cancel_proposal,
+        goal_commands::create_goal,
+        goal_commands::approve_goal_plan,
+        goal_commands::edit_goal,
+        goal_commands::delete_goal,
+        goal_commands::restore_goal,
+        goal_commands::discard_goal,
+        goal_commands::add_goal_task,
+        goal_commands::edit_goal_task,
+        goal_commands::delete_goal_task,
+        goal_commands::complete_goal_task,
+        goal_commands::uncomplete_goal_task,
+        exam_commands::find_exam_dates,
+        exam_commands::cancel_exam_search,
+        exam_commands::open_web_page,
+        note_commands::ask_notes,
+        note_commands::cancel_question,
+        search_commands::search_files,
+        sync_commands::sync_status,
+        sync_commands::turn_on_sync,
+        sync_commands::turn_off_sync,
+        voice_commands::voice_supported,
+        voice_commands::start_voice,
+        voice_commands::stop_voice,
+        voice_commands::cancel_voice
+    ])
 }
 
 #[tauri::command]
@@ -257,13 +114,61 @@ async fn list_memos(store: State<'_, MemoStore>) -> Result<MemoList, MemoError> 
 async fn create_memo(
     store: State<'_, MemoStore>,
     body: Arg<String>,
+    folder: Arg<Option<String>>,
 ) -> Result<MemoView, MemoError> {
-    let body = non_empty(body.0?)?;
+    let (body, folder) = (non_empty(body.0?)?, folder.0?.unwrap_or_default());
     with_store(&store, move |store| {
-        Ok(MemoView::new(
-            &store.create(&body, SystemTime::now().into())?,
-            false,
-        ))
+        let created = store.create_in(&folder, &body, SystemTime::now().into())?;
+        Ok(MemoView::new(&created, false))
+    })
+    .await
+}
+
+/// Moves the memo's file to a folder, whose name the user chose or typed.
+#[tauri::command]
+async fn move_memo(
+    store: State<'_, MemoStore>,
+    id: Arg<String>,
+    revision: Arg<String>,
+    folder: Arg<String>,
+) -> Result<MemoView, MemoError> {
+    let (id, revision, folder) = (id.0?, revision.0?, folder.0?);
+    with_store(&store, move |store| {
+        let memo = find_only(store, &id, &revision)?;
+        Ok(MemoView::new(&store.move_to(&memo, &folder)?, false))
+    })
+    .await
+}
+
+/// The title was `old` before the user changed it. See [`MemoStore::follow_title`].
+#[tauri::command]
+async fn follow_title(
+    store: State<'_, MemoStore>,
+    id: Arg<String>,
+    revision: Arg<String>,
+    old: Arg<String>,
+    is_linked: Arg<bool>,
+) -> Result<MemoView, MemoError> {
+    let (id, revision, old, is_linked) = (id.0?, revision.0?, old.0?, is_linked.0?);
+    with_store(&store, move |store| {
+        let memo = find_only(store, &id, &revision)?;
+        let memo = store.follow_title(&memo, &old, is_linked)?;
+        Ok(MemoView::new(&memo, false))
+    })
+    .await
+}
+
+/// Renames the memo's file because the user asked for it.
+#[tauri::command]
+async fn name_by_title(
+    store: State<'_, MemoStore>,
+    id: Arg<String>,
+    revision: Arg<String>,
+) -> Result<MemoView, MemoError> {
+    let (id, revision) = (id.0?, revision.0?);
+    with_store(&store, move |store| {
+        let memo = find_only(store, &id, &revision)?;
+        Ok(MemoView::new(&store.name_by_title(&memo)?, false))
     })
     .await
 }
@@ -279,16 +184,7 @@ async fn save_memo(
 ) -> Result<MemoView, MemoError> {
     let (id, revision, body) = (id.0?, revision.0?, non_empty(body.0?)?);
     with_store(&store, move |store| {
-        let mut found = store.load()?.items;
-        found.retain(|memo| memo.id() == id);
-        if found.len() > 1 {
-            let message = "several files have this id";
-            return Err(MemoError::new(MemoErrorCode::DuplicateId, message));
-        }
-        let Some(mut memo) = found.pop().filter(|memo| memo.revision() == revision) else {
-            let message = "the memo changed or disappeared since it was read";
-            return Err(MemoError::new(MemoErrorCode::Conflict, message));
-        };
+        let mut memo = find_only(store, &id, &revision)?;
         // The UI edits with `\n` only.
         // A mixed file follows the majority, which changes the fewest lines the user did not touch.
         let breaks = memo.body.matches('\n').count();
@@ -385,6 +281,21 @@ async fn discard_memo(
     .await
 }
 
+/// The memo with this id, if only one file has it and that is as it was read.
+fn find_only(store: &MemoStore, id: &str, revision: &str) -> Result<Memo, MemoError> {
+    let mut found = store.load()?.items;
+    found.retain(|memo| memo.id() == id);
+    if found.len() > 1 {
+        let message = "several files have this id";
+        return Err(MemoError::new(MemoErrorCode::DuplicateId, message));
+    }
+    let is_same = |memo: &Memo| memo.revision() == revision;
+    found.pop().filter(is_same).ok_or_else(|| {
+        let message = "the memo changed or disappeared since it was read";
+        MemoError::new(MemoErrorCode::Conflict, message)
+    })
+}
+
 fn find_trashed(store: &MemoStore, revision: &str) -> Result<TrashedMemo, MemoError> {
     let mut found = store.load_trash()?.items.into_iter();
     found
@@ -402,7 +313,7 @@ struct MemoList {
     unreadable: usize,
 }
 
-/// What the UI knows about a memo. It has no path: the UI addresses memos by id.
+/// What the UI knows about a memo. The UI addresses memos by id, not by their place.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MemoView {
@@ -412,6 +323,13 @@ pub(crate) struct MemoView {
     body: String,
     updated_at: DateTime<Utc>,
     duplicate_id: bool,
+    /// Below the folder of the memos, with `/` between the names. Empty outside of all folders.
+    folder: String,
+    /// The name of the file without its extension.
+    name: String,
+    /// Whether the file is named by the title.
+    is_named_by_title: bool,
+    aliases: Vec<String>,
 }
 
 impl MemoView {
@@ -423,6 +341,10 @@ impl MemoView {
             body: memo.body.replace("\r\n", "\n"),
             updated_at: memo.updated_at(),
             duplicate_id,
+            folder: memo.folder().to_owned(),
+            name: memo.name(),
+            is_named_by_title: memo.is_named_by_title(),
+            aliases: memo.aliases(),
         }
     }
 }
@@ -567,12 +489,6 @@ pub(crate) struct Arg<T>(pub(crate) Result<T, BadArgument>);
 
 pub(crate) struct BadArgument(pub(crate) String);
 
-impl From<BadArgument> for CalendarError {
-    fn from(error: BadArgument) -> Self {
-        Self::new(ErrorCode::InvalidInput, error.0)
-    }
-}
-
 impl From<BadArgument> for MemoError {
     fn from(error: BadArgument) -> Self {
         Self::new(MemoErrorCode::InvalidInput, error.0)
@@ -587,18 +503,7 @@ impl<'de, T: Deserialize<'de>, R: Runtime> CommandArg<'de, R> for Arg<T> {
     }
 }
 
-/// Provider calls block, so they run on a thread that is neither the main one nor an async worker.
-pub(crate) async fn blocking<T: Send + 'static>(
-    provider: &Provider,
-    call: impl FnOnce(&dyn CalendarProvider) -> Result<T, CalendarError> + Send + 'static,
-) -> Result<T, CalendarError> {
-    let provider = provider.clone();
-    spawn_blocking(move || call(provider.as_ref()))
-        .await
-        .unwrap_or_else(|error| Err(CalendarError::new(ErrorCode::Internal, error.to_string())))
-}
-
-/// File access blocks too.
+/// File access blocks, so it runs on a thread that is neither the main one nor an async worker.
 async fn with_store<T: Send + 'static>(
     store: &MemoStore,
     call: impl FnOnce(&MemoStore) -> Result<T, MemoError> + Send + 'static,
@@ -614,7 +519,6 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use deskloom_core::fake::FakeCalendar;
     use serde_json::{json, Value};
     use tauri::{
         ipc::{CallbackFn, InvokeBody},
@@ -624,21 +528,11 @@ mod tests {
     };
 
     use super::*;
-    use crate::todo_commands::Clock;
 
-    fn window(events: Vec<Event>) -> WebviewWindow<MockRuntime> {
-        let access = Access {
-            events: AccessStatus::FullAccess,
-            reminders: AccessStatus::NotDetermined,
-        };
-        window_on(Arc::new(FakeCalendar::new(access, events)))
-    }
-
-    fn window_on(calendar: Arc<FakeCalendar>) -> WebviewWindow<MockRuntime> {
-        let app = register(mock_builder(), calendar)
+    fn window() -> WebviewWindow<MockRuntime> {
+        let app = register(mock_builder())
             .build(mock_context(noop_assets()))
             .unwrap();
-        app.manage::<Clock>(|| "2026-03-10T09:00:00+09:00".parse().unwrap());
         WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap()
@@ -658,369 +552,8 @@ mod tests {
         get_ipc_response(window, request).map(|body| body.deserialize().unwrap())
     }
 
-    #[test]
-    fn a_reminder_can_be_added_after_access_is_requested() {
-        let window = window(vec![]);
-        let add = |due| {
-            invoke(
-                &window,
-                "add_reminder",
-                json!({ "title": " 우유 ", "due": due }),
-            )
-        };
-        let due =
-            json!({ "kind": "dateTime", "at": "2026-03-10T00:00:00Z", "timeZone": "Asia/Seoul" });
-
-        assert_eq!(add(due.clone()).unwrap_err()["code"], "notAuthorized");
-        assert_eq!(
-            invoke(
-                &window,
-                "request_calendar_access",
-                json!({ "kind": "reminders" })
-            ),
-            Ok(json!("fullAccess"))
-        );
-        add(due.clone()).unwrap();
-        assert_eq!(
-            invoke(&window, "list_today_reminders", json!({})).unwrap()["reminders"],
-            json!([{
-                "id": "fake-1", "externalId": "fake-1", "title": "우유", "listName": "미리 알림",
-                "due": due, "isRecurring": false,
-                "day": "2026-03-10", "done": false, "overdue": false, "later": false,
-            }])
-        );
-    }
-
-    #[test]
-    fn a_reminder_goes_to_the_chosen_list_and_not_elsewhere_if_that_is_gone() {
-        let window = window(vec![]);
-        let access = json!({ "kind": "reminders" });
-        invoke(&window, "request_calendar_access", access).unwrap();
-        assert_eq!(
-            invoke(&window, "list_reminder_lists", json!({})),
-            Ok(json!([
-                { "id": "list-1", "name": "미리 알림", "account": "iCloud", "isDefault": true },
-                { "id": "list-2", "name": "회사", "account": "iCloud", "isDefault": false },
-            ]))
-        );
-        let add = |list_id: &str| {
-            let args = json!({ "title": "우유", "due": null, "listId": list_id });
-            invoke(&window, "add_reminder", args)
-        };
-
-        assert_eq!(add("list-2").unwrap()["listName"], "회사");
-        assert_eq!(add("gone").unwrap_err()["code"], "noReminderList");
-        let all = invoke(&window, "list_today_reminders", json!({})).unwrap();
-        assert_eq!(all["reminders"].as_array().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn a_reminder_can_be_added_as_a_recurring_one() {
-        let window = window(vec![]);
-        let access = json!({ "kind": "reminders" });
-        invoke(&window, "request_calendar_access", access).unwrap();
-        let due = json!({ "kind": "date", "date": "2026-03-10" });
-        let args = json!({ "title": "물", "due": due, "repeats": "daily" });
-
-        let added = invoke(&window, "add_reminder", args).unwrap();
-
-        assert_eq!(added["isRecurring"], true);
-    }
-
-    #[test]
-    fn an_event_is_added_to_the_chosen_calendar_and_not_elsewhere_if_that_is_gone() {
-        let window = window(vec![]);
-        let time = json!({ "kind": "allDay", "firstDay": "2026-03-10", "lastDay": "2026-03-12" });
-        let add = |calendar_id: Value| {
-            let args = json!({ "title": " 휴가 ", "time": time, "calendarId": calendar_id });
-            invoke(&window, "add_event", args)
-        };
-        let list = || {
-            let range = json!({ "start": "2026-03-12T00:00:00Z", "end": "2026-03-19T00:00:00Z" });
-            invoke(&window, "list_events", range).unwrap()
-        };
-        assert_eq!(
-            invoke(&window, "list_event_calendars", json!({})),
-            Ok(json!([
-                { "id": "calendar-1", "name": "개인", "account": "iCloud", "isDefault": true },
-                { "id": "calendar-2", "name": "업무", "account": "iCloud", "isDefault": false },
-            ]))
-        );
-
-        assert_eq!(add(json!("gone")).unwrap_err()["code"], "noCalendar");
-        assert_eq!(list(), json!([]));
-        let added = add(Value::Null).unwrap();
-
-        assert_eq!(
-            added,
-            json!({
-                "id": "fake-event-1", "externalId": "fake-event-1", "title": "휴가", "calendarName": "개인", "time": time,
-                "occurrenceDate": "2026-03-10", "isDetached": false, "isRecurring": false
-            })
-        );
-        assert_eq!(list(), json!([added]));
-        assert_eq!(add(json!("calendar-2")).unwrap()["calendarName"], "업무");
-    }
-
-    #[test]
-    fn repeats_and_an_alert_are_added_changed_and_taken_away() {
-        let window = window_with(json!([]));
-        let time = json!({ "kind": "allDay", "firstDay": "2026-03-10", "lastDay": "2026-03-10" });
-        let args = json!({
-            "title": "운동", "time": time, "repeats": { "every": "weekly", "until": "2026-06-30" }, "alert": -600
-        });
-        invoke(&window, "add_event", args).unwrap();
-        let details = || {
-            let event = march(&window)[0].clone();
-            invoke(&window, "event_details", json!({ "event": event })).unwrap()
-        };
-        let edit = |span: &str, changes: Value| {
-            let args = json!({ "seen": details(), "span": span, "changes": changes });
-            invoke(&window, "edit_event", args)
-        };
-        let added = details();
-        assert_eq!(added["event"]["isRecurring"], true);
-        assert_eq!(added["recurrence"]["every"], "weekly");
-        assert_eq!(added["recurrence"]["until"], "2026-06-30");
-        assert_eq!(
-            added["alerts"],
-            json!([{ "kind": "offset", "seconds": -600 }])
-        );
-
-        let title = json!({ "title": "달리기" });
-        assert_eq!(edit("future", title), Ok(Value::Null));
-        let mut expected = added.clone();
-        expected["event"]["title"] = json!("달리기");
-        assert_eq!(details(), expected);
-
-        let error = edit("this", json!({ "repeats": { "to": null } })).unwrap_err();
-        assert_eq!(error["code"], "invalidInput");
-        let changes = json!({ "repeats": { "to": null }, "alert": { "to": null } });
-        assert_eq!(edit("future", changes), Ok(Value::Null));
-        assert_eq!(details()["recurrence"], Value::Null);
-        assert_eq!(details()["alerts"], json!([]));
-
-        let changes = json!({ "repeats": { "to": { "every": "daily", "until": null } } });
-        assert_eq!(edit("this", changes), Ok(Value::Null));
-        assert_eq!(details()["recurrence"]["every"], "daily");
-    }
-
-    /// Every day at 09:00 in UTC, from 10 to 12 March.
-    fn daily() -> Value {
-        let occurrence = |day: u32| {
-            let start = format!("2026-03-{day}T09:00:00Z");
-            let time = json!({
-                "kind": "timed", "start": start, "end": format!("2026-03-{day}T10:00:00Z"), "timeZone": "Asia/Seoul"
-            });
-            let event = json!({
-                "id": "s", "externalId": "s", "title": "운동", "calendarName": "개인", "time": time,
-                "occurrenceDate": start, "isDetached": false, "isRecurring": true
-            });
-            let rule = json!({
-                "every": "daily", "interval": 1, "weekdays": [], "monthDays": [], "months": [],
-                "hasMore": false, "until": null, "count": null
-            });
-            json!({
-                "event": event, "calendarId": "calendar-1", "location": null, "notes": "물 챙기기", "link": null,
-                "recurrence": rule, "alerts": [], "readOnly": null
-            })
-        };
-        json!([occurrence(10), occurrence(11), occurrence(12)])
-    }
-
-    fn window_with(details: Value) -> WebviewWindow<MockRuntime> {
-        let access = Access {
-            events: AccessStatus::FullAccess,
-            reminders: AccessStatus::NotDetermined,
-        };
-        let calendar = FakeCalendar::new(access, vec![]);
-        calendar.set_details(serde_json::from_value(details).unwrap());
-        window_on(Arc::new(calendar))
-    }
-
-    fn march(window: &WebviewWindow<MockRuntime>) -> Vec<Value> {
-        let range = json!({ "start": "2026-03-01T00:00:00Z", "end": "2026-04-01T00:00:00Z" });
-        let events = invoke(window, "list_events", range).unwrap();
-        events.as_array().unwrap().clone()
-    }
-
-    #[test]
-    fn an_event_on_screen_is_changed_and_deleted_by_sending_it_back() {
-        let window = window_with(daily());
-        let event = march(&window)[1].clone();
-        let details = || invoke(&window, "event_details", json!({ "event": event })).unwrap();
-        let seen = details();
-        assert_eq!(seen, daily()[1]);
-        let edit = |seen: &Value, span: &str, changes: Value| {
-            let args = json!({ "seen": seen, "span": span, "changes": changes });
-            invoke(&window, "edit_event", args)
-        };
-        let titles = || -> Vec<Value> {
-            let events = march(&window);
-            events.iter().map(|event| event["title"].clone()).collect()
-        };
-
-        let changes = json!({ "title": " 달리기 ", "location": "공원", "notes": "" });
-        assert_eq!(edit(&seen, "this", changes), Ok(Value::Null));
-        assert_eq!(titles(), ["운동", "달리기", "운동"]);
-        let changed = details();
-        assert_eq!(changed["location"], "공원");
-        assert_eq!(changed["notes"], Value::Null);
-
-        // What is on another screen is old now.
-        let title = json!({ "title": "수영" });
-        let error = edit(&seen, "this", title.clone()).unwrap_err();
-        assert_eq!(error["code"], "conflict");
-        let old = json!({ "seen": seen, "span": "this" });
-        let error = invoke(&window, "delete_event", old).unwrap_err();
-        assert_eq!(error["code"], "conflict");
-        assert_eq!(titles(), ["운동", "달리기", "운동"]);
-
-        assert_eq!(edit(&changed, "future", title), Ok(Value::Null));
-        assert_eq!(titles(), ["운동", "수영", "수영"]);
-        let delete = json!({ "seen": details(), "span": "future" });
-        assert_eq!(invoke(&window, "delete_event", delete), Ok(Value::Null));
-        assert_eq!(titles(), ["운동"]);
-    }
-
-    #[test]
-    fn a_read_only_event_and_a_wrong_change_are_refused() {
-        let mut details = daily();
-        details[0]["readOnly"] = json!("attendees");
-        let window = window_with(details.clone());
-        let title = json!({ "title": "수영" });
-        let cases = [
-            (&details[0], "this", title.clone(), "readOnly"),
-            (&details[1], "this", json!({ "title": " " }), "invalidInput"),
-            (&details[1], "all", title, "invalidInput"),
-            (
-                &details[1],
-                "future",
-                json!({ "calendarId": "gone" }),
-                "noCalendar",
-            ),
-        ];
-        for (seen, span, changes, code) in cases {
-            let args = json!({ "seen": seen, "span": span, "changes": changes });
-            let error = invoke(&window, "edit_event", args.clone()).unwrap_err();
-            assert_eq!(error["code"], code, "{args}");
-        }
-        // The occurrence before one with attendees.
-        details[0]["readOnly"] = Value::Null;
-        details[1]["readOnly"] = json!("attendees");
-        let later = window_with(details.clone());
-        let title = json!({ "title": "수영" });
-        let args = json!({ "seen": details[0], "span": "future", "changes": title });
-        let error = invoke(&later, "edit_event", args).unwrap_err();
-        assert_eq!(error["code"], "attendees");
-        let args = json!({ "seen": details[0], "span": "future" });
-        let error = invoke(&later, "delete_event", args).unwrap_err();
-        assert_eq!(error["code"], "attendees");
-        assert_eq!(march(&later).len(), 3);
-        details[0]["readOnly"] = json!("attendees");
-        let args = json!({ "seen": details[0], "span": "future" });
-        let error = invoke(&window, "delete_event", args).unwrap_err();
-        assert_eq!(error["code"], "readOnly");
-        assert!(march(&window).iter().all(|event| event["title"] == "운동"));
-        assert_eq!(march(&window).len(), 3);
-    }
-
-    #[test]
-    fn an_event_with_a_wrong_order_or_address_is_not_added() {
-        let window = window(vec![]);
-        let timed = |start: &str, end: &str| json!({ "kind": "timed", "start": start, "end": end, "timeZone": "Asia/Seoul" });
-        let (start, end) = ("2026-03-10T14:00:00Z", "2026-03-10T15:00:00Z");
-        let cases = [
-            json!({ "title": "회의", "time": timed(start, start) }),
-            json!({ "title": "회의", "time": timed(end, start) }),
-            json!({ "title": "회의", "time": { "kind": "allDay", "firstDay": "2026-03-10", "lastDay": "2026-03-09" } }),
-            json!({ "title": " ", "time": timed(start, end) }),
-            json!({ "title": "회의", "time": timed(start, end), "url": "file:///tmp" }),
-            json!({ "title": "회의", "time": timed(start, end), "repeats": { "every": "hourly" } }),
-            json!({ "title": "회의", "time": timed(start, end), "repeats": { "every": "daily", "until": "+10000-01-01" } }),
-            json!({ "title": "회의" }),
-        ];
-        for args in cases {
-            let error = invoke(&window, "add_event", args.clone()).unwrap_err();
-            assert_eq!(error["code"], "invalidInput", "{args}: {error}");
-        }
-        let range = json!({ "start": "2026-03-01T00:00:00Z", "end": "2026-04-01T00:00:00Z" });
-        assert_eq!(invoke(&window, "list_events", range), Ok(json!([])));
-    }
-
-    #[test]
-    fn unreadable_arguments_are_answered_with_a_typed_error() {
-        let window = window(vec![]);
-        let cases = [
-            ("request_calendar_access", json!({ "kind": "contacts" })),
-            ("request_calendar_access", json!({})),
-            (
-                "list_events",
-                json!({ "start": "어제", "end": "2026-03-20T00:00:00Z" }),
-            ),
-            ("list_events", json!({ "start": "2026-03-13T00:00:00Z" })),
-            ("add_reminder", json!({ "title": 1, "due": null })),
-            (
-                "add_reminder",
-                json!({ "title": "물", "due": null, "repeats": "daily" }),
-            ),
-            (
-                "add_reminder",
-                json!({ "title": "물", "due": { "kind": "date", "date": "2026-03-10" }, "repeats": "often" }),
-            ),
-            (
-                "add_reminder",
-                json!({ "title": "우유", "due": { "kind": "date", "date": "2026-02-30" } }),
-            ),
-        ];
-        for (command, args) in cases {
-            let error = invoke(&window, command, args.clone()).unwrap_err();
-            assert_eq!(error["code"], "invalidInput", "{command} {args}: {error}");
-            assert!(error["message"].is_string(), "{command} {args}: {error}");
-        }
-    }
-
-    #[test]
-    fn events_are_listed_for_the_requested_range_and_one_is_opened_as_it_was_listed() {
-        let event = json!({
-            "id": "1", "externalId": "a", "title": "휴가", "calendarName": "개인",
-            "time": { "kind": "allDay", "firstDay": "2026-03-10", "lastDay": "2026-03-12" },
-            "occurrenceDate": "2026-03-10", "isDetached": false, "isRecurring": false
-        });
-        let window = window(vec![serde_json::from_value(event.clone()).unwrap()]);
-        let list = |start: &str, end: &str| {
-            invoke(
-                &window,
-                "list_events",
-                json!({ "start": start, "end": end }),
-            )
-        };
-
-        assert_eq!(
-            list("2026-03-12T00:00:00.000Z", "2026-03-19T00:00:00.000Z"),
-            Ok(json!([event]))
-        );
-        assert_eq!(
-            list("2026-03-13T00:00:00.000Z", "2026-03-20T00:00:00.000Z"),
-            Ok(json!([]))
-        );
-        assert_eq!(
-            list("2026-03-20T00:00:00.000Z", "2026-03-13T00:00:00.000Z").unwrap_err()["code"],
-            "invalidRange"
-        );
-
-        let details = invoke(&window, "event_details", json!({ "event": event })).unwrap();
-        assert_eq!(details["event"], event);
-        assert_eq!(details["calendarId"], "calendar-1");
-        let mut moved = event.clone();
-        moved["time"]["lastDay"] = json!("2026-03-13");
-        let error = invoke(&window, "event_details", json!({ "event": moved })).unwrap_err();
-        assert_eq!(error["code"], "conflict");
-        assert_eq!(invoke(&window, "first_weekday", json!({})), Ok(json!(0)));
-    }
-
     fn memo_window(root: &Path) -> WebviewWindow<MockRuntime> {
-        let window = window(vec![]);
+        let window = window();
         window.manage(MemoStore::new(root));
         window.manage(TodoStore::new(root));
         window.manage(GoalStore::new(root));
@@ -1070,6 +603,38 @@ mod tests {
         assert_eq!(saved["body"], "edited");
         assert_eq!(list(&window)["memos"][0], saved);
         assert!(read_memo(root.path(), "old.md").ends_with("---\nedited"));
+    }
+
+    #[test]
+    fn a_memo_is_made_in_a_folder_moved_and_renamed() {
+        let root = tempfile::tempdir().unwrap();
+        let window = memo_window(root.path());
+        let call = |command: &str, memo: &Value, more: Value| {
+            let mut args = json!({ "id": memo["id"], "revision": memo["revision"] });
+            args.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            invoke(&window, command, args)
+        };
+        let args = json!({ "body": "# 치과", "folder": "일" });
+        let memo = invoke(&window, "create_memo", args).unwrap();
+        assert_eq!(
+            [&memo["folder"], &memo["name"], &memo["isNamedByTitle"]],
+            [&json!("일"), &json!("치과"), &json!(true)]
+        );
+
+        let saved = save(&window, &memo, "# 병원").unwrap();
+        let more = json!({ "old": "치과", "isLinked": true });
+        let followed = call("follow_title", &saved, more).unwrap();
+        assert_eq!(followed["name"], "병원");
+        assert_eq!(followed["aliases"], json!(["치과"]));
+
+        let moved = call("move_memo", &followed, json!({ "folder": "" })).unwrap();
+        assert_eq!(moved["folder"], "");
+        assert_eq!(list(&window)["memos"], json!([moved]));
+        let error = call("name_by_title", &followed, json!({})).unwrap_err();
+        assert_eq!(error["code"], "conflict");
+        assert_eq!(call("name_by_title", &moved, json!({})).unwrap(), moved);
     }
 
     #[test]

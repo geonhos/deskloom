@@ -1,4 +1,4 @@
-import { errorCode } from "./calendar.ts";
+import { errorCode } from "./errors.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 
 const MESSAGES: Record<string, string> = {

@@ -21,6 +21,10 @@ export type TodoList = { todos: Todo[]; unreadable: number };
 
 export const listTodos = () => invoke<TodoList>("list_todos");
 
+/** Adds a todo unless one with this title and day is there. Resolves to whether it was added. */
+export const addTodoOnce = (title: string, due: string | null) =>
+  invoke<boolean>("add_todo_once", { title, due });
+
 export const addTodo = (title: string, due: string | null) =>
   invoke<Todo>("add_todo", { title, due });
 
