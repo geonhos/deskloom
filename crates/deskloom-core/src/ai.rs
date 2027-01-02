@@ -1,6 +1,7 @@
 //! What an AI is asked about a memo, and what is accepted from its answer. Also the errors and the
 //! permission of every call to an AI. Runs nothing itself.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -44,6 +45,11 @@ habit, or null if there is none. Something done in one go is a todo and not a go
 several, take the main one. `title` is short and without its day. `endDate` is the last day as \
 YYYY-MM-DD if the memo gives one for the goal, otherwise null. `exam` is the name of the exam if \
 the goal is to pass a named exam or to get a certificate through one, otherwise null.
+- `text`: the whole memo again, easier to read, as Markdown. Fix typos and spacing, and use \
+paragraphs, lists and headings from `##` on where they help. Keep every fact, name, number, day, web \
+address, `[[link]]` and `#tag`, and the voice of the writer. Keep words such as \"내일\" as they \
+are. Never add, explain, shorten or leave out anything. Null if the memo reads well already, or is \
+longer than about 6000 characters.
 
 Put each thing into only one of `todos`, `events` and `goal`: going to an event is no todo, and \
 neither is working on the goal in general. Something else to do before an event is a todo. Never \
@@ -52,10 +58,12 @@ invent or guess a goal, a day, a time or an end.
 Resolve words such as \"tomorrow\", \"내일\" or \"금요일\" from `today` and `weekday`; a bare weekday \
 is its next occurrence.";
 
+/// Of the memo and of its tidied text, so that no answer is cut in the middle.
+const MAX_BODY: usize = 20_000;
 const MAX_TITLE: usize = 100;
 const MAX_CATEGORY: usize = 40;
 const MAX_SUMMARY: usize = 500;
-const MAX_TODOS: usize = 20;
+const MAX_TODOS: usize = 50;
 const MAX_TODO_TITLE: usize = 200;
 const MAX_EVENTS: usize = 10;
 const MAX_SUGGESTION_TITLE: usize = 200;
@@ -256,8 +264,9 @@ pub fn schema() -> Value {
                 "required": ["title", "endDate", "exam"],
                 "additionalProperties": false,
             },
+            "text": nullable("the memo as Markdown"),
         },
-        "required": ["title", "category", "summary", "todos", "events", "goal"],
+        "required": ["title", "category", "summary", "todos", "events", "goal", "text"],
         "additionalProperties": false,
     })
 }
@@ -292,11 +301,68 @@ pub fn parse_answer(answer: &Value, today: NaiveDate) -> Result<TidyResult, AiEr
             .collect(),
         events,
         goal,
+        text: None,
     };
     if result == TidyResult::default() {
         return Err(AiError::UnusableAnswer);
     }
     Ok(result)
+}
+
+/// The tidied text of the memo in the answer, to be shown to the user before it replaces `body`.
+/// `None` if nothing changed, or if it lost or gained what the AI must not touch: a number, a web
+/// address, a link or a tag.
+pub fn tidied_text(answer: &Value, body: &str) -> Option<String> {
+    let text = answer["text"].as_str()?.trim();
+    let length = |text: &str| text.chars().count();
+    if text.is_empty() || text == body.trim() || length(text).max(length(body)) > MAX_BODY {
+        return None;
+    }
+    let (before, after) = (Fixed::of(body), Fixed::of(text));
+    let is_kept = before.numbers.is_subset(&after.numbers)
+        && before.links == after.links
+        && before.tags.is_subset(&after.tags)
+        && before.pages == after.pages;
+    is_kept.then(|| format!("{text}\n"))
+}
+
+/// What a tidied text has to keep.
+struct Fixed {
+    numbers: HashSet<String>,
+    links: HashSet<String>,
+    tags: HashSet<String>,
+    pages: HashSet<String>,
+}
+
+impl Fixed {
+    fn of(text: &str) -> Self {
+        let numbers = text.split(|c: char| !c.is_ascii_digit());
+        let links = text.split("[[").skip(1);
+        let links = links.filter_map(|part| Some(part.split_once("]]")?.0.trim()));
+        let words = || text.split(|c: char| c.is_whitespace() || "()<>[]*_`\"'|".contains(c));
+        let end = |word: &str| {
+            word.trim_end_matches(['.', ',', '!', '?', ':', ';'])
+                .to_owned()
+        };
+        let is_tag = |word: &&str| {
+            let name = word.strip_prefix('#');
+            name.is_some_and(|name| name.starts_with(char::is_alphanumeric))
+        };
+        let is_page = |word: &&str| {
+            let word = word.to_ascii_lowercase();
+            word.starts_with("http:") || word.starts_with("https:") || word.starts_with("www.")
+        };
+        Self {
+            // The AI can number a list itself, so more numbers are fine.
+            numbers: numbers
+                .filter(|n| !n.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            links: links.map(str::to_owned).collect(),
+            tags: words().filter(is_tag).map(end).collect(),
+            pages: words().filter(is_page).map(end).collect(),
+        }
+    }
 }
 
 /// `None` if it is over or a day is not usable, or if it ends before it starts.
@@ -488,6 +554,7 @@ mod tests {
                 end: Day::parse("2026-06-30"),
                 exam: Some("정보처리기사".into()),
             }),
+            text: None,
         };
         assert_eq!(parse_answer(&answer, today()), Ok(expected));
     }
@@ -704,7 +771,7 @@ mod tests {
         assert_eq!(length(result.title), 100);
         assert_eq!(length(result.category), 40);
         assert_eq!(length(result.summary), 500);
-        assert_eq!(result.todos.len(), 20);
+        assert_eq!(result.todos.len(), MAX_TODOS);
         assert_eq!(result.todos[0].title.chars().count(), 200);
         assert_eq!(result.events.len(), 10);
         assert_eq!(result.events[0].title.chars().count(), 200);
@@ -757,5 +824,26 @@ mod tests {
             assert_eq!(sent, Ok(()));
             receiver.recv_timeout(Duration::from_secs(10)).unwrap();
         });
+    }
+
+    #[test]
+    fn a_tidied_text_keeps_numbers_links_tags_and_pages() {
+        let body = "3/12 14:00 치과 [[보험]] #건강 https://a.example/b 전화 02-123-4567";
+        let text = |text: &str| tidied_text(&json!({ "text": text }), body);
+        let good =
+            "## 치과\n\n- 3/12 14:00 [[보험]] #건강\n- https://a.example/b\n- 전화: 02-123-4567";
+        assert_eq!(text(good), Some(format!("{good}\n")));
+        for (old, new) in [
+            ("14:00", "15:00"),
+            ("[[보험]]", "보험"),
+            ("#건강", "건강"),
+            ("https://a.example/b", "https://b.example/b"),
+            ("4567", "4567 https://c.example"),
+            ("치과", "치과 [[없는 메모]]"),
+        ] {
+            assert_eq!(text(&good.replacen(old, new, 1)), None, "{new}");
+        }
+        assert_eq!(text(body), None);
+        assert_eq!(tidied_text(&json!({ "text": null }), body), None);
     }
 }

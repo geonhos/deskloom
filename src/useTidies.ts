@@ -2,9 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { errorCode } from "./errors.ts";
 import { listMemos, titleOf, type Memo } from "./memos.ts";
 import { listSuggestions } from "./suggestions.ts";
-import { memoOfFailure, tidyMemo, tidyState, undoTidy, type AddedTodo } from "./tidy.ts";
+import { applyTidiedText, memoOfFailure, tidyMemo, tidyState,
+  undoTidy,
+  type AddedTodo,
+  type TidiedBody } from "./tidy.ts";
 import type { MemoChange } from "./TidyPanel.tsx";
-import { onRunStart, runOf, startRun, tidied, undone } from "./tidyRuns.ts";
+import { onRunStart, runOf, startRun, textUsed, tidied, undone } from "./tidyRuns.ts";
 
 const STORAGE_KEY = "deskloom.tidies";
 /** Of the automatic tidies in older versions. The user did not ask for what waits there. */
@@ -48,6 +51,10 @@ export type TidyResult = {
   todos?: AddedTodo[];
   /** Whether it also led to suggestions, if that could be read. */
   hasSuggestions?: boolean;
+  /** The text that it made of the memo, for the user to look at. */
+  body?: TidiedBody;
+  /** Why the memo did not get that text, or the one from before. */
+  bodyError?: unknown;
   /** What its undo did. */
   undone?: string;
   /** How many memos were not sent, because the consent is gone. */
@@ -206,7 +213,7 @@ export function useTidies(
     const outcome = call.then(tidied, (error: unknown) => ({ error }));
     startRun(id, { isTidy: true, from: "box", outcome });
     try {
-      const { memo: changed, todos } = await call;
+      const { memo: changed, todos, body } = await call;
       onTidied({ from: revision, memo: changed });
       const title = titleOf(changed.title, changed.body);
       // Asked here, because the list on screen can be older than the tidy.
@@ -215,7 +222,7 @@ export function useTidies(
           suggestions.some(({ memoId }) => memoId === id) || (unreadable > 0 ? undefined : false),
         () => undefined,
       );
-      put({ id, title, todos, hasSuggestions, canUndo: todos.length > 0 });
+      put({ id, title, todos, hasSuggestions, body: body ?? undefined, canUndo: todos.length > 0 });
     } catch (error) {
       const changed = memoOfFailure(error);
       onTidied(changed && { from: revision, memo: changed });
@@ -285,6 +292,31 @@ export function useTidies(
     }
   }
 
+  async function applyText(result: TidyResult, isTidied: boolean) {
+    const { id, body } = result;
+    if (!body || runOf(id)) return;
+    let from = "";
+    const call = listMemos().then(({ memos }) => {
+      const memo = onlyOne(memos, id);
+      if (!memo) throw { code: "memoMissing" };
+      from = memo.revision;
+      return applyTidiedText(id, from, isTidied);
+    });
+    const outcome = call.then(
+      () => textUsed(isTidied),
+      (error: unknown) => ({ error }),
+    );
+    startRun(id, { isTidy: false, from: "box", outcome });
+    put({ ...result, bodyError: undefined, isBusy: true });
+    try {
+      onTidied({ from, memo: await call });
+      put({ ...result, body: { ...body, isUsed: isTidied }, bodyError: undefined, isBusy: false });
+    } catch (bodyError) {
+      onTidied();
+      put({ ...result, bodyError, isBusy: false });
+    }
+  }
+
   const stopped = unfinished.stopped.filter(isShown);
   return {
     ...unfinished,
@@ -310,6 +342,7 @@ export function useTidies(
     },
     drop,
     undo,
+    applyText,
     close,
   };
 }

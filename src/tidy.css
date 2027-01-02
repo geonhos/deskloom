@@ -80,3 +80,21 @@
   height: 16px;
   accent-color: var(--accent);
 }
+
+/* Also on the page of a result below the memo box. */
+.tidied-text {
+  margin-top: 16px;
+}
+
+.tidied-text .preview {
+  max-height: 50vh;
+  margin-top: 8px;
+  padding: 8px 12px;
+  overflow: auto;
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+}
+
+.tidied-text .note {
+  min-height: 0;
+}

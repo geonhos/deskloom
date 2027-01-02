@@ -44,6 +44,10 @@ export const tidied = ({ todos }: Tidied): Outcome => ({
   todos,
 });
 
+export const textUsed = (isTidied: boolean): Outcome => ({
+  done: isTidied ? "다듬은 본문으로 바꿨습니다." : "원래 본문으로 되돌렸습니다.",
+});
+
 export function undone({ keptTodos }: Undone): Outcome {
   const kept = keptTodos > 0 ? ` 직접 바꾼 할 일 ${keptTodos}개는 그대로 두었습니다.` : "";
   return { done: `정리를 취소했습니다.${kept}` };

@@ -34,6 +34,8 @@ pub struct TidyResult {
     /// Only suggested to the user, like the goal.
     pub events: Vec<SuggestedEvent>,
     pub goal: Option<SuggestedGoal>,
+    /// The body, easier to read. It replaces that of the memo only when the user says so.
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,9 +54,21 @@ pub struct TidyRecord {
     before: Metadata,
     after: Metadata,
     todos: Vec<Todo>,
+    texts: Option<Texts>,
+}
+
+/// The body of a memo when it was tidied, and what the AI made of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Texts {
+    pub original: String,
+    pub tidied: String,
 }
 
 impl TidyRecord {
+    pub fn texts(&self) -> Option<&Texts> {
+        self.texts.as_ref()
+    }
+
     pub fn id(&self) -> Uuid {
         self.id
     }
@@ -104,6 +118,7 @@ impl TidyRecord {
                 .iter()
                 .map(|json| Todo::from_json(path, json.get()))
                 .collect::<Result<_, _>>()?,
+            texts: file.texts,
         })
     }
 
@@ -120,6 +135,7 @@ impl TidyRecord {
             memo_file: self.memo_file.clone(),
             memo_id: self.memo_id.clone(),
             todos: self.todos.iter().map(raw).collect(),
+            texts: self.texts.clone(),
         };
         serde_json::to_vec_pretty(&file).expect("a record is always valid JSON")
     }
@@ -137,6 +153,8 @@ struct RecordFile {
     #[serde(rename = "memoID")]
     memo_id: String,
     todos: Vec<Box<RawValue>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    texts: Option<Texts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +194,8 @@ pub enum TidyError {
     NewerRecord(Uuid),
     /// Several memos have this id, and none of them is in the file that was tidied.
     AmbiguousMemo(String),
+    /// The memo has no such text from a tidy, or changed since.
+    NoText,
     Todo(TodoError),
     Storage(StorageError),
 }
@@ -188,6 +208,7 @@ impl fmt::Display for TidyError {
             Self::MemoMissing => f.write_str("the tidied memo is missing"),
             Self::NewerRecord(id) => write!(f, "the newer tidy {id} must be undone first"),
             Self::AmbiguousMemo(id) => write!(f, "several memos have the id {id}"),
+            Self::NoText => f.write_str("the memo has no such text from a tidy"),
             Self::Todo(error) => error.fmt(f),
             Self::Storage(error) => error.fmt(f),
         }
@@ -227,8 +248,9 @@ impl TidyStore {
         }
     }
 
-    /// Changes the memo's metadata and adds todos and suggestions. The body and updated time stay. Unsaved changes
-    /// in `memo` are ignored: the returned memo is what the file holds.
+    /// Changes the memo's metadata and adds todos and suggestions. The body and updated time stay: a
+    /// tidied text waits in the record for [`Self::use_text`]. Unsaved changes in `memo` are
+    /// ignored: the returned memo is what the file holds.
     ///
     /// If adding one of them fails, the changes made so far stay, and so does the record to undo them.
     pub fn apply(
@@ -271,6 +293,10 @@ impl TidyStore {
                 .iter()
                 .map(|todo| Todo::new(&todo.title, todo.due, Some(memo.id()), now))
                 .collect::<Result<_, _>>()?,
+            texts: result.text.as_ref().map(|tidied| Texts {
+                original: memo.body.clone(),
+                tidied: tidied.clone(),
+            }),
         };
         // The record goes first, so that an interrupted apply can still be undone.
         let path = self.path(record.id);
@@ -362,7 +388,29 @@ impl TidyStore {
         })
     }
 
-    /// Restores each metadata field that still holds the tidied value, and erases the added todos
+    /// Gives the memo one of the texts of its newest tidy, because the user chose it. The tidied one
+    /// only replaces the text that it was made of. Unsaved changes in `memo` are ignored.
+    pub fn use_text(
+        &self,
+        memo: &Memo,
+        is_tidied: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Memo, TidyError> {
+        let _guard = lock();
+        let mut memo = self.memos.saved(memo)?;
+        let newest = self.records(memo.id())?.items.pop();
+        let Some(Texts { original, tidied }) = newest.and_then(|record| record.texts) else {
+            return Err(TidyError::NoText);
+        };
+        if is_tidied && memo.body != original {
+            return Err(TidyError::NoText);
+        }
+        memo.body = if is_tidied { tidied } else { original };
+        Ok(self.memos.save(&memo, now)?)
+    }
+
+    /// Restores each metadata field that still holds the tidied value, and the text if it is still
+    /// the tidied one. Erases the added todos
     /// that are unchanged and the suggestions that are open. Only the newest record of a memo can be undone, because an older one no
     /// longer finds its values in the memo.
     ///
@@ -408,6 +456,9 @@ impl TidyStore {
             if field == after {
                 field.clone_from(before);
             }
+        }
+        if let Some(texts) = record.texts.filter(|texts| restored.body == texts.tidied) {
+            restored.body = texts.original;
         }
         if restored != memo {
             restored = self.memos.save(&restored, restored.updated_at())?;
@@ -595,6 +646,45 @@ mod tests {
         format!(
             r#"{{"after":{{}},"appliedAt":"{applied_at}","before":{{}},"id":"{id}","memoFile":"{memo_id}.md","memoID":"{memo_id}","todos":[]}}"#
         )
+    }
+
+    #[test]
+    fn a_tidied_text_replaces_the_body_only_on_request_and_goes_back() {
+        let root = Root::new();
+        let memo = root.memos.create("raw", t0()).unwrap();
+        let result = TidyResult {
+            text: Some("Raw.\n".into()),
+            ..ai_result()
+        };
+        let (memo, record) = root.tidy.apply(&result, &memo, t0()).unwrap();
+        assert_eq!(memo.body, "raw");
+        let read = root.tidy.records(memo.id()).unwrap().items.remove(0);
+        assert_eq!(read, record);
+
+        let used = root.tidy.use_text(&memo, true, later()).unwrap();
+        assert_eq!((used.body.as_str(), used.updated_at()), ("Raw.\n", later()));
+        // The older version is no longer there.
+        assert_eq!(
+            storage_code(root.tidy.use_text(&memo, true, later())),
+            StorageErrorCode::Conflict
+        );
+        assert_eq!(
+            root.tidy.use_text(&used, true, later()),
+            Err(TidyError::NoText)
+        );
+        let back = root.tidy.use_text(&used, false, later()).unwrap();
+        assert_eq!(back.body, "raw");
+
+        // An undo takes back the text too, but not what the user wrote after that.
+        let used = root.tidy.use_text(&back, true, later()).unwrap();
+        let (undone, _) = root.tidy.undo_newest(&used).unwrap().unwrap();
+        assert_eq!(undone.body, "raw");
+        let (memo, _) = root.tidy.apply(&result, &undone, later()).unwrap();
+        let mut used = root.tidy.use_text(&memo, true, later()).unwrap();
+        used.body.push_str("more");
+        let edited = root.memos.save(&used, later()).unwrap();
+        let (undone, _) = root.tidy.undo_newest(&edited).unwrap().unwrap();
+        assert_eq!(undone.body, "Raw.\nmore");
     }
 
     const ID_1: &str = "11111111-2222-4333-8444-555555555555";

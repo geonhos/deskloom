@@ -43,6 +43,7 @@ pub fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         tidy_commands::tidy_state,
         tidy_commands::tidy_memo,
         tidy_commands::undo_tidy,
+        tidy_commands::use_tidied_text,
         tidy_commands::set_excluded_from_ai,
         tidy_commands::set_ai_consent,
         tidy_commands::ai_state,
