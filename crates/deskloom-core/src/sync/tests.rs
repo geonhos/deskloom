@@ -488,3 +488,75 @@ fn nothing_is_written_through_a_symbolic_link() {
     assert_eq!(phone.sync.pass(&setup.cloud, at(1)).unwrap().failed, 1);
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn two_memos_whose_names_differ_only_in_case_both_stay() {
+    for mac_first in [true, false] {
+        let (setup, mut mac, mut phone) = (Setup::new(), Device::new(), Device::new());
+        mac.write("memos/Note.md", "---\nid: a\n---\n하나");
+        phone.write("memos/note.md", "---\nid: b\n---\n둘");
+        match mac_first {
+            true => setup.settle(&mut [&mut mac, &mut phone], 1),
+            false => setup.settle(&mut [&mut phone, &mut mac], 1),
+        }
+        assert_eq!(mac.bodies(), ["둘", "하나"]);
+        assert_eq!(mac.files()["memos/Note.md"], "---\nid: a\n---\n하나");
+    }
+}
+
+/// On a Mac the two folders are one. Elsewhere this only checks that both memos stay.
+#[test]
+fn folders_whose_names_differ_only_in_case_do_not_bounce() {
+    let (setup, mut mac, mut phone) = (Setup::new(), Device::new(), Device::new());
+    mac.write("memos/Work/a.md", "---\nid: a\n---\n하나");
+    phone.write("memos/work/b.md", "---\nid: b\n---\n둘");
+    for minute in 1..4 {
+        for _ in 0..3 {
+            setup.pass(&mut mac, minute);
+            setup.pass(&mut phone, minute);
+        }
+    }
+    assert_eq!(setup.pass(&mut mac, 4).changed, 0);
+    assert_eq!(setup.pass(&mut phone, 4).changed, 0);
+    assert_eq!((mac.files().len(), phone.files().len()), (2, 2));
+    assert!(mac
+        .sync
+        .state
+        .files
+        .values()
+        .all(|known| known.hash.is_some()));
+}
+
+#[test]
+fn a_memo_renamed_on_two_devices_becomes_two_with_their_own_ids() {
+    let (setup, mut mac, mut phone) = (Setup::new(), Device::new(), Device::new());
+    mac.write("memos/a.md", "---\nid: a\n---\n글");
+    setup.settle(&mut [&mut mac, &mut phone], 1);
+    fs::rename(mac.path("memos/a.md"), mac.path("memos/치과.md")).unwrap();
+    setup.pass(&mut mac, 2);
+    fs::rename(phone.path("memos/a.md"), phone.path("memos/병원.md")).unwrap();
+    setup.settle(&mut [&mut phone, &mut mac], 3);
+    let ids = |device: &Device| {
+        let memos = device.memos().load().unwrap().items;
+        let ids = memos.iter().map(|memo| memo.id().to_owned());
+        ids.collect::<HashSet<_>>().len()
+    };
+    // The record of the deletion could still be on its way.
+    assert_eq!(ids(&mac), 1);
+
+    setup.settle(&mut [&mut phone, &mut mac], 9);
+    assert_eq!(ids(&mac), 2);
+    assert_eq!(mac.files()["memos/병원.md"], "---\nid: a\n---\n글");
+    assert_eq!(mac.bodies(), ["글", "글"]);
+}
+
+#[test]
+fn a_copy_that_the_user_made_on_one_device_keeps_its_id() {
+    let (setup, mut mac, mut phone) = (Setup::new(), Device::new(), Device::new());
+    let content = "---\nid: a\n---\n글";
+    mac.write("memos/a.md", content);
+    mac.write("memos/a 복사본.md", content);
+    setup.settle(&mut [&mut mac, &mut phone], 1);
+    setup.settle(&mut [&mut mac, &mut phone], 60);
+    assert!(mac.files().values().all(|file| file == content));
+}

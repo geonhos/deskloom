@@ -21,7 +21,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
@@ -44,6 +44,10 @@ const MEMOS: &str = "memos";
 
 /// A record of a later format is left alone.
 const FORMAT: u32 = 1;
+
+/// How long two memos can have one id before one gets a new one. A move is two records, and the cloud
+/// drive can bring the one of the deletion a while after the other.
+const TIME_TO_MOVE: TimeDelta = TimeDelta::minutes(5);
 
 /// Where [`Sync`] keeps what it knows, in the root.
 const STATE: &str = "sync/state.json";
@@ -297,6 +301,9 @@ impl Sync {
                 Err(_) => outcome.failed += 1,
             }
         }
+        if outcome.waiting == 0 {
+            self.part_twins(now, &mut outcome);
+        }
         self.keep(&before)?;
 
         let before = self.state.clone();
@@ -336,6 +343,7 @@ impl Sync {
                 Err(error) => return Err(StorageError::io(&folder_path, error)),
             };
             for path in paths {
+                let path = self.known_spelling(path);
                 match self.look_at(&path) {
                     Ok(true) => drop(found.insert(path)),
                     // It went away after the listing.
@@ -369,6 +377,27 @@ impl Sync {
             }
         }
         Ok(unreadable)
+    }
+
+    /// The folders of two devices can differ in case, and the system takes them for the same one. So a
+    /// file keeps the path that is known for it, whatever this device calls its folder.
+    fn known_spelling(&self, path: String) -> String {
+        let is_live = |known: &Known| known.hash.is_some();
+        if self.state.files.get(&path).is_some_and(is_live) {
+            return path;
+        }
+        let name = |path: &str| path.rsplit('/').next().map(str::to_owned);
+        let inode = |path: &str| {
+            let metadata = fs::symlink_metadata(self.root.join(path));
+            metadata.ok().map(|metadata| metadata.ino())
+        };
+        let known = self.state.files.iter().find(|(other, known)| {
+            is_live(known)
+                && name(other) == name(&path)
+                && is_same_name(other, &path)
+                && inode(other).is_some_and(|other| Some(other) == inode(&path))
+        });
+        known.map_or(path, |(known, _)| known.clone())
     }
 
     fn has_files_in(&self, folder: &str) -> bool {
@@ -470,7 +499,14 @@ impl Sync {
     /// Takes over what a record has that this device does not know. Returns whether a file changed.
     fn receive(&mut self, record: Record) -> Result<bool, StorageError> {
         let new_hash = record.content.as_deref().map(hash);
-        let Some(known) = self.state.files.get(&record.path).cloned() else {
+        let known = self.state.files.get(&record.path).cloned();
+        let is_new = known
+            .as_ref()
+            .is_none_or(|known| compare(&known.version, &record.version) == Some(Ordering::Less));
+        if is_new && self.make_room(&record)? {
+            return Ok(true);
+        }
+        let Some(known) = known else {
             let is_changed = self.write(&record.path, record.content)?;
             self.know(&record.path, record.version, record.changed_at);
             return Ok(is_changed);
@@ -509,6 +545,7 @@ impl Sync {
                 }
                 Some(merged.content)
             }
+            (Some(mine), Some(_)) => Some(mine),
             // A change counts more than a deletion.
             (mine, theirs) => match mine.or(theirs) {
                 // Unless the memo only moved. Then the change stays as a copy next to it.
@@ -526,6 +563,88 @@ impl Sync {
         let is_changed = self.write(&record.path, content)?;
         self.know(&record.path, version, changed_at);
         Ok(is_changed)
+    }
+
+    /// Two devices can give two memos names that differ only in case, which cannot be next to each
+    /// other. Then the one that sorts last gets another name, on each device that finds this. Returns
+    /// whether that was the one of the record, so that nothing is left to write.
+    fn make_room(&mut self, record: &Record) -> Result<bool, StorageError> {
+        let Some(new) = record.content.as_deref() else {
+            return Ok(false);
+        };
+        let Some(old) = self.same_name_as(&record.path) else {
+            return Ok(false);
+        };
+        let content = self.content(&old).unwrap_or_default().to_owned();
+        if !old.starts_with(MEMOS) || is_same_memo((&old, &content), (&record.path, new)) {
+            return Ok(false);
+        }
+        if old < record.path {
+            let path = merge::other_name(&record.path, new);
+            if !self.state.files.contains_key(&path) {
+                self.create_copy(&path, new)?;
+            }
+            let mut version = record.version.clone();
+            *version.entry(self.state.device.clone()).or_default() += 1;
+            self.know(&record.path, version, record.changed_at);
+            return Ok(true);
+        }
+        self.create_copy(&merge::other_name(&old, &content), &content)?;
+        // The next pass counts this.
+        self.write(&old, None)?;
+        Ok(false)
+    }
+
+    /// Another file that the system takes for this one, if this one is not there.
+    fn same_name_as(&self, path: &str) -> Option<String> {
+        if self.content(path).is_some() {
+            return None;
+        }
+        let mut paths = self.contents.keys();
+        paths.find(|other| is_same_name(other, path)).cloned()
+    }
+
+    /// Two devices that renamed or moved one memo made two files with its id, and the app saves to
+    /// neither. So all but the one that changed last become memos of their own. Copies that one device
+    /// made are left as they are, because the user made those.
+    fn part_twins(&mut self, now: DateTime<Utc>, outcome: &mut Outcome) {
+        let mut memos: HashMap<String, Vec<(DateTime<Utc>, String)>> = HashMap::new();
+        for (path, (_, content)) in &self.contents {
+            let content = content.as_deref().unwrap_or_default();
+            if let (Some(id), Some(known)) =
+                (merge::memo_id(path, content), self.state.files.get(path))
+            {
+                let twins = memos.entry(id).or_default();
+                twins.push((known.changed_at, path.clone()));
+            }
+        }
+        for mut twins in memos.into_values().filter(|twins| twins.len() > 1) {
+            twins.sort();
+            let Some((changed_at, last)) = twins.pop() else {
+                continue;
+            };
+            if now - changed_at < TIME_TO_MOVE {
+                continue;
+            }
+            for (_, path) in twins {
+                let devices = &self.state.files[&last].version;
+                let others = &self.state.files[&path].version;
+                if others.keys().any(|device| devices.contains_key(device)) {
+                    continue;
+                }
+                let content = merge::own_memo(self.content(&path).unwrap_or_default());
+                match self.write(&path, Some(content)) {
+                    Ok(_) => {
+                        outcome.changed += 1;
+                        let hash = self.content(&path).map(hash);
+                        self.count(&path, hash, now);
+                    }
+                    // The user changed the file just now.
+                    Err(error) if error.code == StorageErrorCode::Conflict => {}
+                    Err(_) => outcome.failed += 1,
+                }
+            }
+        }
     }
 
     /// Whether another memo has the id of this one.
@@ -570,15 +689,12 @@ impl Sync {
     /// The system takes two names that differ only in case for the same file. So a file that got
     /// such a name has to be renamed, because the new one cannot be created next to it.
     fn rename_to(&mut self, path: &str, new: &str) -> Result<(), StorageError> {
-        let is_other = |other: &&String| *other != path && is_same_name(other, path);
-        let Some(old) = self.contents.keys().find(is_other).cloned() else {
+        let Some(old) = self.same_name_as(path) else {
             return Ok(());
         };
         let content = self.content(&old).unwrap_or_default().to_owned();
-        let id = merge::memo_id(&old, &content);
         let full = self.root.join(&old);
-        // Another memo. Both names have to differ before they can be on one device.
-        if id.is_none() || merge::memo_id(path, new) != id {
+        if !is_same_memo((&old, &content), (path, new)) {
             let message = "another file has this name in another case";
             return Err(StorageError::new(StorageErrorCode::Io, &full, message));
         }
@@ -733,6 +849,12 @@ fn is_plain(name: &str) -> bool {
 fn is_same_name(one: &str, other: &str) -> bool {
     let key = |path: &str| path.nfc().flat_map(char::to_lowercase).collect::<String>();
     key(one) == key(other)
+}
+
+/// Whether two paths with their contents are one memo that was renamed.
+fn is_same_memo(one: (&str, &str), other: (&str, &str)) -> bool {
+    let id = |(path, content)| merge::memo_id(path, content);
+    one.1 == other.1 || (id(one).is_some() && id(one) == id(other))
 }
 
 /// A path can be too long for a name, so this is a hash of it.

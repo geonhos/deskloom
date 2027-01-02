@@ -83,6 +83,16 @@ pub(super) fn moved_copy(path: &str, changed: &str) -> Option<(String, String)> 
     Some((format!("{folder}/{name}"), copy))
 }
 
+/// The path for a memo whose own one is taken, in the same folder.
+pub(super) fn other_name(path: &str, content: &str) -> String {
+    copy_name(path, copy_id(content))
+}
+
+/// The memo with an id of its own, and a title that tells why it is there.
+pub(super) fn own_memo(content: &str) -> String {
+    changed_copy("", content).1
+}
+
 fn changed_copy(name: &str, content: &str) -> (String, String) {
     let (mut frontmatter, body) = split(content);
     let first_line = body.lines().map(str::trim).find(|line| !line.is_empty());
