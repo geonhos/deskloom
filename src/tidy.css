@@ -94,3 +94,7 @@
   border: 1px solid var(--border-hairline);
   border-radius: 6px;
 }
+
+.tidied-text .note {
+  min-height: 0;
+}
