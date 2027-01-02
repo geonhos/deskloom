@@ -3,6 +3,8 @@ import { flushSync } from "react-dom";
 import { Consent } from "./Consent.tsx";
 import type { Quick } from "./drafts.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
+import { onLineBreak, onMarkdownKey } from "./EditBar.tsx";
+import { nameOfFolder } from "./folders.ts";
 import { isSaveKey, mayMoveFocus, onKey } from "./keys.ts";
 import type { NoteIndex } from "./links.ts";
 import { createMemo, type Memo } from "./memos.ts";
@@ -24,10 +26,12 @@ type QuickWriteProps = {
   onHold: (hold: BoxHold) => void;
   box: RefObject<HTMLTextAreaElement | null>;
   index: NoteIndex;
+  /** Where the memo goes, if not outside of all folders. */
+  folder?: string;
 };
 
 export function QuickWrite(props: QuickWriteProps) {
-  const { quick, onChange, isKept, onCreated, onHold, box, index } = props;
+  const { quick, onChange, isKept, onCreated, onHold, box, index, folder } = props;
   const { text, isBusy } = quick;
   const [error, setError] = useState<unknown>();
   /** The text that the user wants to send, but without the consent. */
@@ -81,7 +85,7 @@ export function QuickWrite(props: QuickWriteProps) {
       const sentAt = new Date().toISOString();
       // Stored before the file is there, so that a crash in between loses neither.
       flushSync(() => onChange({ text, isBusy: true, sentAt, wantsTidy }));
-      const created = await createMemo(text);
+      const created = await createMemo(text, folder);
       onChange({ text: "" });
       onCreated(created, wantsTidy);
       // The buttons go away.
@@ -120,9 +124,10 @@ export function QuickWrite(props: QuickWriteProps) {
             picker.onInput();
             voice.clearNote();
             onChange({ text: event.target.value });
+            onLineBreak(event);
           }}
           onKeyDown={(event) => {
-            if (picker.onKeyDown(event)) return;
+            if (picker.onKeyDown(event) || onMarkdownKey(event)) return;
             const wantsTidy = event.shiftKey;
             if (wantsTidy && !ai?.available) return;
             onKey(isSaveKey, () => {
@@ -147,7 +152,11 @@ export function QuickWrite(props: QuickWriteProps) {
           {!isSpeaking && text.trim() && (
             <>
               {/* Not a live region, because it is there from the first letter on. */}
-              {isKept && !voice.session && <span className="detail">임시 보관됨</span>}
+              {isKept && !voice.session && (
+                <span className="detail">
+                  {folder && `‘${nameOfFolder(folder)}’ 폴더에 저장 · `}임시 보관됨
+                </span>
+              )}
               {ai?.available && (
                 <button
                   type="button"

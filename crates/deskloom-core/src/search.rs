@@ -1,4 +1,4 @@
-//! Search over memos and todos. It reads the files on each call and keeps nothing.
+//! Search over memos, todos and goals. It reads the files on each call and keeps nothing.
 //!
 //! A query matches when each of its words is in the item, whatever the case or Unicode form.
 
@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use unicode_normalization::UnicodeNormalization;
 
+use crate::goal::{Goal, GoalStore};
 use crate::memo::{Memo, MemoStore};
 use crate::todo::TodoStore;
 
@@ -67,6 +68,8 @@ pub struct FileResults {
     pub memos: Group<MemoHit>,
     /// Open ones by due day, then done ones, the last completed first.
     pub todos: Group<TodoHit>,
+    /// The one that ends last first.
+    pub goals: Group<GoalHit>,
 }
 
 #[derive(Debug, Serialize)]
@@ -93,12 +96,27 @@ pub struct TodoHit {
     pub done: bool,
 }
 
+#[derive(Debug, Serialize)]
+pub struct GoalHit {
+    pub id: String,
+    pub title: String,
+    /// `YYYY-MM-DD`
+    pub end: String,
+    /// The first task that matches, if the title alone does not.
+    pub task: Option<String>,
+}
+
 /// The words of a query, in the form that texts are compared in.
 struct Words(Vec<String>);
 
 impl Words {
     fn new(query: &str) -> Self {
         Self(fold(query).split_whitespace().map(str::to_owned).collect())
+    }
+
+    fn any_in(&self, text: &str) -> bool {
+        let text = fold(text);
+        self.0.iter().any(|word| text.contains(word.as_str()))
     }
 
     fn all_in(&self, texts: &[&str]) -> bool {
@@ -120,7 +138,12 @@ fn line(text: &str) -> String {
     composed.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub fn search_files(query: &str, memos: &MemoStore, todos: &TodoStore) -> FileResults {
+pub fn search_files(
+    query: &str,
+    memos: &MemoStore,
+    todos: &TodoStore,
+    goals: &GoalStore,
+) -> FileResults {
     let words = Words::new(query);
     if words.0.is_empty() {
         return FileResults::default();
@@ -128,6 +151,7 @@ pub fn search_files(query: &str, memos: &MemoStore, todos: &TodoStore) -> FileRe
     FileResults {
         memos: search_memos(&words, memos),
         todos: search_todos(&words, todos),
+        goals: search_goals(&words, goals),
     }
 }
 
@@ -224,12 +248,45 @@ fn search_todos(words: &Words, store: &TodoStore) -> Group<TodoHit> {
     Group::new(hits.collect(), loaded.failures.len())
 }
 
+/// A goal is found by its title and its tasks.
+fn search_goals(words: &Words, store: &GoalStore) -> Group<GoalHit> {
+    let Ok(loaded) = store.load() else {
+        return Group::failed();
+    };
+    let title = |goal: &Goal| goal.details().title.clone();
+    let mut found = loaded.items;
+    found.retain(|goal| {
+        let title = title(goal);
+        let tasks = goal.tasks().iter().map(|task| task.title());
+        let texts: Vec<_> = tasks.chain([title.as_str()]).collect();
+        words.all_in(&texts)
+    });
+    found.sort_by_key(|goal| Reverse(goal.details().end));
+    let hits = found.into_iter().map(|goal| {
+        let title = title(&goal);
+        let mut tasks = goal.tasks().iter().map(|task| task.title());
+        let task = match words.all_in(&[&title]) {
+            true => None,
+            false => tasks.find(|task| words.any_in(task)).map(line),
+        };
+        GoalHit {
+            id: goal.id().to_string(),
+            title: line(&title),
+            end: goal.details().end.to_string(),
+            task,
+        }
+    });
+    Group::new(hits.collect(), loaded.failures.len())
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::path::Path;
 
     use super::*;
+    use crate::goal::{GoalDetails, NewTask};
+    use crate::todo::Day;
 
     fn at(text: &str) -> DateTime<Utc> {
         text.parse().unwrap()
@@ -241,7 +298,12 @@ mod tests {
     }
 
     fn files(root: &Path, query: &str) -> FileResults {
-        search_files(query, &MemoStore::new(root), &TodoStore::new(root))
+        search_files(
+            query,
+            &MemoStore::new(root),
+            &TodoStore::new(root),
+            &GoalStore::new(root),
+        )
     }
 
     fn memo_ids(root: &Path, query: &str) -> Vec<String> {
@@ -310,6 +372,37 @@ mod tests {
             "나".repeat(70)
         );
         assert_eq!(hit.snippet, expected);
+    }
+
+    #[test]
+    fn a_goal_is_found_by_its_title_and_its_tasks() {
+        let root = tempfile::tempdir().unwrap();
+        let store = GoalStore::new(root.path());
+        let goal = |title: &str, end: &str| GoalDetails {
+            title: title.into(),
+            end: Day(end.parse().unwrap()),
+        };
+        let task = NewTask {
+            week: Day("2026-03-09".parse().unwrap()),
+            title: "기출 풀기".into(),
+        };
+        let now = at("2026-03-10T00:00:00Z");
+        store
+            .create(&goal("정보처리기사 합격", "2026-03-29"), &[task], now)
+            .unwrap();
+        store
+            .create(&goal("기사 책 쓰기", "2026-04-05"), &[], now)
+            .unwrap();
+        let found = |query: &str| {
+            let hits = files(root.path(), query).goals.hits;
+            let hits = hits.into_iter().map(|hit| (hit.title, hit.task));
+            hits.collect::<Vec<_>>()
+        };
+        let exam = |task: Option<&str>| ("정보처리기사 합격".into(), task.map(str::to_owned));
+
+        assert_eq!(found("기사"), [("기사 책 쓰기".into(), None), exam(None)]);
+        assert_eq!(found("합격 기출"), [exam(Some("기출 풀기"))]);
+        assert_eq!(found("토익"), []);
     }
 
     #[test]

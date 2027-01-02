@@ -18,13 +18,15 @@ type MemoBoxProps = {
   onHold: (hold: BoxHold) => void;
   tidies: Tidies;
   index: NoteIndex;
+  /** Where the new memo goes, if not outside of all folders. */
+  folder?: string;
   /** What the cards of the suggestions need. */
   cards: CardActions;
 };
 
 /** The box for a new memo, and what comes of it. */
 export function MemoBox(props: MemoBoxProps) {
-  const { quick, onQuickChange, isKept, onMemoCreated, onHold, tidies, cards, index } = props;
+  const { quick, onQuickChange, isKept, onMemoCreated, onHold, tidies, cards, index, folder } = props;
   const memoBox = useRef<HTMLTextAreaElement>(null);
   return (
     <>
@@ -39,6 +41,7 @@ export function MemoBox(props: MemoBoxProps) {
         onHold={onHold}
         box={memoBox}
         index={index}
+        folder={folder}
       />
       <AfterMemo tidies={tidies} {...cards} memoBox={memoBox} />
     </>

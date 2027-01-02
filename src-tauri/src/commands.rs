@@ -34,6 +34,8 @@ pub fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         move_memo,
         follow_title,
         name_by_title,
+        set_memo_title,
+        set_memo_pinned,
         delete_memo,
         restore_memo,
         list_trash,
@@ -169,6 +171,39 @@ async fn name_by_title(
     with_store(&store, move |store| {
         let memo = find_only(store, &id, &revision)?;
         Ok(MemoView::new(&store.name_by_title(&memo)?, false))
+    })
+    .await
+}
+
+/// Sets the title that the user typed. With a blank one, the first line is the title again.
+#[tauri::command]
+async fn set_memo_title(
+    store: State<'_, MemoStore>,
+    id: Arg<String>,
+    revision: Arg<String>,
+    title: Arg<String>,
+) -> Result<MemoView, MemoError> {
+    let (id, revision, title) = (id.0?, revision.0?, title.0?);
+    with_store(&store, move |store| {
+        let memo = find_only(store, &id, &revision)?;
+        let memo = store.set_title(&memo, &title, SystemTime::now().into())?;
+        Ok(MemoView::new(&memo, false))
+    })
+    .await
+}
+
+/// Keeps the memo at the top of the list, or no longer.
+#[tauri::command]
+async fn set_memo_pinned(
+    store: State<'_, MemoStore>,
+    id: Arg<String>,
+    revision: Arg<String>,
+    pinned: Arg<bool>,
+) -> Result<MemoView, MemoError> {
+    let (id, revision, pinned) = (id.0?, revision.0?, pinned.0?);
+    with_store(&store, move |store| {
+        let memo = find_only(store, &id, &revision)?;
+        Ok(MemoView::new(&store.set_pinned(&memo, pinned)?, false))
     })
     .await
 }
@@ -330,6 +365,7 @@ pub(crate) struct MemoView {
     /// Whether the file is named by the title.
     is_named_by_title: bool,
     aliases: Vec<String>,
+    is_pinned: bool,
 }
 
 impl MemoView {
@@ -345,6 +381,7 @@ impl MemoView {
             name: memo.name(),
             is_named_by_title: memo.is_named_by_title(),
             aliases: memo.aliases(),
+            is_pinned: memo.is_pinned,
         }
     }
 }
@@ -635,6 +672,29 @@ mod tests {
         let error = call("name_by_title", &followed, json!({})).unwrap_err();
         assert_eq!(error["code"], "conflict");
         assert_eq!(call("name_by_title", &moved, json!({})).unwrap(), moved);
+    }
+
+    #[test]
+    fn a_memo_is_pinned_and_gets_another_title() {
+        let root = tempfile::tempdir().unwrap();
+        let window = memo_window(root.path());
+        write_memo(
+            root.path(),
+            "a.md",
+            b"---\nid: a\ntitle: AI\nupdated: 2020-01-01T00:00:00Z\n---\nbody",
+        );
+        let memo = list(&window)["memos"][0].clone();
+        let args = json!({ "id": "a", "revision": memo["revision"], "pinned": true });
+        let pinned = invoke(&window, "set_memo_pinned", args.clone()).unwrap();
+        assert_eq!(pinned["isPinned"], true);
+        assert_eq!(pinned["updatedAt"], memo["updatedAt"]);
+        let error = invoke(&window, "set_memo_pinned", args).unwrap_err();
+        assert_eq!(error["code"], "conflict");
+
+        let args = json!({ "id": "a", "revision": pinned["revision"], "title": " mine " });
+        let titled = invoke(&window, "set_memo_title", args).unwrap();
+        assert_eq!(titled["title"], "mine");
+        assert_eq!(list(&window)["memos"], json!([titled]));
     }
 
     #[test]

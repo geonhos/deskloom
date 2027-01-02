@@ -2,18 +2,7 @@ import { useId, useState, type KeyboardEvent, type RefObject } from "react";
 import { isComposing } from "./keys.ts";
 import { openLinkAt, type NoteIndex } from "./links.ts";
 import { titleOf, type Memo } from "./memos.ts";
-
-/** Types into a text box for the user, so that undo takes it back. */
-function typeInto(box: HTMLTextAreaElement, start: number, end: number, text: string) {
-  box.focus();
-  box.setSelectionRange(start, end);
-  if (document.execCommand?.("insertText", false, text)) return;
-  // The setter of the element itself, because React keeps its own on top, which hides the change.
-  const { set } = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!;
-  set!.call(box, box.value.slice(0, start) + text + box.value.slice(end));
-  box.setSelectionRange(start + text.length, start + text.length);
-  box.dispatchEvent(new Event("input", { bubbles: true }));
-}
+import { typeInto } from "./typing.ts";
 
 type Options = {
   box: RefObject<HTMLTextAreaElement | null>;
@@ -50,7 +39,7 @@ export function useLinkPicker({ box, text, index, self }: Options) {
   function choose(insert: string) {
     if (!box.current || !link || caret === undefined) return;
     const end = text.startsWith("]]", caret) ? caret + 2 : caret;
-    typeInto(box.current, link.start, end, insert);
+    typeInto(box.current, { start: link.start, end, insert });
   }
 
   /** Whether the key was for the list. */
@@ -84,7 +73,8 @@ export function useLinkPicker({ box, text, index, self }: Options) {
       if (!element) return;
       const { selectionStart, selectionEnd } = element;
       const selected = text.slice(selectionStart, selectionEnd);
-      typeInto(element, selectionStart, selectionEnd, `[[${/[[\]|#\n]/.test(selected) ? "" : selected}`);
+      const insert = `[[${/[[\]|#\n]/.test(selected) ? "" : selected}`;
+      typeInto(element, { start: selectionStart, end: selectionEnd, insert });
       setCaret(element.selectionEnd);
     },
     list: isOpen && (

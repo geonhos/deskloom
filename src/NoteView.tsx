@@ -5,6 +5,7 @@ import remarkGfm from "remark-gfm";
 import { goalMessage } from "./goals.ts";
 import { ignoreHeldKey } from "./keys.ts";
 import { piecesOf, type NoteIndex } from "./links.ts";
+import { toggleTask } from "./markdown.ts";
 import type { Memo } from "./memos.ts";
 import { openWebPage } from "./web.ts";
 import "./note.css";
@@ -39,12 +40,17 @@ type Actions = {
   onOpen: (memo: Memo) => void;
   /** For a link to a note that is not there. */
   onCreate?: (title: string) => void;
+  /** The user checked or cleared a task, and this is the text then. Without it, the boxes only show. */
+  onEdit?: (text: string) => void;
   /** Without it, a tag is only text. */
   onTag?: (tag: string) => void;
 };
 
 /** Not in the components below, which must stay the same for the buttons to keep the focus. */
-const ActionsContext = createContext<(Actions & { onWeb: (url: string) => void }) | undefined>(undefined);
+const ActionsContext = createContext<(Actions & { text: string; onWeb: (url: string) => void }) | undefined>(undefined);
+
+/** Where the item of the list begins in the text. */
+const ItemContext = createContext<number | undefined>(undefined);
 
 function NoteButton({ target, children }: { target: string; children: ReactNode }) {
   const { index, onOpen, onCreate } = useContext(ActionsContext)!;
@@ -84,7 +90,29 @@ function WebButton({ url, children }: { url: string; children: ReactNode }) {
   );
 }
 
+function TaskBox({ isChecked }: { isChecked: boolean }) {
+  const { text, onEdit } = useContext(ActionsContext)!;
+  const at = useContext(ItemContext);
+  const changed = onEdit && at !== undefined ? toggleTask(text, at) : undefined;
+  return (
+    <input
+      type="checkbox"
+      aria-label="완료"
+      checked={isChecked}
+      disabled={changed === undefined}
+      onChange={() => onEdit?.(changed!)}
+    />
+  );
+}
+
 const COMPONENTS: Components = {
+  li: ({ node, children, className }) => (
+    <ItemContext value={node?.position?.start.offset}>
+      <li className={className}>{children}</li>
+    </ItemContext>
+  ),
+  // Markdown has no others.
+  input: ({ checked }) => <TaskBox isChecked={Boolean(checked)} />,
   span({ children, node }) {
     const { dataNote, dataTag } = node?.properties ?? {};
     if (dataNote !== undefined) return <NoteButton target={String(dataNote)}>{children}</NoteButton>;
@@ -143,7 +171,7 @@ export function NoteView({ text, label = "메모 내용", onClose, ...actions }:
           if (event.key === "Escape") onClose?.();
         }}
       >
-        <ActionsContext value={{ ...actions, onWeb: openWeb }}>
+        <ActionsContext value={{ ...actions, text, onWeb: openWeb }}>
           {text.trim() ? (
             <Markdown remarkPlugins={PLUGINS} components={COMPONENTS}>
               {text}
