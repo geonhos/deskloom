@@ -1209,12 +1209,9 @@ mod tests {
             (memo.id(), "살 것")
         );
 
-        // Too long to keep in one name.
-        let deep = ["가".repeat(60).as_str(), &"나".repeat(60), &"다".repeat(60)].join("/");
-        let memo = root
-            .store
-            .move_to(&restored, &format!("{deep}/{deep}"))
-            .unwrap();
+        // Too long to keep in one name, but not for a path on macOS.
+        let deep = ["a".repeat(60).as_str(); 5].join("/");
+        let memo = root.store.move_to(&restored, &deep).unwrap();
         let trashed = root.store.trash(&memo, t0()).unwrap();
         assert_eq!(root.store.restore(&trashed).unwrap().folder(), "");
     }
