@@ -17,7 +17,6 @@
 
 ## 아직 없는 것
 
-- iPhone·iPad 앱과 기기 간 동기화
 - 할 일 마감일 알림, 아침·저녁 요약 알림. 지금은 일정에 정한 Apple 캘린더의 알림만 나옵니다.
 - 목표 검색
 
@@ -77,6 +76,16 @@ swift test --package-path swift/DeskloomEventKit # Apple 캘린더·음성 연�
 앱의 데이터는 `~/Library/Application Support/io.github.geonhos.deskloom`에 있습니다.
 메모는 Markdown 파일(`memos`), 할 일과 목표는 JSON 파일(`todos`, `goals`)입니다.
 일정과 미리 알림은 Apple 앱에만 저장합니다.
+
+### iCloud 연동
+
+‘메모’ 화면 아래의 ‘iCloud 연동’을 켜면 iPhone, iPad, Mac이 iCloud Drive의 `deskloom` 폴더를 거쳐 같은 내용을 갖습니다.
+Mac에서 먼저 켠 뒤, iPhone과 iPad에서는 그 폴더를 직접 고릅니다. 유료 Apple 개발자 계정은 필요 없습니다.
+
+- 원본은 기기마다 있어 인터넷이 없어도 쓸 수 있습니다. iCloud의 폴더를 지워도 기기의 파일은 지우지 않습니다.
+- 기기마다 자기 폴더에만 씁니다. 그래서 iCloud가 두 내용 중 하나를 고르는 일이 없습니다.
+- 두 기기에서 같은 메모를 따로 고치면 둘 다 남습니다. 먼저 고친 글은 제목 끝에 ‘(다른 기기에서 고친 내용)’이 붙습니다.
+- 앱 설정과 AI 전송 동의는 기기마다 따로 정합니다.
 
 ## 구조
 

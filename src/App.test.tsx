@@ -58,6 +58,7 @@ test("the events are read again when the version changes, and only then", async 
 test.each([
   ["the window gets focus", async () => void window.dispatchEvent(new Event("focus"))],
   ["the calendar changes", () => emit("calendar-changed")],
+  ["another device changed a file", () => emit("files-changed")],
 ])("access, events and reminders are read again when %s", async (_, happen) => {
   await render(<App />);
   expect(calls).toMatchObject({ calendar_access: 1, list_events: 2, list_today_reminders: 1 });

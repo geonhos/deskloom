@@ -65,6 +65,7 @@ beforeEach(() => {
     list_suggestions: { suggestions: [], unreadable: 0 },
     ai_state: { available: false, consent: false },
     voice_supported: false,
+    sync_status: null,
   };
   mockIPC(
     (command) => {

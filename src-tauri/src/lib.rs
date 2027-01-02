@@ -6,6 +6,7 @@ mod goal_commands;
 mod reminder_commands;
 mod search_commands;
 mod suggestion_commands;
+mod sync_commands;
 mod tidy_commands;
 mod todo_commands;
 mod trash;
@@ -40,6 +41,7 @@ pub fn run() {
             app.manage(suggestion_commands::Suggestions::new(&root));
             app.manage(TodoStore::new(&root));
             app.manage(GoalStore::new(&root));
+            sync_commands::start(app.handle(), &root);
             app.manage(MemoStore::new(root));
             let app = app.handle().clone();
             app.manage(exam_commands::Browser::new(app.clone()));

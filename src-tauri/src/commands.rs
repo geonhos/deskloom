@@ -25,7 +25,7 @@ use tauri::{
 
 use crate::{
     exam_commands, goal_commands, reminder_commands, search_commands, suggestion_commands,
-    tidy_commands, todo_commands, trash, voice_commands,
+    sync_commands, tidy_commands, todo_commands, trash, voice_commands,
 };
 
 pub(crate) type Provider = Arc<dyn CalendarProvider>;
@@ -101,6 +101,9 @@ pub fn register<R: Runtime>(builder: Builder<R>, provider: Provider) -> Builder<
             exam_commands::add_exam_event,
             search_commands::search_files,
             search_commands::search_calendar,
+            sync_commands::sync_status,
+            sync_commands::turn_on_sync,
+            sync_commands::turn_off_sync,
             voice_commands::voice_supported,
             voice_commands::start_voice,
             voice_commands::stop_voice,

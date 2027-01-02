@@ -11,6 +11,8 @@ import { Search, useSearch } from "./Search.tsx";
 import type { MemoHit } from "./search.ts";
 import type { GoalSuggestion } from "./suggestions.ts";
 import { Summary } from "./Summary.tsx";
+import { onFilesChange } from "./syncStatus.ts";
+import { Sync } from "./Sync.tsx";
 import type { MemoChange } from "./TidyPanel.tsx";
 import { useAgenda } from "./useAgenda.ts";
 import type { BoxHold } from "./useBoxAway.ts";
@@ -132,6 +134,12 @@ export function App() {
     };
   }, [refresh]);
 
+  // Another device changed something.
+  useEffect(() => {
+    const unlisten = onFilesChange(refresh);
+    return () => void unlisten.then((stop) => stop());
+  }, [refresh]);
+
   // Compares dates instead of waiting until midnight, because a timer does not run during sleep.
   useEffect(() => {
     let day = new Date().toDateString();
@@ -233,6 +241,7 @@ export function App() {
           onDeleted={tidies.drop}
           tidiedRef={tidiedRef}
         />
+        <Sync />
       </div>
       <div id={idOf("agenda")} hidden={isSearching || view !== "agenda"}>
         <DayView

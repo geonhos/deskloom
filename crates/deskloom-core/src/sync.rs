@@ -11,6 +11,7 @@
 //! does that.
 
 mod merge;
+pub mod service;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -106,7 +107,8 @@ struct State {
 }
 
 /// A file in the cloud folder, as a listing tells it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CloudFile {
     /// `<device>/<file>`
     pub name: String,

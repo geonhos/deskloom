@@ -4,6 +4,7 @@
 //! Only JSON strings cross the boundary. Every reply is `{"ok": value}` or
 //! `{"error": {"code", "message"}}`.
 
+pub mod cloud;
 pub mod speech;
 
 use std::sync::OnceLock;

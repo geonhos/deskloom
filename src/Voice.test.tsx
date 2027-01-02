@@ -38,6 +38,7 @@ const READS: Record<string, () => unknown> = {
   ai_state: () => ({ available: true, consent }),
   tidy_state: () => ({ category: null, summary: null, excluded: false, canUndo: false, consent: true }),
   voice_supported: () => supported,
+  sync_status: () => null,
   search_files: () => ({ memos: found(memos.map((memo) => ({ ...memo, snippet: memo.body, category: null }))), todos: found([]) }),
   search_calendar: () => ({ events: found([]), reminders: found([]) }),
 };

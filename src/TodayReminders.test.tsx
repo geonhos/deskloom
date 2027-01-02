@@ -66,6 +66,7 @@ beforeEach(() => {
       if (command === "calendar_access") return { events: "denied", reminders: "denied" };
       if (command === "ai_state") return { available: false, consent: false };
       if (command === "voice_supported") return false;
+      if (command === "sync_status") return null;
       if (command === "list_suggestions") return { suggestions: [], unreadable: 0 };
       if (command === "list_memos") return { memos: [], unreadable: 0 };
       if (command === "list_goals") return { goals: [], unreadable: 0 };

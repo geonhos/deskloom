@@ -73,6 +73,7 @@ const READS: Record<string, (args: Record<string, unknown>) => unknown> = {
   list_suggestions: () => ({ suggestions, unreadable: 0 }),
   ai_state: () => ai,
   voice_supported: () => false,
+  sync_status: () => null,
   tidy_state: ({ id }) => ({
     category: null,
     summary: null,
