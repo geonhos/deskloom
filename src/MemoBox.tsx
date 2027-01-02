@@ -4,8 +4,8 @@ import type { Quick } from "./drafts.ts";
 import type { NoteIndex } from "./links.ts";
 import type { Memo } from "./memos.ts";
 import { QuickWrite } from "./QuickWrite.tsx";
-import type { CardActions } from "./SuggestionCard.tsx";
 import type { BoxHold } from "./useBoxAway.ts";
+import type { SuggestionsState } from "./useSuggestions.ts";
 import type { Tidies } from "./useTidies.ts";
 import "./memo-box.css";
 
@@ -20,13 +20,12 @@ type MemoBoxProps = {
   index: NoteIndex;
   /** Where the new memo goes, if not outside of all folders. */
   folder?: string;
-  /** What the cards of the suggestions need. */
-  cards: CardActions;
+  suggested: SuggestionsState;
 };
 
 /** The box for a new memo, and what comes of it. */
 export function MemoBox(props: MemoBoxProps) {
-  const { quick, onQuickChange, isKept, onMemoCreated, onHold, tidies, cards, index, folder } = props;
+  const { quick, onQuickChange, isKept, onMemoCreated, onHold, tidies, suggested, index, folder } = props;
   const memoBox = useRef<HTMLTextAreaElement>(null);
   return (
     <>
@@ -35,7 +34,7 @@ export function MemoBox(props: MemoBoxProps) {
         onChange={onQuickChange}
         isKept={isKept}
         onCreated={(memo, wantsTidy) => {
-          cards.state.clearNote();
+          suggested.clearNote();
           onMemoCreated(memo, wantsTidy);
         }}
         onAgreed={(memo) => tidies.saved(memo, true)}
@@ -44,7 +43,7 @@ export function MemoBox(props: MemoBoxProps) {
         index={index}
         folder={folder}
       />
-      <AfterMemo tidies={tidies} {...cards} memoBox={memoBox} />
+      <AfterMemo tidies={tidies} state={suggested} memoBox={memoBox} />
     </>
   );
 }

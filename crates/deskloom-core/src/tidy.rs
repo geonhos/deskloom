@@ -32,8 +32,9 @@ pub struct TidyResult {
     pub category: Option<String>,
     pub summary: Option<String>,
     pub todos: Vec<NewTodo>,
-    /// Only suggested to the user, like the goal.
+    /// Only suggested to the user.
     pub events: Vec<SuggestedEvent>,
+    /// Of older versions. The AI is no longer asked for one.
     pub goal: Option<SuggestedGoal>,
     /// Where the memo belongs. Only for one that is in no folder.
     pub folder: Option<String>,

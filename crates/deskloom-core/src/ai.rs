@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use crate::local_time::LocalTime;
 use crate::memo::Memo;
 use crate::storage::parse_timestamp;
-use crate::suggestion::{title_key, SuggestedEvent, SuggestedGoal};
+use crate::suggestion::{title_key, SuggestedEvent};
 use crate::tidy::{NewTodo, TidyResult};
 use crate::todo::Day;
 
@@ -41,11 +41,6 @@ which is the `due` of a todo. `title` is a short name without its day and time. 
 YYYY-MM-DDTHH:MM in 24-hour local time if the memo states a time, otherwise only YYYY-MM-DD. For \
 an hour without a.m. or p.m., take the one that is usual for such an appointment. `end` has the \
 same form, and is null unless the memo states an end or a length.
-- `goal`: what the writer wants to achieve over weeks or months, such as a certificate, a race or a \
-habit, or null if there is none. Something done in one go is a todo and not a goal. If there are \
-several, take the main one. `title` is short and without its day. `endDate` is the last day as \
-YYYY-MM-DD if the memo gives one for the goal, otherwise null. `exam` is the name of the exam if \
-the goal is to pass a named exam or to get a certificate through one, otherwise null.
 - `folder`: where the memo belongs, for a collection of notes that is kept as in Obsidian. Exactly one \
 of `folders` if one fits. Otherwise a new one that other memos will fit into too, of one or two words, \
 such as \"건강\", or null if the memo fits nowhere.
@@ -60,9 +55,10 @@ of one to three tags such as `#건강`, without spaces in them, from `tags` if t
 has fitting ones already. Write `text` for a short memo too. Null only if it is longer than about 6000 \
 characters.
 
-Put each thing into only one of `todos`, `events` and `goal`: going to an event is no todo, and \
-neither is working on the goal in general. Something else to do before an event is a todo. Never \
-invent or guess a goal, a day, a time or an end.
+Put each thing into only one of `todos` and `events`: going to an event is no todo, but something else \
+to do before it is. What the writer wants to achieve over weeks or months, such as a certificate or a \
+habit, is neither: it stays in `text`, with `#목표` as one of its tags. Never invent or guess a day, a \
+time or an end.
 
 Resolve words such as \"tomorrow\", \"내일\" or \"금요일\" from `today` and `weekday`; a bare weekday \
 is its next occurrence.";
@@ -331,20 +327,10 @@ pub fn schema() -> Value {
                     "additionalProperties": false,
                 },
             },
-            "goal": {
-                "type": ["object", "null"],
-                "properties": {
-                    "title": { "type": "string" },
-                    "endDate": nullable("YYYY-MM-DD"),
-                    "exam": nullable("the name of the exam"),
-                },
-                "required": ["title", "endDate", "exam"],
-                "additionalProperties": false,
-            },
             "folder": nullable("the folder of the memo"),
             "text": nullable("the memo as Markdown"),
         },
-        "required": ["title", "category", "summary", "todos", "events", "goal", "folder", "text"],
+        "required": ["title", "category", "summary", "todos", "events", "folder", "text"],
         "additionalProperties": false,
     })
 }
@@ -359,10 +345,7 @@ pub fn parse_answer(answer: &Value, today: NaiveDate) -> Result<TidyResult, AiEr
             events.push(event);
         }
     }
-    let goal = goal(&answer["goal"], today);
-    let titles = events.iter().map(|event| &event.title);
-    let titles = titles.chain(goal.iter().map(|goal| &goal.title));
-    let suggested: Vec<_> = titles.map(|title| title_key(title)).collect();
+    let suggested: Vec<_> = events.iter().map(|event| title_key(&event.title)).collect();
     let result = TidyResult {
         title: text(&answer["title"], MAX_TITLE),
         category: text(&answer["category"], MAX_CATEGORY),
@@ -378,7 +361,7 @@ pub fn parse_answer(answer: &Value, today: NaiveDate) -> Result<TidyResult, AiEr
             .take(MAX_TODOS)
             .collect(),
         events,
-        goal,
+        goal: None,
         folder: folder(&answer["folder"]),
         text: None,
         kept_text: None,
@@ -597,18 +580,6 @@ fn clock_time(day: Day, text: &str) -> Option<LocalTime> {
     Some(LocalTime { day, time })
 }
 
-/// Without its last day if that is over or not usable.
-fn goal(goal: &Value, today: NaiveDate) -> Option<SuggestedGoal> {
-    let end = goal["endDate"].as_str();
-    Some(SuggestedGoal {
-        title: text(&goal["title"], MAX_SUGGESTION_TITLE)?,
-        end: end
-            .and_then(|end| Day::parse(end.trim()))
-            .filter(|end| end.0 >= today),
-        exam: text(&goal["exam"], MAX_SUGGESTION_TITLE),
-    })
-}
-
 /// The text on one line and without control characters, cut after `limit` characters. `None` if
 /// nothing is left.
 pub(crate) fn text(value: &Value, limit: usize) -> Option<String> {
@@ -707,7 +678,6 @@ mod tests {
             "events": [
                 { "title": "치과", "start": "2026-03-11T15:00", "end": "2026-03-11T16:30" },
             ],
-            "goal": { "title": "정보처리기사 따기", "endDate": "2026-06-30", "exam": "정보처리기사" },
             "folder": " 공부 / 자격증 /2026/",
         });
         let expected = TidyResult {
@@ -725,11 +695,6 @@ mod tests {
                 },
             ],
             events: vec![event("치과", "2026-03-11T15:00", Some("2026-03-11T16:30"))],
-            goal: Some(SuggestedGoal {
-                title: "정보처리기사 따기".into(),
-                end: Day::parse("2026-06-30"),
-                exam: Some("정보처리기사".into()),
-            }),
             folder: Some("공부/자격증".into()),
             ..TidyResult::default()
         };
@@ -871,42 +836,11 @@ mod tests {
     }
 
     #[test]
-    fn a_goal_needs_a_title_and_loses_a_last_day_that_is_over_or_not_usable() {
-        for (goal, expected) in [
-            (json!(null), None),
-            (json!({ "endDate": "2026-06-30" }), None),
-            (json!({ "title": " ", "endDate": null, "exam": "a" }), None),
-            (
-                json!({ "title": "b", "endDate": "2026-03-10", "exam": " " }),
-                Some("2026-03-10"),
-            ),
-            (
-                json!({ "title": "b", "endDate": "2026-03-09", "exam": 1 }),
-                Some(""),
-            ),
-            (json!({ "title": "b", "endDate": "여름" }), Some("")),
-        ] {
-            let answer = json!({ "title": "a", "goal": goal });
-            let expected = expected.map(|end| SuggestedGoal {
-                title: "b".into(),
-                end: Day::parse(end),
-                exam: None,
-            });
-            assert_eq!(
-                parse_answer(&answer, today()).unwrap().goal,
-                expected,
-                "{goal}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_todo_that_is_also_an_event_or_the_goal_is_left_out() {
+    fn a_todo_that_is_also_an_event_is_left_out() {
         let event = |start: &str| json!({ "title": "치과 가기", "start": start, "end": null });
         let mut answer = json!({
             "todos": [
                 { "title": "치과  가기", "due": null },
-                { "title": "toeic 900", "due": null },
                 { "title": "우유 사기", "due": null },
             ],
             // The same event twice, although the second one has an end.
@@ -914,7 +848,6 @@ mod tests {
                 event("2026-03-13"),
                 { "title": "치과가기", "start": "2026-03-13", "end": "2026-03-14" },
             ],
-            "goal": { "title": "TOEIC 900", "endDate": null, "exam": "TOEIC" },
         });
         let titles = |answer: &Value| {
             let result = parse_answer(answer, today()).unwrap();
@@ -937,11 +870,9 @@ mod tests {
         let events: Vec<_> = (0..1_000)
             .map(|i| json!({ "title": format!("{i}{long}"), "start": "2026-03-13", "end": null }))
             .collect();
-        // Not the title of a todo, which would be left out.
-        let goal = json!({ "title": format!("나{long}"), "endDate": null, "exam": long });
         let answer = json!({
             "title": long, "category": long, "summary": long, "todos": vec![todo; 1_000],
-            "events": events, "goal": goal,
+            "events": events,
         });
         let result = parse_answer(&answer, today()).unwrap();
         let length = |text: Option<String>| text.unwrap().chars().count();
@@ -952,9 +883,6 @@ mod tests {
         assert_eq!(result.todos[0].title.chars().count(), 200);
         assert_eq!(result.events.len(), 10);
         assert_eq!(result.events[0].title.chars().count(), 200);
-        let goal = result.goal.unwrap();
-        assert_eq!(goal.title.chars().count(), 200);
-        assert_eq!(length(goal.exam), 200);
     }
 
     #[test]

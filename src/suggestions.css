@@ -38,3 +38,7 @@
 .card > .error {
   flex-basis: 100%;
 }
+
+.found {
+  margin-top: 24px;
+}
