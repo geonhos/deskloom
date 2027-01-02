@@ -2,7 +2,7 @@
 
 메모를 서로 이어 가며 쓰고, AI가 정리를 돕는 개인용 메모 앱입니다.
 메모는 Obsidian처럼 내 기기의 Markdown 파일로 저장합니다.
-Mac·iPhone·iPad에서 같은 메모를 이어서 쓰는 것이 목표입니다.
+iCloud Drive를 거쳐 Mac·iPhone·iPad에서 같은 메모를 이어서 씁니다.
 
 > 개발 중이며, 아직 내려받아 설치할 수 있는 버전이 없습니다. 쓰려면 [직접 빌드](#직접-빌드하기)해야 합니다.
 
@@ -22,6 +22,8 @@ Mac·iPhone·iPad에서 같은 메모를 이어서 쓰는 것이 목표입니다
 - **검색**: 메모와 할 일을 한 번에 찾습니다.
 - **AI에 묻기**: 검색창에 질문을 적고 ‘AI에 묻기’를 누르면 내 메모를 바탕으로 답하고, 근거가 된 메모를 링크합니다.
   답은 메모로 저장할 수 있습니다.
+- **기기 간 연동**: [iCloud 연동](#icloud-연동)을 켜면 Mac과 iPhone, iPad가 같은 메모·할 일·목표를 갖습니다.
+  무료 Apple 계정으로 됩니다.
 
 Apple 캘린더·미리 알림과는 연동하지 않으며, 기기에 있는 일정과 미리 알림을 읽거나 바꾸지 않습니다.
 
@@ -72,12 +74,23 @@ pnpm tauri dev     # 개발 모드로 실행
 pnpm tauri build   # target/release/bundle/macos/deskloom.app 생성
 ```
 
+iPhone이나 iPad에 설치하려면 기기를 Mac에 연결하고 개발자 모드를 켠 뒤, Xcode에서 내 팀을 고르고 실행합니다.
+
+```sh
+rustup target add aarch64-apple-ios
+pnpm tauri ios init           # 처음 한 번. Xcode 프로젝트를 만듭니다.
+pnpm tauri ios build --open   # Xcode에서 열기
+```
+
+무료 Apple 계정으로 설치한 앱은 7일이 지나면 열리지 않습니다. 다시 쓰려면 지우지 말고 그 위에 설치하세요.
+앱을 지우면 그 기기에 있는 메모도 함께 지워집니다.
+
 테스트는 다음과 같이 실행합니다.
 
 ```sh
 pnpm test                                        # 화면
 cargo test -p deskloom-core                      # 핵심 로직. Mac이 아니어도 됩니다.
-swift test --package-path swift/DeskloomEventKit # 음성 인식
+swift test --package-path swift/DeskloomEventKit # 음성 인식과 iCloud 폴더
 ```
 
 ## 데이터가 있는 곳
@@ -87,8 +100,15 @@ swift test --package-path swift/DeskloomEventKit # 음성 인식
 
 ### iCloud 연동
 
-‘메모’ 화면 아래의 ‘iCloud 연동’을 켜면 iPhone, iPad, Mac이 iCloud Drive의 `deskloom` 폴더를 거쳐 같은 내용을 갖습니다.
-Mac에서 먼저 켠 뒤, iPhone과 iPad에서는 그 폴더를 직접 고릅니다. 유료 Apple 개발자 계정은 필요 없습니다.
+처음에는 꺼져 있습니다. 같은 Apple 계정으로 iCloud Drive를 쓰는 기기에서 다음과 같이 켭니다.
+
+1. Mac의 ‘메모’ 화면 맨 아래에서 ‘iCloud 연동’ 옆의 ‘꺼짐’을 누르고 ‘연동 켜기’를 누릅니다.
+   iCloud Drive에 `deskloom` 폴더가 생깁니다.
+2. iPhone과 iPad에서도 똑같이 누른 뒤, iCloud Drive의 `deskloom` 폴더에서 ‘열기’를 누릅니다.
+
+켜 두면 다음과 같이 움직입니다.
+
+- 바뀐 내용은 몇 초 안에 전달됩니다. iPhone과 iPad에서는 앱이 화면에 있을 때만 주고받습니다.
 
 - 원본은 기기마다 있어 인터넷이 없어도 쓸 수 있습니다. iCloud의 폴더를 지워도 기기의 파일은 지우지 않습니다.
 - 기기마다 자기 폴더에만 씁니다. 그래서 iCloud가 두 내용 중 하나를 고르는 일이 없습니다.
@@ -99,5 +119,5 @@ Mac에서 먼저 켠 뒤, iPhone과 iPad에서는 그 폴더를 직접 고릅니
 
 - `src`: 화면 (React, TypeScript)
 - `src-tauri`: Mac·iPhone 앱 (Tauri)
-- `crates/deskloom-core`: 메모·할 일·목표의 저장, 검색, AI 호출 (Rust)
-- `crates/deskloom-eventkit`, `swift/DeskloomEventKit`: 음성 인식 (Rust, Swift). 이름은 캘린더를 연동하던 때의 것입니다.
+- `crates/deskloom-core`: 메모·할 일·목표의 저장, 기기 간 연동, 검색, AI 호출 (Rust)
+- `crates/deskloom-eventkit`, `swift/DeskloomEventKit`: 음성 인식과 iCloud 폴더 (Rust, Swift). 이름은 캘린더를 연동하던 때의 것입니다.
