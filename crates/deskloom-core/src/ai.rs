@@ -47,7 +47,7 @@ YYYY-MM-DD if the memo gives one for the goal, otherwise null. `exam` is the nam
 the goal is to pass a named exam or to get a certificate through one, otherwise null.
 - `text`: the whole memo again, easier to read, as Markdown. Fix typos and spacing, and use \
 paragraphs, lists and headings from `##` on where they help. Keep every fact, name, number, day, web \
-address, `[[link]]` and `#tag`, and the voice of the writer. Keep words such as \"내일\" as they \
+address, `[[link]]`, `![[picture]]` and `#tag`, and the voice of the writer. Keep words such as \"내일\" as they \
 are. Never add, explain, shorten or leave out anything. Null if the memo reads well already, or is \
 longer than about 6000 characters.
 
@@ -337,8 +337,12 @@ struct Fixed {
 impl Fixed {
     fn of(text: &str) -> Self {
         let numbers = text.split(|c: char| !c.is_ascii_digit());
-        let links = text.split("[[").skip(1);
-        let links = links.filter_map(|part| Some(part.split_once("]]")?.0.trim()));
+        // With the mark before it, because a picture without it would only be a link.
+        let links = text.match_indices("[[").filter_map(|(at, _)| {
+            let mark = if text[..at].ends_with('!') { "!" } else { "" };
+            let (link, _) = text[at + 2..].split_once("]]")?;
+            Some(format!("{mark}{}", link.trim()))
+        });
         let words = || text.split(|c: char| c.is_whitespace() || "()<>[]*_`\"'|".contains(c));
         let end = |word: &str| {
             word.trim_end_matches(['.', ',', '!', '?', ':', ';'])
@@ -358,7 +362,7 @@ impl Fixed {
                 .filter(|n| !n.is_empty())
                 .map(str::to_owned)
                 .collect(),
-            links: links.map(str::to_owned).collect(),
+            links: links.collect(),
             tags: words().filter(is_tag).map(end).collect(),
             pages: words().filter(is_page).map(end).collect(),
         }
@@ -828,14 +832,16 @@ mod tests {
 
     #[test]
     fn a_tidied_text_keeps_numbers_links_tags_and_pages() {
-        let body = "3/12 14:00 치과 [[보험]] #건강 https://a.example/b 전화 02-123-4567";
+        let body = "3/12 14:00 치과 [[보험]] ![[20260310-1a2b3c4d.jpg]] #건강 https://a.example/b 전화 02-123-4567";
         let text = |text: &str| tidied_text(&json!({ "text": text }), body);
         let good =
-            "## 치과\n\n- 3/12 14:00 [[보험]] #건강\n- https://a.example/b\n- 전화: 02-123-4567";
+            "## 치과\n\n- 3/12 14:00 [[보험]] #건강\n\n![[20260310-1a2b3c4d.jpg]]\n\n- https://a.example/b\n- 전화: 02-123-4567";
         assert_eq!(text(good), Some(format!("{good}\n")));
         for (old, new) in [
             ("14:00", "15:00"),
             ("[[보험]]", "보험"),
+            ("![[2026", "[[2026"),
+            ("![[20260310-1a2b3c4d.jpg]]", ""),
             ("#건강", "건강"),
             ("https://a.example/b", "https://b.example/b"),
             ("4567", "4567 https://c.example"),
