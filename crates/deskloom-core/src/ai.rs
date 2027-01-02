@@ -63,7 +63,7 @@ const MAX_BODY: usize = 20_000;
 const MAX_TITLE: usize = 100;
 const MAX_CATEGORY: usize = 40;
 const MAX_SUMMARY: usize = 500;
-const MAX_TODOS: usize = 20;
+const MAX_TODOS: usize = 50;
 const MAX_TODO_TITLE: usize = 200;
 const MAX_EVENTS: usize = 10;
 const MAX_SUGGESTION_TITLE: usize = 200;
@@ -771,7 +771,7 @@ mod tests {
         assert_eq!(length(result.title), 100);
         assert_eq!(length(result.category), 40);
         assert_eq!(length(result.summary), 500);
-        assert_eq!(result.todos.len(), 20);
+        assert_eq!(result.todos.len(), MAX_TODOS);
         assert_eq!(result.todos[0].title.chars().count(), 200);
         assert_eq!(result.events.len(), 10);
         assert_eq!(result.events[0].title.chars().count(), 200);
