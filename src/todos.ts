@@ -37,5 +37,5 @@ export const deleteTodo = (id: string, revision: string) =>
 /** Takes the revision in the trash. */
 export const restoreTodo = (revision: string) => invoke<Todo>("restore_todo", { revision });
 
-/** Moves one todo from the app's trash to the trash of the Mac. */
+/** Moves one todo from the app's trash to the trash of the Mac. An iPhone deletes it. */
 export const discardTodo = (revision: string) => invoke<null>("discard_todo", { revision });

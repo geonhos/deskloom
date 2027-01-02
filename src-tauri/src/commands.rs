@@ -25,12 +25,12 @@ use tauri::{
 
 use crate::{
     exam_commands, goal_commands, reminder_commands, search_commands, suggestion_commands,
-    tidy_commands, todo_commands, voice_commands,
+    tidy_commands, todo_commands, trash, voice_commands,
 };
 
 pub(crate) type Provider = Arc<dyn CalendarProvider>;
 
-/// Moves a file to the system trash.
+/// Moves a file to the system trash, or deletes it on a device that has none.
 pub type MoveToTrash = fn(&Path) -> io::Result<()>;
 
 /// The memo commands also need a managed [`MemoStore`], [`TodoStore`], [`GoalStore`] and
@@ -359,6 +359,7 @@ async fn list_trash(
         Ok(TrashList {
             items,
             unreadable: memos.failures.len() + todos.failures.len() + goals.failures.len(),
+            discard_is_final: trash::IS_FINAL,
         })
     })
     .await
@@ -424,10 +425,13 @@ impl MemoView {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct TrashList {
     items: Vec<TrashedView>,
     /// How many files in the trash could not be read or are none of these.
     unreadable: usize,
+    /// The device has no system trash, so discarding an item deletes it.
+    discard_is_final: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -1119,7 +1123,10 @@ mod tests {
         let window = memo_window(root.path());
         let trash = root.path().join("trash");
         let list_trash = || invoke(&window, "list_trash", json!({})).unwrap();
-        assert_eq!(list_trash(), json!({ "items": [], "unreadable": 0 }));
+        assert_eq!(
+            list_trash(),
+            json!({ "items": [], "unreadable": 0, "discardIsFinal": false })
+        );
         fs::create_dir(&trash).unwrap();
         for (name, content) in [
             ("20260310T000000000Z-old.md", b"old\r\ntext".as_slice()),

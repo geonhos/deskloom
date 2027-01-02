@@ -11,7 +11,7 @@
   },
   "app": {
     "windows": [
-      { "label": "main", "title": "deskloom", "width": 960, "height": 680, "minWidth": 420, "minHeight": 480 }
+      { "label": "main", "title": "deskloom", "width": 960, "height": 680, "minWidth": 420, "minHeight": 480, "disableInputAccessoryView": true }
     ],
     "security": {
       "csp": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -25,6 +25,9 @@
       "minimumSystemVersion": "14.0",
       "signingIdentity": "-",
       "entitlements": "Entitlements.plist"
+    },
+    "iOS": {
+      "minimumSystemVersion": "17.0"
     }
   }
 }

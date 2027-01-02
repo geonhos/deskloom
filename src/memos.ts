@@ -29,7 +29,7 @@ export const deleteMemo = (id: string, revision: string) =>
 /** Takes the revision in the trash, and resolves to the one of the restored memo. */
 export const restoreMemo = (revision: string) => invoke<string>("restore_memo", { revision });
 
-/** Moves one memo from the app's trash to the trash of the Mac. */
+/** Moves one memo from the app's trash to the trash of the Mac. An iPhone deletes it. */
 export const discardMemo = (revision: string) => invoke<null>("discard_memo", { revision });
 
 export const titleOf = (title: string | null, body: string) =>

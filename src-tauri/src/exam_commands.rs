@@ -2,7 +2,6 @@
 //! [`Browser`] and [`Clock`]. Only [`add_exam_event`] saves something, when the user asks for it.
 
 use std::io;
-use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
@@ -13,7 +12,7 @@ use deskloom_core::calendar::{
 use deskloom_core::exam_ai::{ExamDates, ExamEntry, ExamEntryKind, ExamRequest};
 use deskloom_core::web::{is_same_page, web_page, WebSource};
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::commands::{self, Arg, Provider};
 use crate::goal_commands::{blocking, not_available, Calls, GoalFailure, GoalFailureCode};
@@ -223,16 +222,54 @@ type OpenPage = Arc<dyn Fn(&str) -> io::Result<()> + Send + Sync>;
 pub struct Browser(OpenPage);
 
 impl Browser {
-    /// The default browser of the Mac.
-    pub fn new() -> Self {
-        Self(Arc::new(|url| {
-            // Without a shell, and the address begins with its scheme, so it cannot be an option.
-            let status = Command::new("/usr/bin/open").arg(url).status()?;
-            match status.success() {
-                true => Ok(()),
-                false => Err(io::Error::other("open failed")),
+    /// The default browser of the device.
+    pub fn new(app: AppHandle) -> Self {
+        Self(Arc::new(move |url| open_page(&app, url)))
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn open_page(_: &AppHandle, url: &str) -> io::Result<()> {
+    // Without a shell, and the address begins with its scheme, so it cannot be an option.
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg(url)
+        .status()?;
+    match status.success() {
+        true => Ok(()),
+        false => Err(io::Error::other("open failed")),
+    }
+}
+
+/// Succeeds once iOS has the address. Whether a browser opened is only known later.
+#[cfg(target_os = "ios")]
+fn open_page(app: &AppHandle, url: &str) -> io::Result<()> {
+    use objc2::MainThreadMarker;
+    use objc2_foundation::{NSDictionary, NSString, NSURL};
+    use objc2_ui_kit::UIApplication;
+
+    let url = url.to_owned();
+    let (send, opened) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let main = MainThreadMarker::new();
+        let address = NSURL::URLWithString(&NSString::from_str(&url));
+        let is_handed_over = match (main, address) {
+            (Some(main), Some(address)) => {
+                let options = NSDictionary::new();
+                // Safe, because the options are empty.
+                unsafe {
+                    UIApplication::sharedApplication(main)
+                        .openURL_options_completionHandler(&address, &options, None);
+                }
+                true
             }
-        }))
+            _ => false,
+        };
+        let _ = send.send(is_handed_over);
+    })
+    .map_err(io::Error::other)?;
+    match opened.recv() {
+        Ok(true) => Ok(()),
+        _ => Err(io::Error::other("the address could not be opened")),
     }
 }
 

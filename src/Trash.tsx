@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { errorCode } from "./calendar.ts";
+import { ConfirmButton } from "./ConfirmButton.tsx";
 import { formatDueDay, formatUpdated } from "./dates.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { GoalError } from "./GoalError.tsx";
@@ -17,6 +18,7 @@ const KINDS = {
     restored: "메모를 되돌렸습니다.",
     discard: discardMemo,
     discarded: "메모를 Mac 휴지통으로 옮겼습니다.",
+    deleted: "메모를 완전히 삭제했습니다.",
     changed: "휴지통의 메모가 바뀌었거나 없어져 옮기지 않았습니다. 목록을 다시 확인하십시오.",
     Failure: ErrorNotice,
   },
@@ -26,6 +28,7 @@ const KINDS = {
     restored: "할 일을 되돌렸습니다.",
     discard: discardTodo,
     discarded: "할 일을 Mac 휴지통으로 옮겼습니다.",
+    deleted: "할 일을 완전히 삭제했습니다.",
     changed: "휴지통의 할 일이 바뀌었거나 없어져 옮기지 않았습니다. 목록을 다시 확인하십시오.",
     Failure: TodoError,
   },
@@ -35,6 +38,7 @@ const KINDS = {
     restored: "목표를 되돌렸습니다.",
     discard: discardGoal,
     discarded: "목표를 Mac 휴지통으로 옮겼습니다.",
+    deleted: "목표를 완전히 삭제했습니다.",
     changed: "휴지통의 목표가 바뀌었거나 없어져 옮기지 않았습니다. 목록을 다시 확인하십시오.",
     Failure: GoalError,
   },
@@ -79,6 +83,7 @@ export function Trash({ version, onClose, onTaken }: TrashProps) {
       await action(revision);
       update((list) => ({
         unreadable: list?.unreadable ?? 0,
+        discardIsFinal: list?.discardIsFinal ?? false,
         items: (list?.items ?? []).filter((other) => other.revision !== revision),
       }));
       setSelected(undefined);
@@ -184,14 +189,25 @@ export function Trash({ version, onClose, onTaken }: TrashProps) {
               </>
             )}
             <div className="actions">
-              <button
-                type="button"
-                className="delete"
-                disabled={isBusy}
-                onClick={() => take(item, KINDS[item.kind].discard, KINDS[item.kind].discarded)}
-              >
-                Mac 휴지통으로 옮기기
-              </button>
+              {data?.discardIsFinal ? (
+                <ConfirmButton
+                  label="완전히 삭제"
+                  seen={item.revision}
+                  isBusy={isBusy}
+                  onConfirm={() => take(item, KINDS[item.kind].discard, KINDS[item.kind].deleted)}
+                >
+                  ‘{nameOf(item)}’ 항목을 완전히 삭제하시겠습니까? 되돌릴 수 없습니다.
+                </ConfirmButton>
+              ) : (
+                <button
+                  type="button"
+                  className="delete"
+                  disabled={isBusy}
+                  onClick={() => take(item, KINDS[item.kind].discard, KINDS[item.kind].discarded)}
+                >
+                  Mac 휴지통으로 옮기기
+                </button>
+              )}
               <button
                 type="button"
                 className="primary"
