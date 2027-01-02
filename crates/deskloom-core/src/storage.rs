@@ -1,8 +1,9 @@
 //! Files under a root folder that the caller supplies. Other devices and editors change them too.
 //! A file is never erased. It can only move to a free name, or to a trash that the caller supplies.
-//! The one exception is undoing a tidy, which erases three kinds of file that the app itself made: the
+//! One exception is undoing a tidy, which erases three kinds of file that the app itself made: the
 //! tidy record, an added todo whose file still holds exactly the bytes the tidy wrote, and a
-//! suggestion that the user has not answered.
+//! suggestion that the user has not answered. The other is [`crate::sync`], which erases a file that
+//! was moved or deleted on another device and is unchanged here.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -294,6 +295,15 @@ pub(crate) fn changed(path: &Path) -> StorageError {
 fn lock() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Atomically replaces or creates a file that only this module's caller writes.
+pub(crate) fn write_over(path: &Path, data: &[u8]) -> io::Result<()> {
+    let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    write_temporary(folder, data)?
+        .persist(path)
+        .map_err(|failed| failed.error)?;
+    Ok(())
 }
 
 /// A hidden file that is removed unless it is renamed into place.

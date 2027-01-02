@@ -560,6 +560,32 @@ struct Unknown {
     tasks: BTreeMap<Uuid, Fields>,
 }
 
+/// One goal with the tasks of two versions of it, and a task is done if it is in one of them. `None` if
+/// they differ in what the user wrote, or one is damaged.
+///
+/// A task that only one of them has can also be one that the other deleted. It comes back then, which
+/// is better than to lose a new one.
+pub(crate) fn merge(later: &str, earlier: &str) -> Option<String> {
+    let parse = |text: &str| parse_under_any_name(Path::new(""), text.as_bytes()).ok();
+    let ((mut goal, mut unknown), (other, mut other_unknown)) = (parse(later)?, parse(earlier)?);
+    if goal.id != other.id || goal.details != other.details {
+        return None;
+    }
+    for task in other.tasks {
+        match goal.tasks.iter_mut().find(|known| known.id == task.id) {
+            Some(known) if known.title != task.title || known.week != task.week => return None,
+            Some(known) => known.completed_at = known.completed_at.or(task.completed_at),
+            None => {
+                if let Some(fields) = other_unknown.tasks.remove(&task.id) {
+                    unknown.tasks.insert(task.id, fields);
+                }
+                goal.tasks.push(task);
+            }
+        }
+    }
+    String::from_utf8(render(&goal, unknown)).ok()
+}
+
 fn parse(path: &Path, data: &[u8]) -> Result<(Goal, Unknown), StorageError> {
     let (goal, unknown) = parse_under_any_name(path, data)?;
     if path.file_name() != Some(file_name(goal.id).as_ref()) {
